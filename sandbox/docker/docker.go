@@ -48,6 +48,14 @@ type Config struct {
 	MemoryBytes       int64
 	NanoCPUs          int64
 	DisableNetworking bool
+	// CapDrop lists Linux capabilities removed from every container (for example "ALL").
+	// Empty keeps the Docker default set.
+	CapDrop []string
+	// SecurityOpt is passed to every container as is (for example "no-new-privileges").
+	// Empty keeps the Docker default.
+	SecurityOpt []string
+	// PidsLimit caps the number of processes in every container. Zero or negative means no cap.
+	PidsLimit int64
 }
 
 // Runtime runs sandbox requests as Docker containers. It implements sandbox.Runtime.
@@ -108,6 +116,31 @@ func (r *Runtime) Prewarm(ctx context.Context) error {
 	defer reader.Close()
 	_, _ = io.Copy(io.Discard, reader)
 	return nil
+}
+
+// hostConfig builds the HostConfig shared by every container the runtime creates. The
+// hardening fields of Config are copied, so the caller cannot change a running runtime by
+// editing its own slices later, and stay unset (Docker defaults) when the Config leaves them empty.
+func (r *Runtime) hostConfig(networkMode container.NetworkMode, mounts []mount.Mount) *container.HostConfig {
+	hc := &container.HostConfig{
+		NetworkMode: networkMode,
+		Resources: container.Resources{
+			Memory:   r.config.MemoryBytes,
+			NanoCPUs: r.config.NanoCPUs,
+		},
+		Mounts: mounts,
+	}
+	if len(r.config.CapDrop) > 0 {
+		hc.CapDrop = append([]string(nil), r.config.CapDrop...)
+	}
+	if len(r.config.SecurityOpt) > 0 {
+		hc.SecurityOpt = append([]string(nil), r.config.SecurityOpt...)
+	}
+	if r.config.PidsLimit > 0 {
+		limit := r.config.PidsLimit
+		hc.Resources.PidsLimit = &limit
+	}
+	return hc
 }
 
 // resolveNetworkMode maps the requested mode to the mode the container will
@@ -340,14 +373,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 			WorkingDir: "/workspace",
 			Labels:     r.buildLabels(req),
 		},
-		HostConfig: &container.HostConfig{
-			NetworkMode: networkMode,
-			Resources: container.Resources{
-				Memory:   r.config.MemoryBytes,
-				NanoCPUs: r.config.NanoCPUs,
-			},
-			Mounts: mounts,
-		},
+		HostConfig: r.hostConfig(networkMode, mounts),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create docker container: %w", err)
@@ -608,14 +634,7 @@ func (r *Runtime) RunInteractive(ctx context.Context, req sandbox.CommandRequest
 			AttachStderr: true,
 			Labels:       r.buildLabels(req),
 		},
-		HostConfig: &container.HostConfig{
-			NetworkMode: networkMode,
-			Resources: container.Resources{
-				Memory:   r.config.MemoryBytes,
-				NanoCPUs: r.config.NanoCPUs,
-			},
-			Mounts: mounts,
-		},
+		HostConfig: r.hostConfig(networkMode, mounts),
 	})
 	if err != nil {
 		return fmt.Errorf("create interactive docker container: %w", err)

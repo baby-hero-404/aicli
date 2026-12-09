@@ -2,6 +2,7 @@ package profile
 
 import (
 	"errors"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -329,5 +330,66 @@ func TestLookup_StreamArgsAreCopies(t *testing.T) {
 	again, _ := Lookup("antigravity")
 	if again.StreamArgs[1] != "stream-json" {
 		t.Errorf("registry StreamArgs was mutated: %q", again.StreamArgs)
+	}
+}
+
+func TestProfiles_CredentialFiles(t *testing.T) {
+	tests := []struct {
+		ref  string
+		want []string
+	}{
+		{"openai_codex", []string{".codex/auth.json"}},
+		{"claude_code", nil},
+		{"claude_code_notools", nil},
+		{"antigravity", nil},
+		{"antigravity_notools", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.ref, func(t *testing.T) {
+			p, ok := Lookup(tc.ref)
+			if !ok {
+				t.Fatalf("%s is not a built-in profile", tc.ref)
+			}
+			if !slices.Equal(p.CredentialFiles, tc.want) {
+				t.Errorf("CredentialFiles = %v, want %v", p.CredentialFiles, tc.want)
+			}
+		})
+	}
+}
+
+// Every credential file must be a clean relative path that stays inside one of the profile's
+// StateDirs, so a caller that reads them never leaves the CLI's own state directory.
+func TestProfiles_CredentialFilesStayInStateDirs(t *testing.T) {
+	for ref, p := range List() {
+		for _, f := range p.CredentialFiles {
+			if path.IsAbs(f) || path.Clean(f) != f || f == ".." || strings.HasPrefix(f, "../") {
+				t.Errorf("%s: credential file %q is not a clean relative path", ref, f)
+				continue
+			}
+			inside := false
+			for _, d := range p.StateDirs {
+				if strings.HasPrefix(f, d+"/") {
+					inside = true
+				}
+			}
+			if !inside {
+				t.Errorf("%s: credential file %q is outside StateDirs %v", ref, f, p.StateDirs)
+			}
+		}
+	}
+}
+
+func TestLookup_CredentialFilesAreCopies(t *testing.T) {
+	p, _ := Lookup("openai_codex")
+	p.CredentialFiles[0] = "mutated"
+	_ = append(p.CredentialFiles, "extra")
+	again, _ := Lookup("openai_codex")
+	if !slices.Equal(again.CredentialFiles, []string{".codex/auth.json"}) {
+		t.Errorf("registry credential files were modified through a Lookup result: %v", again.CredentialFiles)
+	}
+	listed := List()["openai_codex"]
+	listed.CredentialFiles[0] = "mutated"
+	if again2, _ := Lookup("openai_codex"); again2.CredentialFiles[0] != ".codex/auth.json" {
+		t.Error("registry credential files were modified through a List result")
 	}
 }

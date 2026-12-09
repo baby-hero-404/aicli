@@ -21,6 +21,12 @@ type Profile struct {
 	// session state. Mount one per-account host directory at each of them to keep accounts
 	// apart and to persist a login across runs.
 	StateDirs []string `json:"state_dirs"`
+	// CredentialFiles are the files, relative to HOME and inside StateDirs, that hold the login
+	// of the CLI when it is a plain file. A caller that reuses a login reads exactly these and
+	// passes them as run.Request.CredentialFiles. Empty means the login is not a known plain file
+	// (for example agy on a host that keeps it in the system keyring), so nothing can be reused
+	// by copying.
+	CredentialFiles []string `json:"credential_files,omitempty"`
 	// StateEnv maps an environment variable to a directory relative to HOME. Setting it makes
 	// the CLI keep all of its state inside StateDirs (for example claude otherwise also writes
 	// ~/.claude.json at the root of HOME). Resolve it for a given HOME with Env.
@@ -122,6 +128,9 @@ var profiles = map[string]Profile{
 		CredentialProvider: "cli:codex",
 		// Verified against the binary: codex keeps its state in ${CODEX_HOME:-$HOME/.codex}.
 		StateDirs: []string{".codex"},
+		// Verified by listing file names on a real host (2026-12-09): the login is auth.json.
+		// The rest of ~/.codex is instructions, rules, history and caches, not login.
+		CredentialFiles: []string{".codex/auth.json"},
 	},
 	"antigravity": {
 		Command: "agy",
@@ -267,6 +276,7 @@ func (p Profile) clone() Profile {
 	p.StreamArgs = slices.Clone(p.StreamArgs)
 	p.SessionArgs = slices.Clone(p.SessionArgs)
 	p.StateDirs = slices.Clone(p.StateDirs)
+	p.CredentialFiles = slices.Clone(p.CredentialFiles)
 	p.StateEnv = maps.Clone(p.StateEnv)
 	return p
 }

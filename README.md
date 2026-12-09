@@ -28,7 +28,7 @@ res, _ := (&run.Runner{Runtime: docker}).Run(ctx, run.Request{
 | `rules` | Classify CLI output: quota exhausted (with cooldown hint), authentication invalid (confirmed vs suspected), blocked waiting for input |
 | `run` | Run a CLI headlessly: credentials injected, per-account state mounted from `SessionDir`, prompt file, resume, capture files, outcome classification (quota, auth, loop, stall, waiting for input), telemetry, secret redaction, refreshed-credential write-back |
 | `sandbox` | `Runtime` interface and request/result types, execution policy and mount validation, `SessionDir` for per-account state, optional `Manager` for runtime detection and caches. No container dependency |
-| `sandbox/docker` | Docker implementation of `Runtime`: containers, PTY sessions, credential write-back, idle/loop/OOM detection |
+| `sandbox/docker` | Docker implementation of `Runtime`: containers, PTY sessions, credential write-back, idle/loop/OOM detection; optional hardening (`Config.CapDrop`, `SecurityOpt`, `PidsLimit`, off by default) |
 | `sandbox/host` | `Runtime` that runs the CLI as a plain child process (Linux/macOS, no Docker, milliseconds per run) with a private HOME, clean environment, process-group kill and PTY logins. Not a sandbox: only tool-less profiles and allowlisted logins by default. See [docs/host-runtime.md](docs/host-runtime.md) |
 | `sandbox/sandboxmock` | In-memory `Runtime` for tests of code that uses aicli; no Docker needed |
 | `capture` | Interactive CLI login in a sandbox; returns the credential files the CLI wrote. `RunOptions.Files` puts files in HOME first, to test a stored login |
@@ -39,6 +39,7 @@ res, _ := (&run.Runner{Runtime: docker}).Run(ctx, run.Request{
 | `conversation/memstore`, `conversation/storetest` | In-memory `Store` for tests and demos; the contract suite every `Store` should pass |
 | `transport/httpapi` | Mountable `net/http` handler: REST + Server-Sent Events for `conversation` |
 | `toolchain`, `cmd/aicli-tools` | Install CLI versions once on the host and mount them read-only into every sandbox; switch or roll back without rebuilding images |
+| `cmd/aicli-run` | Run one headless turn of a profile in a hardened container with the host's login for that CLI injected; leaves `trace.log` and `run.json`. See [docs/aicli-run.md](docs/aicli-run.md) |
 | `web/` (`@aicli/ui`) | npm package: framework-free API client (`@aicli/ui/client`) and React components (`@aicli/ui/react`) |
 
 ## Design rules
@@ -137,4 +138,5 @@ They need a Docker daemon and an image with `bash` and an `agent` user; they are
 make test   # go test ./... -race -cover
 make lint   # gofmt + go vet
 make tidy
+make tools  # build bin/aicli-tools and bin/aicli-run
 ```

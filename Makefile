@@ -57,5 +57,6 @@ web-example: web-build ## Build examples/web (Vite + React) với @aicli/ui vừ
 	cd examples/web && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build
 
 # ---- Host-installed CLIs (package toolchain) ----
-tools: ## Build the aicli-tools command into bin/
+tools: ## Build the aicli-tools and aicli-run commands into bin/
 	go build -o bin/aicli-tools ./cmd/aicli-tools
+	go build -o bin/aicli-run ./cmd/aicli-run
