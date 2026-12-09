@@ -24,6 +24,7 @@ type resultFile struct {
 	CredentialFiles      []string          `json:"credential_files"`
 	WroteBack            string            `json:"wrote_back"`
 	AICLICommit          commitInfo        `json:"aicli_commit"`
+	SessionDir           string            `json:"session_dir,omitempty"`
 }
 
 func writeResult(path string, r resultFile) error {

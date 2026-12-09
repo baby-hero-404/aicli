@@ -39,7 +39,7 @@ res, _ := (&run.Runner{Runtime: docker}).Run(ctx, run.Request{
 | `conversation/memstore`, `conversation/storetest` | In-memory `Store` for tests and demos; the contract suite every `Store` should pass |
 | `transport/httpapi` | Mountable `net/http` handler: REST + Server-Sent Events for `conversation` |
 | `toolchain`, `cmd/aicli-tools` | Install CLI versions once on the host and mount them read-only into every sandbox; switch or roll back without rebuilding images |
-| `cmd/aicli-run` | Run one headless turn of a profile in a hardened container with the host's login for that CLI injected; leaves `trace.log` and `run.json`. See [docs/aicli-run.md](docs/aicli-run.md) |
+| `cmd/aicli-run` | Run one headless turn of a profile in a hardened container with the host's login for that CLI injected; leaves `trace.log` and `run.json`; `--session-dir` lets a later run resume an earlier session. See [docs/aicli-run.md](docs/aicli-run.md) |
 | `web/` (`@aicli/ui`) | npm package: framework-free API client (`@aicli/ui/client`) and React components (`@aicli/ui/react`) |
 
 ## Design rules

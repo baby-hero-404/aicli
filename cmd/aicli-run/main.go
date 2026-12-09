@@ -3,11 +3,15 @@
 //
 //	aicli-run --profile openai_codex --workspace /abs/ws --prompt-file prompt.md --out out/ \
 //	    [--image IMG] [--tool-version codex=0.175.0] [--timeout 30m] [--idle-timeout 5m] \
-//	    [--pids-limit 512] [--write-back] -- exec --json -m MODEL -
+//	    [--pids-limit 512] [--write-back] [--session-dir /abs/dir] -- exec --json -m MODEL -
 //
 // Everything after "--" replaces the profile's arguments. The prompt is fed to the CLI on stdin
 // unless an argument contains {prompt_file}. Only the files the profile lists as CredentialFiles
 // are read from HOME, HOME is never mounted, and no credential content is written to the output.
+//
+// --session-dir keeps the profile's state directories (for codex, ~/.codex) in a host directory
+// between runs, so a later run can resume an earlier session. The login files are removed from
+// that directory before and after every run; the rest of the state is not scrubbed.
 //
 // Exit status: 0 the run succeeded; 1 the run happened but did not succeed (or could not
 // complete); 2 usage or pre-flight error, before any container is created.
@@ -122,6 +126,7 @@ type options struct {
 	profile, workspace, promptFile, out, image string
 	timeout, idleTimeout                       time.Duration
 	pidsLimit                                  int64
+	sessionDir                                 string
 	writeBack                                  bool
 	tools                                      toolVersions
 	args                                       []string
@@ -141,6 +146,8 @@ func parseOptions(args []string, stderr io.Writer) (*options, error) {
 	fs.DurationVar(&opt.idleTimeout, "idle-timeout", 0, "kill a run that prints nothing for this long (default: the runtime's)")
 	fs.Int64Var(&opt.pidsLimit, "pids-limit", defaultPidsLimit, "process cap in the container; 0 means no cap")
 	fs.BoolVar(&opt.writeBack, "write-back", false, "write a login file the CLI refreshed back to the host, only if the host file is unchanged")
+
+	fs.StringVar(&opt.sessionDir, "session-dir", "", "absolute host directory that keeps the CLI's state between runs, created 0700; apart from the workspace")
 
 	sep := slices.Index(args, "--")
 	if sep < 0 {
@@ -204,6 +211,15 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if err != nil {
 		return fail(err)
 	}
+	if opt.sessionDir != "" {
+		if err := prepareSessionDir(opt.sessionDir, opt.workspace); err != nil {
+			return fail(err)
+		}
+		// A login left by an earlier run that was killed must not be read as session state.
+		if err := removeLogins(opt.sessionDir, p.CredentialFiles); err != nil {
+			return fail(err)
+		}
+	}
 	if err := os.MkdirAll(opt.out, 0o700); err != nil {
 		return fail(fmt.Errorf("create output directory: %w", err))
 	}
@@ -222,16 +238,21 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		Prompt: string(prompt), PromptViaStdin: !slices.ContainsFunc(opt.args, func(a string) bool { return strings.Contains(a, "{prompt_file}") }),
 		Workspace: opt.workspace, Image: opt.image, Timeout: opt.timeout, IdleTimeout: opt.idleTimeout,
 		CredentialFiles: credentialMap(creds), ToolVersions: opt.tools,
-		TaskID: newTaskID(), LogFilePath: rawTrace,
+		TaskID: newTaskID(), LogFilePath: rawTrace, SessionDir: opt.sessionDir,
 	}
 	start := time.Now()
 	res, runErr := (&run.Runner{Runtime: rt}).Run(ctx, req)
 	elapsed := time.Since(start)
+	// The runtime has already read back any login the CLI refreshed (res.UpdatedCredentialFiles).
+	var cleanupErr error
+	if opt.sessionDir != "" {
+		cleanupErr = removeLogins(opt.sessionDir, p.CredentialFiles)
+	}
 
 	out := resultFile{
 		Profile: opt.profile, DurationMS: elapsed.Milliseconds(),
 		ToolVersions: map[string]string(opt.tools), CredentialFiles: credNames(creds),
-		WroteBack: writeBackDisabled, AICLICommit: d.commit(),
+		WroteBack: writeBackDisabled, AICLICommit: d.commit(), SessionDir: opt.sessionDir,
 	}
 	var updated map[string]string
 	switch {
@@ -264,6 +285,10 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		return exitRunFail
 	}
 	fmt.Fprintf(stderr, "aicli-run: success=%t exit_code=%d out=%s\n", out.Success, out.ExitCode, opt.out)
+	if cleanupErr != nil {
+		fmt.Fprintln(stderr, "aicli-run: the login may still be in the session directory:", scrub.Scrub(cleanupErr.Error()))
+		return exitRunFail
+	}
 	if out.Success {
 		return exitOK
 	}
