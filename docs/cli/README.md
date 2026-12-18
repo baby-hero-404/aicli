@@ -1,49 +1,81 @@
-# Headless CLI Tools: Overview & Comparison
+# Headless agent CLIs on Linux
 
-This document provides a high-level comparison and recommended server setup for the three supported headless CLI tools. For detailed instructions on each tool, please refer to their respective guides:
-- [Antigravity CLI Guide](antigravity.md)
-- [Codex CLI Guide](codex.md)
-- [Claude CLI Guide](claude.md)
+Use these guides to run the vendor CLIs directly from a shell or CI runner. If
+you run them through aicli, check the [profile and version notes](#running-with-aicli)
+before copying flags into a deployment.
 
----
+| CLI | Direct headless command | Model selection | Machine-readable output |
+| --- | --- | --- | --- |
+| [Antigravity](antigravity.md) | `agy -p "Summarize README.md"` | `--model` (list with `agy models`), `--effort` | `--output-format json` or `stream-json` |
+| [Codex](codex.md) | `codex exec --sandbox read-only "Summarize README.md"` | `--model` (`-m`), `-c model_reasoning_effort=…` | `--json` (JSON Lines) |
+| [Claude Code](claude.md) | `claude -p --permission-mode plan "Summarize README.md"` | `--model`, `--effort` | `--output-format json` or `stream-json` |
 
-## Quick Comparison (Linux Headless)
+## Running with aicli
 
-| Tool | Install | Headless invocation | Model Selection | Auto-approve flag | Best use |
-|------|---------|----------------------|-----------------|--------------------|----------|
-| Antigravity (`agy`) | `install.sh` | `agy -p "<task>"` | `--effort high\|medium\|low` | `--dangerously-skip-permissions` | Agent workflow + skills |
-| Codex CLI (`codex`) | `install.sh` | `codex exec "<task>"` | `--model gpt-4o` | `--full-auto` | Automation + coding |
-| Claude Code (`claude`) | `install.sh` | `claude -p "<task>"` | `--model claude-3-7-sonnet...` | `--permission-mode acceptEdits` | Long context + repo agent |
+The [base image](../../docker/base/Dockerfile) pins its CLI versions (`claude`
+`2.1.312`, `codex` `0.165.0`, `agy` `1.4.10`). A runtime wrapped by the
+[toolchain](../cli-toolchain.md) can override those versions with read-only
+mounts. The current vendor release is not necessarily compatible with the
+built-in profile: check its arguments, authentication, output schema and resume
+behavior on the exact pinned binary before switching versions.
 
-**Common trait**: all three take the prompt as a **literal text argument** in their basic headless form — none of them accept a bare file path as the prompt and read its contents automatically. If you need to hand a tool a large prompt without hitting the shell's `ARG_MAX`/`MAX_ARG_STRLEN` limits, write the task to a file and give the CLI a short literal instruction telling it to open and follow that file (all three are agentic and can read files themselves) — don't pass the file path as the entire prompt.
+### Two headless contracts
 
-**Model Configurations:**
-- **Antigravity**: Abstracts model selection via reasoning effort (`--effort high|medium|low`), auto-mapping to Gemini tiers.
-- **Codex**: Supports explicit model assignment via `--model` or `OPENAI_MODEL` environment variable.
-- **Claude Code**: Supports explicit model assignment via `--model` or `ANTHROPIC_MODEL` environment variable.
+Keep agentic evaluation runs and text-only inference runs separate; a single
+invocation contract cannot safely serve both:
 
-**Auto-approve flags differ per tool** — there is no shared "skip confirmation" flag name:
-- Antigravity: `--dangerously-skip-permissions`
-- Codex: `--full-auto`
-- Claude: `--permission-mode acceptEdits` (tự động chấp nhận sửa file) kết hợp với `--allowedTools` để giới hạn các lệnh Bash. Nếu muốn skip tất cả, dùng `--permission-mode bypassPermissions` (cực kỳ cẩn thận).
+| Contract | Intended workload | Required rules |
+| --- | --- | --- |
+| **Sandboxed agentic / eval** ([`aicli-run`](../aicli-run.md), [conversation](../conversation.md)) | Coding tasks, repository reviews, multi-turn sessions with tools | Run inside a Docker container with narrowly scoped permissions. Keep `stdout` (JSON/JSONL events) separate from `stderr` (diagnostics). Bind `--session-dir` to a single `(profile, account)` pair; never resume a vendor session under a different account. |
+| **Strict one-shot text** ([host runtime](../host-runtime.md#one-shot-text-input) or container `*_notools`) | Pure text or schema-guided JSON generation with zero tool or MCP access | Pipe the prompt once on `stdin` and close `stdin` on EOF (`PromptViaStdin: true`). Use a fresh empty workspace and private `HOME` per turn with no `--session-dir` or resume. Never merge `2>&1` into the `stdout` parser. Require an exact CLI version pin plus canary verification in a decoy workspace that tools, hooks and MCP cannot load. |
 
-> ⚠️ Treat all three auto-approve/allow-list flags the same way: only use them in controlled/sandboxed environments (CI, disposable containers), never on a machine with untrusted input reachable by the agent.
+| Entry point | Current status (`v0.3.3`) |
+| --- | --- |
+| [`aicli-run`](../aicli-run.md) | Runs one turn in Docker with explicit vendor arguments after `--` and injects only the profile's declared `CredentialFiles` (`openai_codex` today). |
+| [Conversation integration](../conversation.md) | Streams normalized events via `Request.OnEvent` (currently wired for `antigravity` and `antigravity_notools` only) and manages multi-turn state. |
+| [Host runtime](../host-runtime.md) | Runs without container isolation; refuses profiles unless marked `NoTools` (or `AllowTools: true`). Only use `_notools` profiles whose exact binary version has been proven tool-free. |
 
----
+Without `PromptViaStdin: true`, the standard [profiles](../../profile/profile.go)
+write `<workspace>/.aicli/prompt.md` during the run and instruct the agent to
+read that file (passing a bare filename as a positional prompt does **not** load
+the file). Because `.aicli/` is visible to `git status` while the CLI runs, use
+stdin mode (`PromptViaStdin: true`, or `-` / `< prompt.md` when calling a CLI
+directly) whenever workspace cleanliness or large prompts matter; see [aicli v0.4.0](../openspecs/aicli-v0.4/proposal.md)
+for moving run state out of `/workspace`.
 
-## MCP Server Configuration
+### Credentials, output verification and hygiene
 
-All three CLIs can spawn a **local stdio MCP server** (no network listener required) — the recommended mode for a Docker sandbox, since host↔container network reachability (`host.docker.internal`, loopback) is unreliable across setups. Each tool reads a config file that maps a server name to a launch command.
+- **Never mount anything from the host user's `HOME` into a sandbox.** Stage
+  only the specific login files or environment variables a CLI requires into an
+  isolated per-run `HOME`.
+- **Coordinate rotatable OAuth logins.** File-based OAuth tokens (such as
+  `.codex/auth.json`) rotate on refresh: share one credential record across
+  normal and `_notools` profiles of the same CLI rather than running concurrent
+  refreshes against copied files.
+- **Require terminal completion, not just `exit 0`.** For structured output,
+  verify `exit 0` **and** a valid terminal success event (`turn.completed` for
+  Codex, `type: "result"` with `is_error: false` for Claude, `status: "SUCCESS"`
+  for Antigravity). Treat truncated streams or omitted resume session IDs as
+  failures, and classify quota/auth errors from `stderr` or error events rather
+  than grepping assistant prose.
 
-| Tool | Config file | Scope |
-|------|-------------|-------|
-| Antigravity (`agy`) | Global server setup, or workspace-level `mcp_config.json` | Global or per-workspace; simplest path is the Interactive MCP Manager (`agy mcp`), manual file edit is the headless/scripted alternative |
-| Codex CLI (`codex`) | `~/.codex/config.toml` (`[mcp_servers.<name>]` table) | Global |
-| Claude Code (`claude`) | `.mcp.json` in the project root, or `--mcp-config <path>` flag (confirmed in [claude.md](claude.md)) | Per-project (checked into repo) or ad-hoc |
+## Configure (or block) MCP servers
 
-**Antigravity CLI** — supports both local stdio processes and remote host MCP server configurations. The simplest path to installing an MCP server is the Interactive MCP Manager; for headless/scripted setups (no TUI), edit the workspace-level `mcp_config.json` directly:
+For a tool-enabled container run with a local stdio MCP server, install the
+executable inside the sandbox image (for example `/usr/local/bin/my-mcp-server`)
+and configure only trusted definitions inside the sandbox environment. For a
+**text-only (`_notools`)** run, every automatic discovery path below must be
+disabled or isolated from untrusted workspaces:
+
+| CLI | MCP / project config paths discovered by default | How to block discovery in text-only runs |
+| --- | --- | --- |
+| Antigravity | `~/.gemini/config/mcp_config.json`, `<workspace>/.agents/mcp_config.json` (`agy mcp` edits the global file). | Run in an empty disposable `HOME` and empty workspace; note that `--disable-slash-commands` and `--sandbox` alone are **not** proven to block all tools or MCP. |
+| Codex | `$CODEX_HOME/config.toml` (`~/.codex/config.toml`) or `.codex/config.toml` in a trusted project. | Pass `--ignore-user-config --ignore-rules --strict-config -c mcp_servers={}` with `-C` pointing to an isolated clean directory and a tool-free `model_catalog_json`. |
+| Claude Code | Project `.mcp.json`, `.claude/` settings/hooks/skills, `CLAUDE.md`, or `--mcp-config`. | Pass `--tools "" --strict-mcp-config` (plus `--bare` for API-key runs, or isolated setting sources for subscription runs) in an empty workspace and verify with canary probes. |
+
+For Antigravity and Claude Code, a stdio entry in the JSON configuration is:
+
 ```json
-// <workspace>/mcp_config.json
 {
   "mcpServers": {
     "context": {
@@ -54,74 +86,10 @@ All three CLIs can spawn a **local stdio MCP server** (no network listener requi
 }
 ```
 
-**Codex CLI**:
+For Codex, the equivalent TOML entry is:
+
 ```toml
-# ~/.codex/config.toml
 [mcp_servers.context]
 command = "/usr/local/bin/my-mcp-server"
 args = []
 ```
-
-**Claude Code**:
-```json
-// .mcp.json (project root)
-{
-  "mcpServers": {
-    "context": {
-      "command": "/usr/local/bin/my-mcp-server",
-      "args": []
-    }
-  }
-}
-```
-
-> All three configs point at the same binary: bundle one stdio MCP server (e.g. `my-mcp-server`) into the sandbox image, and reference it identically across `agy`, `codex`, and `claude` — no per-tool server logic needed.
-
----
-
-## Recommended Server Setup
-
-```text
-Linux Server
-     |
-     |
-+----+----+
-|         |
-Codex   Claude
-|         |
-CI/CD   Review
-|
-Automation
-
-Antigravity
-|
-Multi-agent workflow
-```
-
-### Production AI Dev Stack
-
-**Architecture**
-```bash
-agy --dangerously-skip-permissions -p "Review architecture"
-```
-
-**Implementation**
-```bash
-codex exec "Implement logic"
-```
-
-**Review / Debug**
-```bash
-claude -p
-```
-
-**CI Pipeline (e.g. GitHub Actions)**
-```text
-GitHub Actions
-      |
-      +-- codex exec
-      |
-      +-- claude -p
-```
-
-*Bộ 3 công cụ này đặc biệt phù hợp cho Linux server không GUI, môi trường SSH, Docker, CI/CD pipeline, và các autonomous coding agent.*

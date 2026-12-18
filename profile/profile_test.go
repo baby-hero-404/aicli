@@ -119,6 +119,7 @@ func TestProfiles_StateLayout(t *testing.T) {
 	}{
 		{"claude_code", []string{".claude"}, map[string]string{"CLAUDE_CONFIG_DIR": "/home/agent/.claude"}},
 		{"openai_codex", []string{".codex"}, nil},
+		{"openai_codex_notools", []string{".codex"}, nil},
 		{"antigravity", []string{".gemini"}, nil},
 	}
 	for _, tt := range tests {
@@ -216,7 +217,7 @@ func TestProfiles_NoTools(t *testing.T) {
 func TestProfiles_NoToolsMarker(t *testing.T) {
 	want := map[string]bool{
 		"claude_code": false, "openai_codex": false, "antigravity": false,
-		"claude_code_notools": true, "antigravity_notools": true,
+		"claude_code_notools": true, "openai_codex_notools": true, "antigravity_notools": true,
 	}
 	profiles := List()
 	for ref, noTools := range want {
@@ -339,6 +340,7 @@ func TestProfiles_CredentialFiles(t *testing.T) {
 		want []string
 	}{
 		{"openai_codex", []string{".codex/auth.json"}},
+		{"openai_codex_notools", []string{".codex/auth.json"}},
 		{"claude_code", nil},
 		{"claude_code_notools", nil},
 		{"antigravity", nil},

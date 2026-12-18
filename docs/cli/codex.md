@@ -1,147 +1,112 @@
-# OpenAI Codex CLI - Linux Headless Guide
+# Codex CLI on Linux
 
-This document provides a concise guide for installing and using the headless mode (Linux) of OpenAI Codex CLI. This tool is optimized for server environments, CI/CD pipelines, and automation scripts without a graphical UI.
+Use `codex exec` for a non-interactive run. The examples below call the vendor
+CLI directly. See [Running with aicli](#running-with-aicli) for the built-in
+profiles, version pins and strict text-only requirements.
 
-## Install
+## Install and authenticate
 
 ```bash
 curl -fsSL https://chatgpt.com/codex/install.sh | sh
-```
-
-**Verify (Requires v0.57.0+ for GPT-5.2 support):**
-```bash
 codex --version
 ```
 
-**Start:**
-```bash
-codex
-```
+For ChatGPT sign-in over SSH, enable device-code authentication in your ChatGPT
+account/workspace settings and run:
 
-## Authentication
-
-**Device Code Login (Recommended for Headless):**
 ```bash
 codex login --device-auth
+codex login status
 ```
-*Lưu ý: Bạn cần bật tính năng xác thực mã thiết bị (device code authentication) cho Codex trong Cài đặt bảo mật (Security Settings).*
 
-**Alternative - Set API key:**
+ChatGPT sign-in writes rotatable OAuth tokens to `${CODEX_HOME:-~/.codex}/auth.json`
+(the rest of `~/.codex` holds instructions, rules, session rollouts and caches,
+not login). Because an OAuth refresh can invalidate the previous refresh token,
+do not run concurrent processes against duplicated copies of `auth.json`; keep
+one active owner per account.
+
+For stateless CI or multi-worker automation, OpenAI recommends API-key
+authentication. Inject `CODEX_API_KEY` from a secret store into the Codex
+process only — never in shell startup files or environments shared with
+untrusted scripts.
+
+## Run headless
+
 ```bash
-export OPENAI_API_KEY="your_api_key"
+# Read-only review inside a Git repository.
+codex exec --sandbox read-only "Summarize the current changes"
+
+# Read a long prompt from stdin until EOF and emit JSON Lines on stdout.
+codex exec --sandbox read-only --json - < prompt.md > events.jsonl
+
+# Allow workspace edits without interactive approval prompts.
+codex exec --sandbox workspace-write -c 'approval_policy="never"' \
+  "Update the README examples to match the current CLI"
 ```
 
-**Permanent API key:**
+- `--full-auto` [was removed from `codex exec`](https://github.com/openai/codex/pull/36054);
+  use `--sandbox workspace-write` when edits are needed.
+- **`--sandbox read-only` restricts filesystem writes; it does not disable tools.**
+  Built-in model catalog metadata in Codex can still expose shell, patch or code
+  tools unless overridden by a private `model_catalog_json` alongside explicit
+  `--disable` flags (see `openai_codex_notools` below).
+- Use `--skip-git-repo-check` only when intentionally running outside a Git
+  repository.
+- Select a model with `--model` (`-m`) and reasoning effort with
+  `-c 'model_reasoning_effort="high"'` when supported.
+
+## Read output, schemas and resume
+
+Keep `stdout` and `stderr` separate (do not merge `2>&1` into a JSONL reader).
+Without `--json`, `stdout` carries the final message and `stderr` carries
+progress and diagnostics. With `--json`, read `stdout` line by line:
+
+- `thread.started` reports `thread_id`.
+- `item.completed` with `item.type == "agent_message"` carries assistant text;
+  use the final completed `agent_message` of a successful turn rather than
+  concatenating raw logs.
+- `turn.completed` (with token `usage`) or `turn.failed` / `error` terminates
+  the turn. **Require `turn.completed` alongside `exit 0`**: a stream that stops
+  after `turn.started` is truncated and must be treated as a failure. Classify
+  quota/auth errors from `turn.failed`, `error` events, or `stderr`, never by
+  scanning assistant message text for strings like `"429"`.
+- Use `--output-last-message <path>` (`-o`) to write only the final message to a
+  file, and `--output-schema ./schema.json` to request schema-constrained output
+  (still validate the returned JSON in your own caller).
+
 ```bash
-echo 'export OPENAI_API_KEY="your_api_key"' >> ~/.bashrc
-source ~/.bashrc
+codex exec resume --last "Expand the summary"
+codex exec --sandbox read-only --json resume "$thread_id" - < next-prompt.md
 ```
 
-## Headless Mode
+In automation, always pass the recorded `$thread_id` rather than `--last`, keep
+`~/.codex/sessions` bound to the **same account** that created the thread, put
+`exec` flags (`--sandbox`, `--json`, `-C`, `-m`) in the positions accepted by
+`exec resume`, verify that the resumed stream emits `thread.started` with the
+same `$thread_id`, and do **not** pass `--ephemeral` on turn 1 if a later turn
+must resume it.
 
-**Execute one task**
-```bash
-codex exec --sandbox read-only --skip-git-repo-check "Analyze this repository" 2>/dev/null
-```
-*(By default, append `2>/dev/null` to suppress stderr thinking tokens unless debugging).*
+## Running with aicli
 
-**Specifying a Model & Reasoning Effort**
-```bash
-codex exec -m gpt-5.2 \
-  --config model_reasoning_effort="high" \
-  --sandbox read-only \
-  --skip-git-repo-check \
-  "Analyze architecture" 2>/dev/null
-```
-*(Available models: `gpt-5.2-max`, `gpt-5.2`, `gpt-5.2-mini`, `gpt-5.1-thinking`. Reasoning effort: `xhigh`, `high`, `medium`, `low`)*
+- **Version mismatch to watch:** [`docker/base/Dockerfile`](../../docker/base/Dockerfile)
+  currently pins `@openai/codex@0.165.0`.
+  - [`openai_codex`](../../profile/profile.go) still defaults to
+    `codex exec --full-auto …` with plain-text output, which fails on Codex
+    versions where `--full-auto` was removed (including `0.165.0`) and does not
+    yet wire `Request.OnEvent` or `ResumeSessionID`.
+  - [`aicli-run`](../aicli-run.md) overrides those arguments after `--` (for
+    example `-- exec --sandbox read-only --json -`), injects `~/.codex/auth.json`
+    into the container, and persists `~/.codex` across turns when `--session-dir`
+    is set (scrubbing `auth.json` out of `--session-dir` before and after each
+    turn).
+- **Strict text-only mode ([`openai_codex_notools`](../host-runtime.md#one-shot-text-input)):**
+  requires **`codex-cli 0.177.0`** (newer than the `0.165.0` base image pin;
+  checked before the prompt is sent), `PromptViaStdin: true` (`-`), no persistent
+  session state, and a private `catalog.json` supplied by `run.Runner` that
+  strips shell, patch and experimental tools. Recheck the effective tool list in
+  a decoy workspace before upgrading past `0.177.0`.
 
-**Code modification**
-```bash
-codex exec --sandbox workspace-write --skip-git-repo-check --full-auto "Implement JWT authentication" 2>/dev/null
-```
-
-**Automation mode with broad access**
-```bash
-codex exec --sandbox danger-full-access --skip-git-repo-check --full-auto "Fix tests and commit changes" 2>/dev/null
-```
-
-**Resume a Session**
-```bash
-echo "Follow up prompt" | codex exec --skip-git-repo-check resume --last 2>/dev/null
-```
-*(Do not pass configuration flags like `--model` or `--sandbox` when resuming unless explicitly overriding).*
-
-## Useful Commands
-
-| Command | Purpose |
-|---------|---------|
-| `codex` | Interactive mode |
-| `codex exec` | Headless execution |
-| `codex app` | Desktop app |
-| `codex --help` | Help |
-| `codex update` | Update |
-
-## Common Workflow
-
-**Review code**
-```bash
-codex exec --sandbox read-only --skip-git-repo-check "Review current changes and report bugs" 2>/dev/null
-```
-
-**Generate tests**
-```bash
-codex exec --sandbox workspace-write --full-auto --skip-git-repo-check "Generate missing unit tests" 2>/dev/null
-```
-
-**Refactor**
-```bash
-codex exec --sandbox workspace-write --full-auto --skip-git-repo-check "Refactor this module safely" 2>/dev/null
-```
-
-## CI/CD Example
-```bash
-#!/bin/bash
-
-# Dùng GPT-5.2, cấu hình effort high, cho phép ghi file vào workspace
-codex exec \
--m gpt-5.2 \
---config model_reasoning_effort="high" \
---sandbox workspace-write \
---skip-git-repo-check \
---full-auto \
-"Analyze CI failure, fix code, run tests" 2>/dev/null
-```
-
-## Claude Code Integration (Skill)
-
-You can enable Claude Code to invoke the Codex CLI (`codex exec` and session resumes) for automated code analysis, refactoring, and editing workflows by installing the Codex skill.
-
-**Prerequisites:**
-- `codex` CLI installed and available on PATH.
-- Codex configured with valid credentials (`codex --version` must run without errors).
-
-**Installation:**
-Run the following script to download and install the skill into Claude's skill directory:
-```bash
-git clone --depth 1 git@github.com:skills-directory/skill-codex.git /tmp/skills-temp && \
-mkdir -p ~/.claude/skills && \
-cp -r /tmp/skills-temp/ ~/.claude/skills/codex && \
-rm -rf /tmp/skills-temp
-```
-
-**Example Workflow:**
-1. **User Prompt:** `Use codex to analyze this repository and suggest improvements for my claude code skill.`
-2. **Claude Code Action:** Claude will activate the Codex skill and:
-   - Ask which model to use (default: `gpt-5.2`) and reasoning effort level (`low`, `medium`, `high`, `xhigh`).
-   - Select the appropriate sandbox mode (defaults to `read-only`).
-   - Run the command, for example:
-     ```bash
-     codex exec -m gpt-5.2 \
-       --config model_reasoning_effort="high" \
-       --sandbox read-only \
-       --full-auto \
-       --skip-git-repo-check \
-       "Analyze this Claude Code skill repository comprehensively..." 2>/dev/null
-     ```
-3. **Result:** Claude will read the Codex output, summarize the analysis, and ask if you want to continue with follow-up actions (by piping a new prompt to `codex exec resume --last`).
-
+Upstream: [installation and releases](https://github.com/openai/codex#quickstart),
+[non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode),
+[CLI reference](https://learn.chatgpt.com/docs/cli/reference),
+and [MCP configuration](https://learn.chatgpt.com/docs/extend/mcp#configure-with-configtoml).

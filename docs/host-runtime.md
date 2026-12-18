@@ -18,12 +18,36 @@ rt, err := host.New(host.Config{
     AllowedRoots:  []string{"/var/lib/myapp"},        // workspaces and session dirs must live here
     InteractiveCommands: [][]string{{"claude", "auth", "login"}, {"agy", "login"}},
 })
-runner := &run.Runner{Runtime: rt}                    // profiles: claude_code_notools, antigravity_notools
+runner := &run.Runner{Runtime: rt}
 login  := &capture.Session{Runtime: rt, Profile: "claude_code", Command: []string{"claude", "auth", "login"}}
 ```
 
 `host.New` returns `host.ErrUnsupportedOS` on systems other than Linux and macOS (the package
 still compiles everywhere).
+
+### One-shot text input
+
+Use `p, ok := profile.Lookup(ref)` after checking your allowlist. Set `run.Request.Profile` to
+`ref`, `Command` to `p.Command`, `Args` to `p.Args` unchanged, `Prompt` to the text, and
+`PromptViaStdin: true`. Give each run its own empty workspace and task ID. Do not accept
+environment variables, CLI arguments, session paths or shell snippets from clients.
+
+| Profile | Input and output |
+|---|---|
+| `openai_codex_notools` | Text on stdin (`-`); JSONL events, not `OnEvent`. Use the final completed `agent_message` from a successful turn, not the combined log as text. |
+| `claude_code_notools` | Text on stdin with `-p` and no file prompt; JSON result. |
+| `antigravity_notools` | One NDJSON user turn, including multiline text; stream-json output. Disabling slash commands and restricting the terminal are not proof that all tools are unavailable. |
+
+The Codex profile requires **codex-cli 0.177.0** and uses `gpt-6.2-astra` in a private
+text-only model catalog. `--sandbox read-only` alone still exposes tools. The runner rejects
+missing stdin mode, persistent sessions and an existing `.aicli` directory. Supply the login
+as `.codex/auth.json` in `CredentialFiles`, not a shared home. A version mismatch stops the
+run before sending the prompt. The regular `openai_codex` profile is unchanged.
+
+Before allowing a CLI build on a host, check the actual tool list (including tools in input
+events), rejection of tool calls and absence of MCP startup with a private test workspace.
+Repeat on upgrades. `AllowTools: false` checks the registry invocation, not the provider's
+behavior; keep unverified CLIs off your application allowlist.
 
 ## What it does
 

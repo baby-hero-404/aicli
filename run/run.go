@@ -48,9 +48,9 @@ type Request struct {
 	// Prompt is the task text. It is written to a file the CLI is pointed at, not passed in
 	// argv, to avoid argument length and escaping limits.
 	Prompt string
-	// PromptViaStdin feeds the prompt file to the CLI's stdin (`< prompt.md`) instead of relying on
-	// {prompt_file} in Args. Use it for CLIs that read the prompt from stdin, notably those run
-	// without tools, which cannot open a file themselves. Stdin has no length limit.
+	// PromptViaStdin feeds the prompt over stdin instead of asking the CLI to open a file.
+	// With the registry's exact no-tools invocation, Claude and Codex receive text and agy
+	// receives one stream-json turn. Required for openai_codex_notools.
 	PromptViaStdin bool
 
 	// Workspace is the host directory the runtime exposes to the CLI (bind-mounted at
@@ -299,11 +299,31 @@ func (r *Runner) Preflight(ctx context.Context, req Request) (warning string, er
 	return "", nil
 }
 
+// Codex's built-in catalog can register tools independently of the CLI feature
+// switches. Supply a single model with no patch type, code mode or shell. Keep
+// the project root inside the new state directory so a prompt cannot expand
+// skills from the surrounding workspace. Recheck tool exposure on upgrades.
+const codexTextCatalog = `{"models":[{
+	"slug":"gpt-6.2-astra","display_name":"GPT-6.2 Astra","input_modalities":["text"],
+	"visibility":"list","supported_in_api":true,"priority":1,"shell_type":"disabled",
+	"truncation_policy":{"mode":"tokens","limit":10000},"supported_reasoning_levels":[],
+	"supports_parallel_tool_calls":false,"experimental_supported_tools":[],
+	"support_verbosity":false,"supports_reasoning_summaries":false,
+	"base_instructions":"Answer the user using only the supplied text. No tools are available."
+}]}`
+
+const codexVersionGuard = `{ version=$(codex --version) && [ "$version" = 'codex-cli 0.177.0' ] || { echo 'openai_codex_notools requires codex-cli 0.177.0' >&2; false; }; } && `
+
 // Run executes the CLI and classifies the outcome. A non-nil error means the run could not be
 // carried out (bad request, sandbox failure); a CLI that ran and failed is reported in the Result.
 func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	if strings.TrimSpace(req.Command) == "" {
 		return nil, fmt.Errorf("%w: command is required", ErrInvalidRequest)
+	}
+	registered := registryRun(req)
+	codexText := registered == "openai_codex_notools"
+	if codexText && (!req.PromptViaStdin || req.ResumeSessionID != "" || req.SessionDir != "" || len(req.SessionMounts) != 0) {
+		return nil, fmt.Errorf("%w: openai_codex_notools requires stdin and a private HOME without session state", ErrInvalidRequest)
 	}
 	var sink *eventSink
 	if req.OnEvent != nil {
@@ -327,7 +347,13 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
 	}
-	if err := os.MkdirAll(hostState, 0o755); err != nil {
+	if req.Profile == "openai_codex_notools" {
+		// Never reuse a directory containing a caller's project config or skills.
+		err = os.Mkdir(hostState, 0o700)
+	} else {
+		err = os.MkdirAll(hostState, 0o755)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("run: create state dir: %w", err)
 	}
 	// Backup cleanup for when the in-script removal never runs (e.g. container creation fails).
@@ -336,12 +362,28 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	if err := writeContext(filepath.Join(hostState, "context"), req.ContextFiles); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(hostState, "prompt.md"), []byte(req.Prompt), 0o644); err != nil {
+	var input []byte
+	if registered == "antigravity_notools" && req.PromptViaStdin {
+		// agy's -p consumes a value; only stream-json explicitly reads stdin.
+		p, _ := profile.Lookup(registered)
+		req.Args = p.SessionArgs
+		input, err = encodeTurn(p.SessionInput, req.Prompt)
+		if err != nil {
+			return nil, fmt.Errorf("run: encode stdin: %w", err)
+		}
+		input = append(input, '\n')
+	} else {
+		input = []byte(req.Prompt)
+	}
+	if err := os.WriteFile(filepath.Join(hostState, "prompt.md"), input, 0o644); err != nil {
 		return nil, fmt.Errorf("run: write prompt file: %w", err)
 	}
 
 	args := make([]string, 0, len(req.Args)+len(req.ExtraArgs)+2)
 	for _, a := range req.Args {
+		if registered == "claude_code_notools" && req.PromptViaStdin && strings.Contains(a, "{prompt_file}") {
+			continue
+		}
 		a = strings.ReplaceAll(a, "{prompt_file}", promptFile)
 		a = strings.ReplaceAll(a, "{workdir}", workDir)
 		args = append(args, a)
@@ -372,7 +414,12 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 			shellQuote(captureStart+rel), shellQuote(abs), shellQuote(abs), shellQuote(captureEnd))
 	}
 	setup := ""
-	if req.Setup != "" {
+	if codexText {
+		if err := os.WriteFile(filepath.Join(hostState, "catalog.json"), []byte(codexTextCatalog), 0o600); err != nil {
+			return nil, fmt.Errorf("run: write Codex text catalog: %w", err)
+		}
+		setup = codexVersionGuard
+	} else if req.Setup != "" {
 		setup = req.Setup + " && "
 	}
 	cleanup := ""
@@ -400,7 +447,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		Command: []string{"bash", "-lc", script}, Env: env, NetworkMode: req.NetworkMode,
 		Timeout: timeout, IdleTimeout: req.IdleTimeout, CredentialFiles: creds,
 		SessionMounts: mounts, LogsHostDir: req.LogsHostDir, LogFilePath: req.LogFilePath,
-		ToolVersions: req.ToolVersions, Profile: registryRun(req),
+		ToolVersions: req.ToolVersions, Profile: registered,
 	}
 	var lines *stream.LineWriter
 	if sink != nil {

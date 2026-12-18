@@ -20,6 +20,7 @@ func TestDetectQuotaExceeded(t *testing.T) {
 		{"openai_codex rate limit", "openai_codex", "OpenAI API error: rate limit exceeded", 1, true, 0},
 		{"openai_codex 429", "openai_codex", "request failed with status 429", 1, true, 0},
 		{"openai_codex too many requests", "openai_codex", "HTTP 429 Too Many Requests", 1, true, 0},
+		{"codex stdin 429", "openai_codex_notools", "HTTP 429 Too Many Requests", 1, true, 0},
 		{"antigravity quota", "antigravity", "quota exceeded for this account", 1, true, 0},
 		{"antigravity quota reached", "antigravity", `{"error":"Individual quota reached. Please upgrade your subscription"}`, 1, true, 0},
 		{"antigravity quota with duration", "antigravity", `{"error":"Individual quota reached. Resets in 17h40m33s."}`, 1, true, 17*time.Hour + 40*time.Minute + 33*time.Second},

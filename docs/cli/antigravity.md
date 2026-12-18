@@ -1,202 +1,118 @@
-# Antigravity CLI (agy) - Linux Headless Guide
+# Antigravity CLI (`agy`) on Linux
 
-This document provides a concise guide for installing and using the headless mode (Linux) of Antigravity CLI. This tool is optimized for server environments, CI/CD pipelines, and automation scripts without a graphical UI.
+Use `agy -p` for one non-interactive turn, or use `stream-json` on both `stdin`
+and `stdout` for long prompts and multi-turn processes.
 
-## Install (Linux)
+## Install and authenticate
+
+The aicli [base image](../../docker/base/Dockerfile) pins `agy` **`1.4.10`** by
+SHA-512 digest and sets `AGY_CLI_DISABLE_AUTO_UPDATE=1` so background updates
+cannot drift the binary:
 
 ```bash
 curl -fsSL https://antigravity.google/cli/install.sh | bash
-```
-
-**Verify:**
-```bash
 agy --version
+agy login --no-browser
+agy login --status
 ```
 
-## Authentication
+- `agy login --no-browser` prints a sign-in URL for another machine and prompts
+  for the authorization code.
+- `agy models` requires a valid sign-in (exiting `1` with `"Please sign in"`
+  when logged out, whereas `agy --version` always exits `0`) and is the
+  `AuthCheckCommand` used by aicli.
+- State lives under `~/.gemini`. External tools targeting newer upstream releases
+  (such as `agy 1.5.9`) stage exported login files per account in disposable
+  directories, **but file formats and headless login flags from `1.5.9` must not
+  be assumed on the pinned `1.4.10` binary without live verification**. Never
+  mount the host user's `HOME` into a container.
 
-**Login:**
-```bash
-agy login
-```
-*(The CLI will open a browser or provide a URL to authenticate via Google Accounts.)*
-
-## Run Headless Mode
-
-Dùng cho:
-- Server
-- CI/CD
-- Automation
-- Remote SSH
-- Không cần UI/TUI
-
-**Basic non-interactive mode**
-```bash
-agy --dangerously-skip-permissions -p "Analyze this project and create a plan"
-```
-*(Note: In headless mode, tools like `read_file` cannot prompt for approval and will be auto-denied unless `--dangerously-skip-permissions` is used or explicit allow-rules are set).*
-
-**Execute single task**
-```bash
-agy --dangerously-skip-permissions -p "Analyze this project and create a plan"
-```
-
-**Auto approve changes**
-```bash
-agy \
---dangerously-skip-permissions \
--p "Implement feature X"
-```
-> ⚠️ **Warning:** Chỉ dùng `--dangerously-skip-permissions` trong môi trường kiểm soát.
-
-## Project Usage
+## Run headless
 
 ```bash
-cd /path/to/project
-
-agy --dangerously-skip-permissions -p "Review this repository and explain architecture"
+agy --mode plan --output-format json --print-timeout 5m \
+  -p "Read README.md and propose a documentation outline"
 ```
 
-## Useful CLI Flags
+- **Flag ordering trap (`-p`):** `agy` uses Go's standard `flag` parser, where
+  `-p` (`--print` / `--prompt`) consumes the **immediately following token** as
+  the prompt value. Put all other flags before `-p` (or after its value); writing
+  `agy -p --mode plan "…"` makes `"--mode"` the literal prompt.
+- Select a model slug from `agy models` with `--model` and reasoning effort
+  (`low`, `medium`, `high`, `xhigh`, `max`, model-dependent) with `--effort`.
+- `--print-timeout` defaults to `0s` (no CLI deadline); always enforce an
+  outer runtime timeout in automation.
+- `--mode plan` and `--mode accept-edits` control editing approvals; denied tool
+  calls in current upstream versions can still exit `0`, so verify required side
+  effects explicitly. Reserve `--dangerously-skip-permissions` for isolated
+  Docker sandboxes. **`--sandbox` only restricts terminal commands; it is neither
+  container isolation nor full tool disablement.**
 
-| Flag | Usage |
-|------|-------|
-| `-p` / `--print` | Chạy 1 prompt non-interactive và in kết quả (với v1.1.8+, có hỗ trợ output stream) |
-| `--output-format <fmt>` | Format cho kết quả in (vd: `text`, `json`, `stream-json`) |
-| `--json-schema <path>` | Ép output trả về dạng JSON theo schema (hữu ích cho CI/CD) |
-| `--mode plan\|accept-edits\|auto` | Chế độ thực thi của agent (`plan`: chỉ lập kế hoạch) |
-| `--sandbox` | Giới hạn quyền terminal (chặn các lệnh nguy hiểm) |
-| `--dangerously-skip-permissions` | Bỏ confirm (BẮT BUỘC dùng cho automation/CI) |
-| `--effort low\|medium\|high\|xhigh\|max` | Điều chỉnh reasoning effort của agent (agy 1.4.8) |
-| `--model <name>` | Chọn model (xem `agy models`) |
-| `--input-format text\|stream-json` | Với `stream-json`, đọc mỗi dòng NDJSON từ stdin và chạy một turn cho mỗi dòng (cần `--output-format stream-json`) |
-| `--disable-slash-commands` | Tắt slash command và skill trong chế độ print |
-| `-c` / `--continue` | Tiếp tục conversation gần nhất (Dùng kèm `-p` để chạy multi-turn headless) |
-| `--conversation <id>` | Resume 1 session cụ thể (thay thế cờ `--resume` cũ) |
-| `--add-dir <path>` | Kéo thư mục cụ thể vào context của session |
-| `--agent <agent>` | Dùng profile agent cụ thể (e.g. `frontend`, `reviewer`) |
-| `--print-timeout <dur>` | Giới hạn thời gian cho `-p`. Mặc định `0s` = chờ đến khi turn xong (agy 1.4.8; các bản cũ mặc định 5m). |
-| `--project <id>` | Bắt ép chạy trên context project ID cụ thể |
+## Read output and schemas
 
-## Recommended Headless Modes
+| Output flag | `stdout` contract |
+| --- | --- |
+| `--output-format text` (default) | Plain response text. |
+| `--output-format json` | Single JSON envelope with `conversation_id`, `status`, `response` and `usage`. |
+| `--output-format stream-json` | NDJSON lines: `init`, `step_update`, and terminal `result`. |
 
-**Planning**
+Keep `stderr` separate from `stdout`. Require **both** `exit 0` and
+`status: "SUCCESS"` in the terminal `result` / JSON envelope before consuming
+the output. Pass `--json-schema ./schema.json` to request schema-shaped output
+(`structured_output` in the envelope), and still validate the JSON in your own
+caller.
+
+## Stdin framing, resume and session-ID verification
+
+To send multiline or large prompts over `stdin` without `argv` limits, pass
+`--input-format stream-json --output-format stream-json -p ""` (here the empty
+string after `-p` is required so `-p` does not consume a neighboring flag; the
+actual prompt is read as NDJSON from `stdin` until EOF):
+
 ```bash
-agy \
---mode plan \
--p "Design architecture for this project"
+jq -n -c --rawfile prompt prompt.md '{event:"user",message:{content:$prompt}}' \
+  | agy --mode plan --input-format stream-json --output-format stream-json -p ""
 ```
 
-**Coding**
+To resume in a new process, pass `--conversation "$conversation_id"` with the
+**same account's** `.gemini` state directory and workspace:
+
 ```bash
-agy \
---mode accept-edits \
--p "Implement API authentication"
+agy --conversation "$conversation_id" --mode plan --output-format json \
+  -p "Expand the outline into a migration plan"
 ```
 
-**Automation (JSON Output)**
-```bash
-agy \
---dangerously-skip-permissions \
---output-format json \
---json-schema ./schema.json \
--p "Analyze project health and return JSON report"
-```
+**Mandatory ID check on resume:** verified on `agy 1.4.8`
+([fixture](../../run/stream/agy/testdata/agy-1.4.8-notfound.stderr)), passing an
+unknown `--conversation` ID prints a warning on `stderr`, **silently starts a
+brand-new conversation, and exits `0`**. Any automation resuming `agy` must
+check that the returned `conversation_id` is **present and equal** to the
+requested `$conversation_id` — treating both a different ID and an omitted ID as
+a failed resume — and must never switch accounts across turns of one session.
 
-## Advanced Automation Patterns
+## Running with aicli
 
-### 1. Multi-turn Continuity (Chaining headless turns)
-Bạn có thể kết hợp `-c` và `-p` để agent làm việc liên tiếp nhiều turn mà không cần TUI:
-```bash
-# Turn 1: Khởi tạo
-agy -p "Initialize project" --dangerously-skip-permissions
+- [`antigravity`](../../profile/profile.go) uses `.gemini` for state, supports
+  `Request.OnEvent` via [`run/stream/agy`](../../run/stream/agy/) (fixtures
+  recorded on `1.4.8`; re-verify on every `agy` bump), and cancels a resumed run
+  with `Result.SessionMismatch` if the stream reports a different
+  `conversation_id`.
+- **Why `antigravity_notools` is not a proven strict `OneShot` boundary:**
+  [`antigravity_notools`](../host-runtime.md#one-shot-text-input) passes
+  `--disable-slash-commands` (and `--sandbox` in warm `SessionArgs`) and accepts
+  one NDJSON user turn on `stdin` when `PromptViaStdin: true`. However, disabling
+  slash commands and sandboxing terminal commands do **not** prove that file
+  tools or MCP configs (`~/.gemini/config/mcp_config.json`,
+  `<workspace>/.agents/mcp_config.json`) are unreachable. Until canary tests on
+  the pinned `agy` binary prove zero tool/MCP exposure, [aicli v0.4.0](../openspecs/aicli-v0.4/proposal.md)
+  marks `antigravity_notools` `NoTools: false` by default for unconfined one-shot
+  calls.
+- Neither profile declares plain host `CredentialFiles` in `v0.3.3` (on hosts
+  using the OS keyring there is no plain file to copy). In Docker, capture login
+  state inside an isolated per-account sandbox directory via package `capture`;
+  never mount the host's `HOME`.
 
-# Turn 2: Tiếp tục với context từ Turn 1 (Chỉ in ra kết quả mới, không in lại lịch sử)
-agy -c -p "Now add index.html" --dangerously-skip-permissions
-```
-
-### 2. Explicit Content Injection
-Vì Agent duy trì context session độc lập, việc `cd` vào folder không làm thay đổi focus. Để đảm bảo agent đọc đúng file trong CI/CD:
-```bash
-agy -p "$(cat README.md)\n\nSummarize this file." --dangerously-skip-permissions
-```
-
-### 3. Workspace Scoping
-Nếu agent bị kẹt ở context project cũ, hãy dùng `--add-dir` để ép nạp thư mục hiện tại:
-```bash
-agy -p "Review code" --add-dir ./src --dangerously-skip-permissions
-```
-
-## Custom Agents & Plugins
-
-Từ bản v1.1.6, Subagents/Skills được cấu trúc dưới dạng file Markdown (`agent.md`) chứa YAML Frontmatter thay vì `agent.json` như trước. Agent được hệ thống tự động nhận diện nếu đặt ở `~/.gemini/config/`.
-
-**Quản lý Plugin (Thay thế Gemini CLI Extensions):**
-- Import CLI cũ: `agy plugin import gemini`
-- Cài plugin: `agy plugin install <target>`
-- Bật/Tắt: `agy plugin enable/disable <name>`
-
-## Common Headless Workflows
-
-**Code Review**
-```bash
-agy --dangerously-skip-permissions -p "Load reviewer skill. Review current code changes."
-```
-
-**Generate Tests**
-```bash
-agy --dangerously-skip-permissions -p "Load tester skill. Generate missing tests."
-```
-
-**Refactor**
-```bash
-agy --dangerously-skip-permissions -p "Load developer skill. Refactor this module safely."
-```
-
-**DevOps**
-```bash
-agy --dangerously-skip-permissions -p "Load devops skill. Create Docker and CI configuration."
-```
-
-## CI/CD Example
-```bash
-#!/bin/bash
-
-# Dùng G1 Credits nếu hết AI credits, và kéo dài timeout cho build task.
-agy \
---dangerously-skip-permissions \
---effort high \
---print-timeout 15m \
---output-format stream-json \
--p "Analyze failures, fix code, run tests"
-```
-
-## Recommended Production Flow
-
-Request -> Architect Skill -> Developer Skill -> Tester Skill -> Reviewer Skill -> DevOps Skill -> Goal
-
-Antigravity CLI chạy Linux headless trở thành:
-- AI Developer
-- AI Code Reviewer
-- AI Tester
-- AI DevOps Agent
-- CI/CD Automation Agent
-
-*Lưu ý: các flag ở trên đã được xác nhận trực tiếp từ `agy --help` (không phải suy đoán). Vẫn nên chạy `agy --help` khi update lên version mới để phát hiện sớm nếu flag đổi tên.*
-
-## Streaming output (`--output-format stream-json`)
-
-Recorded from agy 1.4.8; the format is not documented by agy, so `run/stream/agy` pins it with fixtures (`run/stream/agy/testdata/`) and tolerates unknown event types. Each stdout line is one JSON object:
-
-```jsonc
-{"event":"init","conversation_id":"…","init":{"cwd":"…","tools":[…],"permission_mode":"request-review"}}
-{"event":"step_update","step_update":{"conversation_id":"…","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"pong"}}
-{"event":"step_update","step_update":{…,"step_type":"tool","state":"ACTIVE","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{…}}}}
-{"event":"step_update","step_update":{…,"step_type":"tool","state":"DONE","tool_info":{…,"output":"1 lines, 14 bytes"}}}
-{"event":"result","result":{"conversation_id":"…","status":"SUCCESS","response":"pong\n","num_turns":1,"usage":{"input_tokens":…,"output_tokens":…,"total_tokens":…}}}
-```
-
-- `step_type` is `user_input`, `agent_response` (text arrives as `text_delta`s; concatenated they equal `result.response`) or `tool`.
-- The conversation ID is nested (`init`/`step_update`/`result`), so `run.ParseTelemetry`, which reads top-level `conversation_id`, does not find it; the decoder does.
-- `--conversation <id>` resumes a conversation. **With an unknown ID agy exits 0, prints `warning: conversation "<id>" not found` on stderr and silently starts a new conversation with a different ID.** Callers must compare the ID they get back with the one they asked for (`run.Result.SessionMismatch` does this when `Request.OnEvent` is used).
-- Resume was verified on one machine, where state lives in `~/.gemini`. Resuming in a fresh container with the same state directory is expected to work but is **not yet verified**; keep the state directory and workspace path stable per conversation until it is.
+Upstream: [installation](https://antigravity.google/docs/getting-started#antigravity-cli),
+[headless usage](https://antigravity.google/docs/cli/headless/),
+[CLI reference](https://antigravity.google/docs/cli/reference/),
+and [MCP configuration](https://antigravity.google/docs/mcp?tab=cli).
