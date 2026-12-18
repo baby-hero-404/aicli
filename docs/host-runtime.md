@@ -36,13 +36,24 @@ environment variables, CLI arguments, session paths or shell snippets from clien
 |---|---|
 | `openai_codex_notools` | Text on stdin (`-`); JSONL events, not `OnEvent`. Use the final completed `agent_message` from a successful turn, not the combined log as text. |
 | `claude_code_notools` | Text on stdin with `-p` and no file prompt; JSON result. |
-| `antigravity_notools` | One NDJSON user turn, including multiline text; stream-json output. Disabling slash commands and restricting the terminal are not proof that all tools are unavailable. |
+| `antigravity_notools` | Not host-eligible: `NoTools` is `false` because no probe proves it tool-free, so `AllowTools: false` refuses it. It is a regular Docker-sandbox profile. |
 
 The Codex profile requires **codex-cli 0.177.0** and uses `gpt-6.2-astra` in a private
 text-only model catalog. `--sandbox read-only` alone still exposes tools. The runner rejects
-missing stdin mode, persistent sessions and an existing `.aicli` directory. Supply the login
+missing stdin mode and persistent sessions. Its working directory is the run's private state directory, never the workspace, so a `.aicli` directory in the workspace is irrelevant. Supply the login
 as `.codex/auth.json` in `CredentialFiles`, not a shared home. A version mismatch stops the
 run before sending the prompt. The regular `openai_codex` profile is unchanged.
+
+With `AllowTools: false` the host runtime also requires the profile to carry a `PinnedVersion`
+(only `openai_codex_notools` does today) and runs `<command> --version` itself against the
+binary it will execute, cached by the binary's path, size and modification time. A mismatch, an
+unparsable version or a profile without a pin returns `ErrToolsNotAllowed`. `claude_code_notools`
+is therefore refused on a host until a version has been verified and pinned.
+
+Run `aicli-tools verify-notools --profile <ref> --runtime host --auth-dir DIR` (or `--pass-env`)
+to run the canary checks (no tool events, canary files and decoy MCP/hook config never used, no
+secret leak, workspace unchanged, a completed turn). It exits 0 on a pass, 1 on a failure and 2 on
+a usage error; it proves one binary version on one machine, so repeat it after every upgrade.
 
 Before allowing a CLI build on a host, check the actual tool list (including tools in input
 events), rejection of tool calls and absence of MCP startup with a private test workspace.

@@ -133,7 +133,7 @@ func TestRun_NoOnEventKeepsBehavior(t *testing.T) {
 }
 
 func TestRun_OnEventRejectedForProfilesThatCannotStream(t *testing.T) {
-	for _, profileRef := range []string{"claude_code", "openai_codex", "no_such_profile", ""} {
+	for _, profileRef := range []string{"no_such_profile", ""} {
 		t.Run(profileRef, func(t *testing.T) {
 			rt := &sandboxmock.Runtime{}
 			req := baseReq(t)
@@ -364,5 +364,144 @@ func TestRun_FailureSignaturesStillDetectedWhenTheRunFailed(t *testing.T) {
 				t.Errorf("result = %+v", res)
 			}
 		})
+	}
+}
+
+func streamFixture(t *testing.T, cli, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("stream", cli, "testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// Codex and Claude stream through their own decoders: a successful turn needs no failure scan,
+// and the session ID is kept off the events.
+func TestRun_StreamsCodexAndClaude(t *testing.T) {
+	for _, tc := range []struct {
+		name, cli, fixture, session string
+		req                         Request
+		wantArgs                    []string
+	}{
+		{"codex", "codex", "synthetic-success.jsonl", "0199-aaaa-bbbb",
+			Request{Profile: "openai_codex", Command: "codex", Args: []string{"exec", "--full-auto", promptInstruction}},
+			[]string{"'exec' '--json' '--full-auto'"}},
+		{"claude", "claude", "synthetic-success.jsonl", "sess-1",
+			Request{Profile: "claude_code", Command: "claude", Args: []string{"-p", promptInstruction, "--output-format", "json"}},
+			[]string{"'--output-format' 'stream-json' '--verbose'"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: streamFixture(t, tc.cli, tc.fixture)}}}
+			req := tc.req
+			req.Prompt, req.Workspace = "go", t.TempDir()
+			got := collect(&req)
+			res, err := (&Runner{Runtime: rt}).Run(context.Background(), req)
+			if err != nil || !res.Success || res.SessionID != tc.session || res.SkippedLines != 0 {
+				t.Fatalf("Run = %+v, %v", res, err)
+			}
+			if res.QuotaExceeded || res.AuthInvalid {
+				t.Errorf("a completed turn quoting 429/401 was classified as a failure: %+v", res)
+			}
+			for _, e := range *got {
+				if e.SessionID != "" {
+					t.Errorf("event %q leaks the session ID", e.Kind)
+				}
+			}
+			script := strings.Join(rt.Requests()[0].Command, " ")
+			for _, w := range tc.wantArgs {
+				if !strings.Contains(script, w) {
+					t.Errorf("command lacks %s: %s", w, script)
+				}
+			}
+		})
+	}
+}
+
+func codexReq(t *testing.T) Request {
+	t.Helper()
+	return Request{Profile: "openai_codex", Command: "codex", Args: []string{"exec", "--full-auto", promptInstruction}, Prompt: "go", Workspace: t.TempDir()}
+}
+
+func runStreamed(t *testing.T, req Request, stdout string, exit int) *Result {
+	t.Helper()
+	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: stdout, ExitCode: exit}}}
+	collect(&req)
+	res, err := (&Runner{Runtime: rt}).Run(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return res
+}
+
+func TestRun_StrictStructuredClassification(t *testing.T) {
+	good := streamFixture(t, "codex", "synthetic-success.jsonl")
+
+	res := runStreamed(t, codexReq(t), good, 0)
+	if !res.Success || !res.TurnCompleted || res.ErrorKind != "" || res.Error != "" || res.SafeError != "" {
+		t.Errorf("completed turn: %+v", res)
+	}
+	if res.FinalMessage != `Done: 429 rows, "401 Unauthorized" is a literal.` {
+		t.Errorf("FinalMessage = %q", res.FinalMessage)
+	}
+
+	// A stream cut off before turn.completed is a failure, even with a clean exit.
+	cut := good[:strings.Index(good, `{"type":"item.completed","item":{"id":"item_2"`)]
+	if res := runStreamed(t, codexReq(t), cut, 0); res.Success || res.TurnCompleted || res.ErrorKind != ErrorKindIncompleteStream {
+		t.Errorf("stream without a completed turn: %+v", res)
+	}
+	// A line cut in half is skipped, and one skipped line fails the run.
+	torn := good + `{"type":"item.comple` + "\n"
+	if res := runStreamed(t, codexReq(t), torn, 0); res.Success || res.SkippedLines != 1 || res.ErrorKind != ErrorKindIncompleteStream {
+		t.Errorf("stream with a skipped line: %+v", res)
+	}
+	// A reported failed turn.
+	failed := streamFixture(t, "codex", "synthetic-failed.jsonl")
+	if res := runStreamed(t, codexReq(t), failed, 0); res.Success || res.ErrorKind != ErrorKindTurnFailed {
+		t.Errorf("failed turn with exit 0: %+v", res)
+	}
+	// Nothing at all on a streamed run is a failure too.
+	if res := runStreamed(t, codexReq(t), "", 0); res.Success {
+		t.Errorf("empty stream succeeded: %+v", res)
+	}
+}
+
+func TestRun_ErrorNeverCarriesCLIOutput(t *testing.T) {
+	const secret = "sk-ant-api03-SECRETSECRETSECRETSECRET"
+	for name, tc := range map[string]struct {
+		stdout string
+		exit   int
+		kind   ErrorKind
+	}{
+		"auth":     {"Invalid API key " + secret, 1, ErrorKindAuth},
+		"quota":    {"rate limit exceeded for " + secret, 1, ErrorKindQuota},
+		"exit":     {"boom " + secret, 2, ErrorKindExit},
+		"awaiting": {"token " + secret + "\nDo you want to continue? (y/n)", 0, ErrorKindAwaitingInput},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runner, rt := newRunner(&sandbox.CommandResult{Stdout: tc.stdout, ExitCode: tc.exit})
+			_ = rt
+			res, err := runner.Run(context.Background(), baseReq(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Success {
+				t.Fatalf("succeeded: %+v", res)
+			}
+			if res.ErrorKind != tc.kind || res.Error == "" || res.SafeError != res.Error {
+				t.Errorf("kind = %q error = %q safe = %q", res.ErrorKind, res.Error, res.SafeError)
+			}
+			if strings.Contains(res.Error, "SECRET") || strings.Contains(res.Error, tc.stdout) {
+				t.Errorf("the error carries CLI output: %q", res.Error)
+			}
+		})
+	}
+}
+
+func TestRun_CountsDeniedToolCalls(t *testing.T) {
+	req := Request{Profile: "claude_code", Command: "claude", Args: []string{"-p", promptInstruction, "--output-format", "json"}, Prompt: "go", Workspace: t.TempDir()}
+	res := runStreamed(t, req, streamFixture(t, "claude", "synthetic-denied.jsonl"), 0)
+	if !res.Success || res.ToolsDenied != 1 || res.FinalMessage != "I could not." && res.FinalMessage != "" {
+		t.Errorf("denied run: success=%v denied=%d final=%q", res.Success, res.ToolsDenied, res.FinalMessage)
 	}
 }

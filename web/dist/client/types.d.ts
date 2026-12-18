@@ -22,6 +22,7 @@ export interface ToolInfo {
   name: string;
   summary?: string;
   isError?: boolean;
+  denied?: boolean;
 }
 export interface ConversationEvent {
   /** Consecutive per conversation, starting at 1. */

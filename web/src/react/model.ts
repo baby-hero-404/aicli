@@ -7,6 +7,14 @@ export interface ToolView {
   summary?: string;
   done: boolean;
   isError?: boolean;
+  denied?: boolean;
+}
+
+/** Token usage reported on a completed turn, when available. */
+export interface TurnUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
 }
 
 /** One turn: what the user said and how the assistant answered. */
@@ -19,6 +27,7 @@ export interface TurnView {
   /** Failure code when status is "failed", for example "quota_exceeded". */
   failure?: string;
   retryAfterSeconds?: number;
+  usage?: TurnUsage;
 }
 
 /**
@@ -54,17 +63,37 @@ export function buildTurns(events: readonly ConversationEvent[]): TurnView[] {
         t.tools.push({ name: e.tool?.name ?? "tool", ...(e.tool?.summary ? { summary: e.tool.summary } : {}), done: false });
         break;
       case "tool.result": {
-        const open = [...t.tools].reverse().find((x) => !x.done && x.name === (e.tool?.name ?? x.name));
+        const name = e.tool?.name;
+        const open = [...t.tools].reverse().find((x) => !x.done && x.name === (name ?? x.name));
         if (open) {
           open.done = true;
           if (e.tool?.summary) open.summary = e.tool.summary;
           if (e.tool?.isError) open.isError = true;
+          if (e.tool?.denied) open.denied = true;
+        } else if (e.tool?.denied && name) {
+          // Some CLIs (e.g. Claude) emit permission_denials on the final result line after tool.result.
+          const prev = [...t.tools].reverse().find((x) => x.name === name);
+          if (prev) {
+            prev.denied = true;
+            if (e.tool.isError) prev.isError = true;
+          } else {
+            t.tools.push({
+              name,
+              ...(e.tool.summary ? { summary: e.tool.summary } : {}),
+              done: true,
+              ...(e.tool.isError ? { isError: true } : {}),
+              denied: true,
+            });
+          }
         }
         break;
       }
-      case "turn.completed":
+      case "turn.completed": {
         t.status = "completed";
+        const usage = parseUsage(e.meta);
+        if (usage) t.usage = usage;
         break;
+      }
       case "turn.cancelled":
         t.status = "cancelled";
         break;
@@ -110,6 +139,25 @@ export function failureMessage(code: string | undefined, retryAfterSeconds?: num
     default:
       return "The run failed.";
   }
+}
+
+function parseUsage(meta?: Record<string, string>): TurnUsage | undefined {
+  if (!meta) return undefined;
+  const num = (k: string): number | undefined => {
+    const raw = meta[k];
+    if (raw === undefined || raw === "") return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  };
+  const inputTokens = num("input_tokens");
+  const outputTokens = num("output_tokens");
+  const totalTokens = num("total_tokens");
+  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) return undefined;
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+  };
 }
 
 function formatDuration(seconds: number): string {

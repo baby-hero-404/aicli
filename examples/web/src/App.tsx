@@ -40,7 +40,11 @@ export function App() {
       ) : (
         <AicliProvider client={client}>
           <main>
-            <ConversationList profile="antigravity" {...(selected ? { selectedId: selected } : {})} onSelect={setSelected} />
+            <ConversationList
+              profiles={["antigravity", "claude_code", "openai_codex"]}
+              {...(selected ? { selectedId: selected } : {})}
+              onSelect={setSelected}
+            />
             {selected ? <Conversation conversationId={selected} /> : <p className="aicli-empty">Pick or start a conversation.</p>}
           </main>
         </AicliProvider>

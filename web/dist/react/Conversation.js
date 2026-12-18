@@ -79,12 +79,15 @@ function ConversationView({ conversationId, className }) {
 		className: cls("aicli-conversation", className),
 		"aria-label": info?.title || "Conversation",
 		children: [
-			/* @__PURE__ */ jsx("div", {
+			/* @__PURE__ */ jsxs("div", {
 				className: "aicli-toolbar",
-				children: /* @__PURE__ */ jsx(ExportMenu, {
+				children: [info?.profile && /* @__PURE__ */ jsx("span", {
+					className: "aicli-conversation-profile",
+					children: info.profile
+				}), /* @__PURE__ */ jsx(ExportMenu, {
 					onExport: exportAs,
 					disabled: turns.length === 0
-				})
+				})]
 			}),
 			/* @__PURE__ */ jsx(MessageList, { turns }),
 			/* @__PURE__ */ jsx(TurnStatus, {

@@ -1,4 +1,4 @@
-package toolchain
+package toolchain_test
 
 import (
 	"context"
@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/baby-hero-404/aicli/cli/builtin"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
 	dockerrt "github.com/baby-hero-404/aicli/sandbox/docker"
+	"github.com/baby-hero-404/aicli/toolchain"
 )
 
 // TestDockerMountedTools needs Docker and an already populated tools root:
@@ -21,7 +23,11 @@ func TestDockerMountedTools(t *testing.T) {
 	if os.Getenv("AICLI_DOCKER_TESTS") != "1" || root == "" {
 		t.Skip("set AICLI_DOCKER_TESTS=1 and AICLI_TOOLS_ROOT to a populated tools root")
 	}
-	store, err := Open(root)
+	reg, err := builtin.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := toolchain.Open(root, reg.Tools()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +35,7 @@ func TestDockerMountedTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt := Wrap(inner, store)
+	rt := toolchain.Wrap(inner, store)
 	ctx := context.Background()
 
 	script := `for t in agy claude codex; do printf '%s=' "$t"; HOME=$(mktemp -d) $t --version 2>&1 | tail -1; printf '%s-path=%s\n' "$t" "$(command -v $t)"; done
@@ -42,7 +48,7 @@ printf 'env-agy=%s env-claude=%s\n' "$AGY_CLI_DISABLE_AUTO_UPDATE" "$DISABLE_AUT
 	}
 	out := res.Stdout + res.Stderr
 	t.Log(out)
-	for _, tool := range Tools() {
+	for _, tool := range store.Tools() {
 		cur, _ := store.Current(tool)
 		if cur == "" {
 			continue

@@ -40,17 +40,34 @@ function buildTurns(events) {
 				});
 				break;
 			case "tool.result": {
-				const open = [...t.tools].reverse().find((x) => !x.done && x.name === (e.tool?.name ?? x.name));
+				const name = e.tool?.name;
+				const open = [...t.tools].reverse().find((x) => !x.done && x.name === (name ?? x.name));
 				if (open) {
 					open.done = true;
 					if (e.tool?.summary) open.summary = e.tool.summary;
 					if (e.tool?.isError) open.isError = true;
+					if (e.tool?.denied) open.denied = true;
+				} else if (e.tool?.denied && name) {
+					const prev = [...t.tools].reverse().find((x) => x.name === name);
+					if (prev) {
+						prev.denied = true;
+						if (e.tool.isError) prev.isError = true;
+					} else t.tools.push({
+						name,
+						...e.tool.summary ? { summary: e.tool.summary } : {},
+						done: true,
+						...e.tool.isError ? { isError: true } : {},
+						denied: true
+					});
 				}
 				break;
 			}
-			case "turn.completed":
+			case "turn.completed": {
 				t.status = "completed";
+				const usage = parseUsage(e.meta);
+				if (usage) t.usage = usage;
 				break;
+			}
 			case "turn.cancelled":
 				t.status = "cancelled";
 				break;
@@ -83,6 +100,24 @@ function failureMessage(code, retryAfterSeconds) {
 		case "interrupted": return "The turn was interrupted. Send your message again.";
 		default: return "The run failed.";
 	}
+}
+function parseUsage(meta) {
+	if (!meta) return void 0;
+	const num = (k) => {
+		const raw = meta[k];
+		if (raw === void 0 || raw === "") return void 0;
+		const n = Number(raw);
+		return Number.isFinite(n) && n >= 0 ? n : void 0;
+	};
+	const inputTokens = num("input_tokens");
+	const outputTokens = num("output_tokens");
+	const totalTokens = num("total_tokens");
+	if (inputTokens === void 0 && outputTokens === void 0 && totalTokens === void 0) return void 0;
+	return {
+		...inputTokens !== void 0 ? { inputTokens } : {},
+		...outputTokens !== void 0 ? { outputTokens } : {},
+		...totalTokens !== void 0 ? { totalTokens } : {}
+	};
 }
 function formatDuration(seconds) {
 	if (seconds < 90) return `${Math.round(seconds)} seconds`;

@@ -97,6 +97,7 @@ function ConversationView({ conversationId, className }: ConversationProps) {
   return (
     <section className={cls("aicli-conversation", className)} aria-label={info?.title || "Conversation"}>
       <div className="aicli-toolbar">
+        {info?.profile && <span className="aicli-conversation-profile">{info.profile}</span>}
         <ExportMenu onExport={exportAs} disabled={turns.length === 0} />
       </div>
       <MessageList turns={turns} />

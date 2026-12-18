@@ -13,7 +13,7 @@ FROM ${NODE_IMAGE}
 
 # Agent CLI versions are pinned: a surprise upgrade must never change behavior silently.
 ARG CLAUDE_CODE_VERSION=2.1.312
-ARG CODEX_VERSION=0.165.0
+ARG CODEX_VERSION=0.177.0
 # UID/GID of the agent user. Match the host user that owns bind-mounted workspaces to avoid
 # permission errors (the Makefile passes the invoking user's IDs).
 ARG USER_UID=1000

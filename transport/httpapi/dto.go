@@ -47,6 +47,7 @@ type toolDTO struct {
 	Name    string `json:"name"`
 	Summary string `json:"summary,omitempty"`
 	IsError bool   `json:"isError,omitempty"`
+	Denied  bool   `json:"denied,omitempty"`
 }
 
 type eventDTO struct {
@@ -62,7 +63,7 @@ type eventDTO struct {
 func toEvent(e conversation.Event) eventDTO {
 	d := eventDTO{Seq: e.Seq, TurnID: e.TurnID, Time: e.Time, Kind: e.Kind, Text: e.Text, Meta: e.Meta}
 	if e.Tool != nil {
-		d.Tool = &toolDTO{Name: e.Tool.Name, Summary: e.Tool.Summary, IsError: e.Tool.IsError}
+		d.Tool = &toolDTO{Name: e.Tool.Name, Summary: e.Tool.Summary, IsError: e.Tool.IsError, Denied: e.Tool.Denied}
 	}
 	return d
 }

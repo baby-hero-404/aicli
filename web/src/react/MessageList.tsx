@@ -1,6 +1,6 @@
 "use client";
 
-import { failureMessage, type TurnView } from "./model";
+import { failureMessage, type TurnUsage, type TurnView } from "./model";
 
 const pre = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
 
@@ -22,8 +22,15 @@ export function MessageList({ turns, className }: { turns: readonly TurnView[]; 
           {t.tools.length > 0 && (
             <ul className="aicli-tools">
               {t.tools.map((tool, i) => (
-                <li key={i} className="aicli-tool" data-done={tool.done} data-error={tool.isError ? "true" : undefined}>
+                <li
+                  key={i}
+                  className="aicli-tool"
+                  data-done={tool.done}
+                  data-error={tool.isError ? "true" : undefined}
+                  data-denied={tool.denied ? "true" : undefined}
+                >
                   <span className="aicli-tool-name">{tool.name}</span>
+                  {tool.denied && <span className="aicli-tool-denied"> (denied)</span>}
                   {tool.summary && <span className="aicli-tool-summary" style={pre}>{` ${tool.summary}`}</span>}
                 </li>
               ))}
@@ -35,6 +42,7 @@ export function MessageList({ turns, className }: { turns: readonly TurnView[]; 
               <p style={pre}>{t.assistant}</p>
             </div>
           )}
+          {t.status === "completed" && t.usage && <p className="aicli-usage">{formatUsage(t.usage)}</p>}
           {t.status === "failed" && (
             <p role="alert" className="aicli-failure">
               {failureMessage(t.failure, t.retryAfterSeconds)}
@@ -49,4 +57,12 @@ export function MessageList({ turns, className }: { turns: readonly TurnView[]; 
 
 export function cls(...names: (string | undefined)[]): string {
   return names.filter(Boolean).join(" ");
+}
+
+function formatUsage(usage: TurnUsage): string {
+  const parts: string[] = [];
+  if (usage.inputTokens !== undefined) parts.push(`${usage.inputTokens} in`);
+  if (usage.outputTokens !== undefined) parts.push(`${usage.outputTokens} out`);
+  if (usage.totalTokens !== undefined) parts.push(`${usage.totalTokens} total`);
+  return `Tokens: ${parts.join(" · ")}`;
 }

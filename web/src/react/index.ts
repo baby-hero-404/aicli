@@ -11,4 +11,4 @@ export { MessageList } from "./MessageList";
 export { TurnStatus } from "./TurnStatus";
 export type { TurnStatusProps } from "./TurnStatus";
 export { addEvent, buildTurns, failureMessage, runningTurn, sessionExpired } from "./model";
-export type { ToolView, TurnView } from "./model";
+export type { ToolView, TurnUsage, TurnView } from "./model";

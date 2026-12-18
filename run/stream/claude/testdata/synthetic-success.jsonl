@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"sess-1","tools":[],"model":"m"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Looking."},{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"a.txt"}}]},"session_id":"sess-1"}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"hello","is_error":false}]},"session_id":"sess-1"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"It says hello; status 429 is a literal."}]},"session_id":"sess-1"}
+{"type":"result","subtype":"success","is_error":false,"result":"It says hello","session_id":"sess-1","usage":{"input_tokens":10,"output_tokens":5},"permission_denials":[]}

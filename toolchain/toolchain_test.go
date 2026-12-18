@@ -16,7 +16,7 @@ import (
 
 func newStore(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(t.TempDir())
+	s, err := Open(t.TempDir(), testSpecs()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestOpen(t *testing.T) {
 
 	// Test DefaultRoot, OpenDefault, and Open("")
 	t.Setenv("AICLI_TOOLS_ROOT", t.TempDir())
-	defStore, err := OpenDefault()
+	defStore, err := OpenDefault(testSpecs()...)
 	if err != nil {
 		t.Fatalf("OpenDefault failed: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestOpen(t *testing.T) {
 
 	// Test WrapDefault
 	stub := sandbox.NewStubRuntime()
-	wrapped, err := WrapDefault(stub)
+	wrapped, err := WrapDefault(stub, testSpecs()...)
 	if err != nil {
 		t.Fatalf("WrapDefault failed: %v", err)
 	}

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -37,11 +38,15 @@ type Runtime struct {
 
 	mu     sync.Mutex
 	active map[string]struct{} // task IDs with a run directory in use
+
+	verMu    sync.Mutex
+	verified map[string]string // binary identity -> version it reported
 }
 
 var (
 	_ sandbox.Runtime        = (*Runtime)(nil)
 	_ sandbox.LayoutProvider = (*Runtime)(nil)
+	_ sandbox.BinaryResolver = (*Runtime)(nil)
 )
 
 // New returns a host runtime. It creates RunRoot (mode 0700) and refuses one that covers the host
@@ -74,7 +79,7 @@ func New(cfg Config) (*Runtime, error) {
 	if cfg.AllowTools {
 		cfg.Logger.Warn("host runtime: tools are enabled; CLIs run unconfined with this process's rights")
 	}
-	return &Runtime{cfg: cfg, log: cfg.Logger, stallEvery: defaultStallInterval, active: make(map[string]struct{})}, nil
+	return &Runtime{cfg: cfg, log: cfg.Logger, stallEvery: defaultStallInterval, active: make(map[string]struct{}), verified: make(map[string]string)}, nil
 }
 
 // Layout implements sandbox.LayoutProvider: the workspace is the host directory itself and HOME
@@ -97,6 +102,7 @@ type runDir struct {
 	workspace string // real location
 	layout    sandbox.Layout
 	links     []link
+	state     string            // resolved StateDir the state link points at, or ""
 	creds     map[string]string // container-style target -> file path (the same string here)
 }
 
@@ -175,6 +181,21 @@ func (d *runDir) populate(req sandbox.CommandRequest, workspace string, sources 
 		}
 		d.links = append(d.links, link{target: target, source: src})
 	}
+	if req.StateDir != "" {
+		// The caller owns the directory and removes it; the run only gets a link to it. Removing
+		// the run directory removes the link, never its target.
+		real, err := filepath.EvalSymlinks(req.StateDir)
+		if err != nil {
+			return fmt.Errorf("host: resolve state directory: %w", err)
+		}
+		if info, err := os.Stat(real); err != nil || !info.IsDir() {
+			return fmt.Errorf("host: state directory %q is not a directory", req.StateDir)
+		}
+		if err := os.Symlink(real, d.layout.State); err != nil {
+			return fmt.Errorf("host: link state directory: %w", err)
+		}
+		d.state = real
+	}
 	for target, content := range req.CredentialFiles {
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return fmt.Errorf("host: create credential dir: %w", err)
@@ -232,6 +253,19 @@ func killGroup(pid int) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 
+// terminateGroup asks the process group led by pid to stop with SIGTERM and kills it with
+// SIGKILL if the leader has not exited (done closed) within grace.
+func terminateGroup(pid int, grace time.Duration, done <-chan struct{}) {
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	t := time.NewTimer(grace)
+	defer t.Stop()
+	select {
+	case <-done:
+	case <-t.C:
+		killGroup(pid)
+	}
+}
+
 // Run executes req as a child process in its own process group and removes its run directory
 // afterwards. Idle and loop watchdogs kill a stalled process; credential files it rewrote are
 // returned in CommandResult.UpdatedCredentialFiles. A cancelled context or a timeout kills the
@@ -252,14 +286,50 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	if err != nil {
 		return nil, err
 	}
+	if err := r.gateBinary(ctx, req); err != nil {
+		r.log.Info("host runtime refused a request", "task_id", req.TaskID, "profile", req.Profile, "reason", err.Error())
+		return nil, err
+	}
 	cmd := exec.Command(argv0, req.Command[1:]...)
-	cmd.Dir = d.workspace
+	rel, err := workDirRel(d.layout, req)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Dir = filepath.Join(d.workspace, rel)
+	if info, err := os.Stat(cmd.Dir); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("host: work directory %q is not a directory", req.WorkDir)
+	}
+	if req.Stdin != nil {
+		cmd.Stdin = bytes.NewReader(req.Stdin) // EOF after the last byte: the child sees exactly these bytes
+	}
 	cmd.Env = buildEnv(r.cfg, req, d.layout, d.tmp, false)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = procAttr()
 	cmd.WaitDelay = waitDelay
+	defer pinThread()()
 
-	var stdout, stderr bytes.Buffer
-	var stdoutW, stderrW io.Writer = &stdout, &stderr
+	grace := req.KillGrace
+	if grace <= 0 {
+		grace = sandbox.DefaultKillGrace
+	}
+	var stallMu sync.Mutex
+	var stallReason string
+	var pidA atomic.Int64         // set right after Start; a stop before then has nothing to signal
+	exited := make(chan struct{}) // closed once the leader has been waited for
+	// stop ends the run for reason: the first reason wins, and the process group gets SIGTERM,
+	// then SIGKILL after grace.
+	stop := func(reason string) {
+		stallMu.Lock()
+		if stallReason == "" && reason != "" {
+			stallReason = reason
+		}
+		stallMu.Unlock()
+		if pid := int(pidA.Load()); pid > 0 {
+			go terminateGroup(pid, grace, exited)
+		}
+	}
+	stdout := watch.NewCapture(req.MaxCaptureBytes, req.MaxOutputBytes, func() { stop(sandbox.KillReasonOutputLimit) })
+	stderr := watch.NewCapture(req.MaxCaptureBytes, req.MaxOutputBytes, func() { stop(sandbox.KillReasonOutputLimit) })
+	var stdoutW, stderrW io.Writer = stdout, stderr
 	if req.LogFilePath != "" {
 		if err := os.MkdirAll(filepath.Dir(req.LogFilePath), 0o755); err != nil {
 			return nil, fmt.Errorf("host: create run log dir: %w", err)
@@ -269,11 +339,27 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 			return nil, fmt.Errorf("host: open run log file: %w", err)
 		}
 		defer logFile.Close()
-		stdoutW, stderrW = io.MultiWriter(&stdout, logFile), io.MultiWriter(&stderr, logFile)
+		stdoutW, stderrW = io.MultiWriter(stdout, logFile), io.MultiWriter(stderr, logFile)
 	}
-	// One activity/loop pair for both streams: a repeated error can land on either.
+	if req.LogWriter != nil {
+		lw := watch.NewSyncWriter(req.LogWriter)
+		stdoutW, stderrW = io.MultiWriter(stdoutW, lw), io.MultiWriter(stderrW, lw)
+	}
+	if req.StdoutLog != nil {
+		stdoutW = io.MultiWriter(stdoutW, watch.NewSyncWriter(req.StdoutLog))
+	}
+	if req.StderrLog != nil {
+		stderrW = io.MultiWriter(stderrW, watch.NewSyncWriter(req.StderrLog))
+	}
+	// One activity/loop pair for both streams: a repeated error can land on either. A
+	// structured stdout legitimately repeats lines, so the loop detector then sees stderr only.
 	activity, loopDet := watch.NewActivity(io.Discard), watch.NewLoopDetector(io.Discard)
-	stdoutW, stderrW = io.MultiWriter(stdoutW, activity, loopDet), io.MultiWriter(stderrW, activity, loopDet)
+	if req.StructuredStdout {
+		stdoutW = io.MultiWriter(stdoutW, activity)
+	} else {
+		stdoutW = io.MultiWriter(stdoutW, activity, loopDet)
+	}
+	stderrW = io.MultiWriter(stderrW, activity, loopDet)
 	if req.Output != nil {
 		// Last, so the buffers, log file and watchdog have seen a chunk before the caller does.
 		stdoutW = io.MultiWriter(stdoutW, req.Output)
@@ -284,38 +370,47 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 		return nil, fmt.Errorf("host: start command: %w", err)
 	}
 	pid := cmd.Process.Pid
+	pidA.Store(int64(pid))
 
 	idle := req.IdleTimeout
 	if idle <= 0 {
 		idle = sandbox.DefaultIdleTimeout
 	}
-	var stallMu sync.Mutex
-	var stallReason string
 	watchDone := make(chan struct{})
-	go watch.Stall(watchDone, activity, loopDet, idle, r.stallEvery, func(reason string) {
-		stallMu.Lock()
-		stallReason = reason
-		stallMu.Unlock()
-		killGroup(pid)
-	})
-	// The context kills the group too; stopped as soon as the process has been waited for.
+	go watch.Stall(watchDone, activity, loopDet, idle, r.stallEvery, stop)
+	// The context ends the group too; stopped as soon as the process has been waited for.
 	go func() {
 		select {
 		case <-ctx.Done():
-			killGroup(pid)
+			go terminateGroup(pid, grace, exited)
 		case <-watchDone:
 		}
 	}()
 
 	waitErr := cmd.Wait()
+	close(exited)
 	close(watchDone)
 	killGroup(pid) // helpers the command left behind must not outlive the run
 
 	stallMu.Lock()
 	reason := stallReason
 	stallMu.Unlock()
+	result := func() *sandbox.CommandResult {
+		return &sandbox.CommandResult{
+			ExitCode:               exitCode(cmd.ProcessState),
+			Stdout:                 strings.TrimSpace(stdout.String()),
+			Stderr:                 strings.TrimSpace(stderr.String()),
+			UpdatedCredentialFiles: d.updatedCredentials(req),
+			Killed:                 reason != "",
+			KillReason:             reason,
+			OutputLimitExceeded:    stdout.Exceeded() || stderr.Exceeded(),
+			OutputTruncated:        stdout.Truncated() || stderr.Truncated(),
+			NetworkMode:            "host",
+		}
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil && reason == "" {
-		return nil, ctxErr
+		// Torn down: the partial output is still returned beside the error.
+		return result(), ctxErr
 	}
 	var exitErr *exec.ExitError
 	if waitErr != nil && !errors.As(waitErr, &exitErr) && !errors.Is(waitErr, exec.ErrWaitDelay) {
@@ -324,14 +419,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	if err := d.checkLinks(); err != nil {
 		return nil, err
 	}
-	return &sandbox.CommandResult{
-		ExitCode:               exitCode(cmd.ProcessState),
-		Stdout:                 strings.TrimSpace(stdout.String()),
-		Stderr:                 strings.TrimSpace(stderr.String()),
-		UpdatedCredentialFiles: d.updatedCredentials(req),
-		Killed:                 reason != "",
-		KillReason:             reason,
-	}, nil
+	return result(), nil
 }
 
 // exitCode returns the exit status, or 128+signal for a process the kernel or a watchdog killed,

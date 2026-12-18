@@ -5,13 +5,19 @@ package profile
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 )
 
 // Profile is a built-in description of how to invoke one AI coding CLI headlessly.
 type Profile struct {
+	// CLI names the cli.Adapter that owns this profile's vendor-specific behavior ("codex",
+	// "claude", "agy"). Everything else here is declarative data.
+	CLI                string   `json:"cli"`
 	Command            string   `json:"command"`
 	Args               []string `json:"args"`
 	AuthCheckCommand   string   `json:"auth_check_command,omitempty"`
@@ -38,18 +44,31 @@ type Profile struct {
 	// SessionArgs are the flags that make the CLI stay open, reading one turn at a time from
 	// stdin as newline-delimited JSON and printing one result per turn, instead of taking a
 	// single prompt and exiting (used in place of Args by run.Runner.StartSession). Empty means
-	// the profile does not support a warm session; a caller gets ErrStreamingUnsupported.
+	// the profile does not support a warm session; a caller gets cli.ErrUnsupported.
 	SessionArgs []string `json:"session_args,omitempty"`
-	// SessionInput names the shape run.Session must write to this profile's stdin for one turn
-	// — "agy" ({"event":"user","message":{"content":…}}) or "claude"
-	// ({"type":"user","message":{"role":"user","content":[{"type":"text","text":…}]}}). Pinned
-	// by the contract test in run/stream/contract_cli_test.go; re-run it after any CLI upgrade.
-	// Empty means the profile has no SessionArgs either.
-	SessionInput string `json:"session_input,omitempty"`
 	// NoTools is true when Args disable every tool of the CLI and grant no permission bypass,
 	// so a run can only produce text. Runtimes without isolation run only such profiles unless
 	// the operator allows more.
 	NoTools bool `json:"no_tools,omitempty"`
+	// OutputSchemaFlag is the CLI flag that takes a JSON Schema for the final answer (for
+	// example "--output-schema"); empty means the CLI cannot be given one. How the schema is
+	// passed is the adapter's business.
+	OutputSchemaFlag string `json:"output_schema_flag,omitempty"`
+	// OutputSchemaMode says how OutputSchemaFlag takes the schema: "file" (a path to a file the
+	// run's state directory holds) or "inline" (the compact JSON itself).
+	OutputSchemaMode string `json:"output_schema_mode,omitempty"`
+	// CredentialEnv lists the environment variables the CLI reads an API key or token from.
+	// Only these names may be passed as run.Request.CredentialEnv; a variable outside the list
+	// is rejected, so a caller cannot smuggle an arbitrary one in through the credential path.
+	CredentialEnv []string `json:"credential_env,omitempty"`
+	// LoginCommand is the CLI's interactive login command (argv, the CLI name first). aicli-auth
+	// runs it in a private temporary HOME to create an account. Empty means the CLI has no login
+	// aicli can drive. Unverified until Phase 0 records it against a pinned binary.
+	LoginCommand []string `json:"login_command,omitempty"`
+	// PinnedVersion is the exact CLI version (the first x.y.z token of `<command> --version`)
+	// a no-tools profile was verified against. A run of such a profile checks the binary's
+	// version first and fails on any other. Empty means no version is enforced.
+	PinnedVersion string `json:"pinned_version,omitempty"`
 }
 
 // Env returns StateEnv resolved against home, e.g. {"CLAUDE_CONFIG_DIR": "/home/agent/.claude"}.
@@ -94,6 +113,7 @@ const cliProfileTimeoutMinutes = 300
 // the profile ref callers select (e.g. "claude_code").
 var profiles = map[string]Profile{
 	"claude_code": {
+		CLI:     "claude",
 		Command: "claude",
 		// --output-format json is appended last (valid ordering per claude's headless
 		// docs: `claude -p "..." --output-format json`) so a caller can extract
@@ -111,15 +131,17 @@ var profiles = map[string]Profile{
 		CredentialProvider: "cli:claude",
 		// Verified against the binary: with CLAUDE_CONFIG_DIR set, claude keeps .claude.json
 		// inside that directory instead of at the root of HOME.
-		StateDirs: []string{".claude"},
-		StateEnv:  map[string]string{"CLAUDE_CONFIG_DIR": ".claude"},
+		StateDirs:  []string{".claude"},
+		StateEnv:   map[string]string{"CLAUDE_CONFIG_DIR": ".claude"},
+		StreamArgs: claudeStreamArgs,
+		// Unverified until Phase 0 gate 1 records them against a pinned binary.
+		CredentialEnv: []string{"ANTHROPIC_API_KEY"},
 	},
 	"openai_codex": {
+		CLI:     "codex",
 		Command: "codex",
-		// Codex runs as plain text output for now, so telemetry and session IDs are not
-		// available. codex 0.163.0 offers `--json` (JSONL events) and resumes with the
-		// subcommand form `codex exec resume <SESSION_ID> <PROMPT>`; supporting both needs a
-		// JSONL parser and argument placement that differs from the other CLIs.
+		// Plain text output by default; with Request.OnEvent the adapter adds `--json` and
+		// decodes the JSONL events (run/stream/codex). Resume uses `codex exec resume <id>`.
 		Args: []string{"exec", "--full-auto", promptFileInstruction},
 		// "codex login status" is read-only and prints "Logged in using
 		// ChatGPT" on success (verified against the real binary).
@@ -127,19 +149,24 @@ var profiles = map[string]Profile{
 		TimeoutMinutes:     cliProfileTimeoutMinutes,
 		CredentialProvider: "cli:codex",
 		// Verified against the binary: codex keeps its state in ${CODEX_HOME:-$HOME/.codex}.
-		StateDirs: []string{".codex"},
+		StateDirs:  []string{".codex"},
+		StreamArgs: codexStreamArgs,
 		// Verified by listing file names on a real host (2026-12-09): the login is auth.json.
 		// The rest of ~/.codex is instructions, rules, history and caches, not login.
 		CredentialFiles: []string{".codex/auth.json"},
+		CredentialEnv:   []string{"CODEX_API_KEY"},
+		LoginCommand:    []string{"codex", "login"},
 	},
 	"openai_codex_notools": {
-		Command: "codex",
-		NoTools: true,
+		CLI:           "codex",
+		Command:       "codex",
+		NoTools:       true,
+		PinnedVersion: "0.177.0",
 		// Run supplies a private, text-only model catalog. Read-only alone still
 		// exposes tools, and built-in model metadata can enable patch or code mode.
 		Args: []string{
 			"exec", "--sandbox", "read-only", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-			"--skip-git-repo-check", "--strict-config", "--json", "-C", ".aicli",
+			"--skip-git-repo-check", "--strict-config", "--json", "-C", "{state_dir}",
 			"-c", `model_catalog_json="catalog.json"`, "-c", `project_root_markers=["catalog.json"]`,
 			"-c", `approval_policy="never"`, "-c", `web_search="disabled"`, "-c", "mcp_servers={}",
 			"-c", "project_doc_max_bytes=0", "-c", "skills.bundled.enabled=false", "-c", "skills.include_instructions=false",
@@ -154,8 +181,14 @@ var profiles = map[string]Profile{
 		CredentialProvider: "cli:codex",
 		StateDirs:          []string{".codex"},
 		CredentialFiles:    []string{".codex/auth.json"},
+		StreamArgs:         codexStreamArgs,
+		// Unverified until Phase 0 gate 1 records them against the pinned binary.
+		CredentialEnv:    []string{"CODEX_API_KEY"},
+		LoginCommand:     []string{"codex", "login"},
+		OutputSchemaFlag: "--output-schema", OutputSchemaMode: "file",
 	},
 	"antigravity": {
+		CLI:     "agy",
 		Command: "agy",
 		// agy's flag parser is Go stdlib `flag` (its --help text is the
 		// literal flag.PrintDefaults() format), where -p/--print/--prompt is
@@ -181,6 +214,7 @@ var profiles = map[string]Profile{
 		StreamArgs:         agyStreamArgs,
 	},
 	"claude_code_notools": {
+		CLI:                "claude",
 		Command:            "claude",
 		NoTools:            true,
 		Args:               []string{"--tools", "", "--safe-mode", "--strict-mcp-config", "-p", promptFileInstruction, "--output-format", "json"},
@@ -189,6 +223,10 @@ var profiles = map[string]Profile{
 		CredentialProvider: "cli:claude",
 		StateDirs:          []string{".claude"},
 		StateEnv:           map[string]string{"CLAUDE_CONFIG_DIR": ".claude"},
+		StreamArgs:         claudeStreamArgs,
+		// Unverified until Phase 0 gate 1 records them against a pinned binary.
+		CredentialEnv:    []string{"ANTHROPIC_API_KEY"},
+		OutputSchemaFlag: "--json-schema", OutputSchemaMode: "inline",
 		// Verified against the real binary (2026-10-31): claude prints nothing at all, not even
 		// its own "system/init" line, until the first turn's bytes reach stdin — unlike agy.
 		// run.Session.Ready() treats this profile's readiness as "the process is alive", not as
@@ -196,12 +234,15 @@ var profiles = map[string]Profile{
 		// faster-learning/docs/openspecs/ai-cli-warm-pool/tasks.md Phase 0), so no caller enables
 		// warming for this profile today — SessionArgs exists so it can be reused if that
 		// changes, not because it is currently recommended.
-		SessionArgs:  []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--tools", ""},
-		SessionInput: "claude",
+		SessionArgs: []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--tools", ""},
 	},
 	"antigravity_notools": {
-		Command:            "agy",
-		NoTools:            true,
+		CLI:     "agy",
+		Command: "agy",
+		// NoTools stays false until a pinned agy binary is shown, with canary files, to run no
+		// tool and load no MCP server from the workspace (docs/openspecs/aicli-v0.4). NoTools
+		// lets sandbox/host run a profile with no container, so it must not be claimed unproven.
+		NoTools:            false,
 		Args:               []string{"--disable-slash-commands", "--output-format", "json", "-p", promptFileInstruction},
 		AuthCheckCommand:   "agy models",
 		TimeoutMinutes:     cliProfileTimeoutMinutes,
@@ -212,10 +253,16 @@ var profiles = map[string]Profile{
 		// as it is ready, before any stdin data — run.Session.Ready() waits for that line. A
 		// turn on an already-ready process measured ~2.7-3.2s vs ~11s cold spawn-to-ready, so
 		// this is the profile the warm pool actually targets.
-		SessionArgs:  []string{"--sandbox", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json", "-p", ""},
-		SessionInput: "agy",
+		SessionArgs: []string{"--sandbox", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json", "-p", ""},
 	},
 }
+
+// claudeStreamArgs makes claude print NDJSON events (see run/stream/claude); stream-json under
+// -p requires --verbose.
+var claudeStreamArgs = []string{"--output-format", "stream-json", "--verbose"}
+
+// codexStreamArgs marks the profile as streamable: codex's adapter inserts --json after exec.
+var codexStreamArgs = []string{"--json"}
 
 // agyStreamArgs makes agy print NDJSON events (see run/stream/agy) instead of one summary
 // object. Replaces "--output-format json".
@@ -241,65 +288,48 @@ func List() map[string]Profile {
 	return out
 }
 
-// ResumeArgs returns the extra arguments that make the CLI identified by ref continue a
-// previous session, or nil when the CLI has no resume support or sessionID is empty.
-// openai_codex is not supported yet: its resume is a subcommand placed before the prompt
-// (`codex exec resume <id> <prompt>`), not trailing arguments.
-func ResumeArgs(ref, sessionID string) []string {
-	if sessionID == "" {
-		return nil
-	}
-	switch ref {
-	case "claude_code", "claude_code_notools":
-		return []string{"--resume", sessionID}
-	case "antigravity", "antigravity_notools":
-		return []string{"--conversation", sessionID}
-	}
-	return nil
-}
-
-// ErrStreamingUnsupported is returned by StreamingArgs for a profile that cannot stream.
-var ErrStreamingUnsupported = errors.New("profile: streaming is not supported")
-
-const outputFormatFlag = "--output-format"
-
-// StreamingArgs returns args with the profile's streaming flags in place of its
-// "--output-format <fmt>" pair, wherever that pair sits; if args has no such pair the
-// streaming flags are appended. args is not modified. Flag placement is left as the caller
-// had it on purpose: agy's -p takes the very next token as the prompt, so nothing may be
-// inserted between -p and its value, and replacing in place guarantees that.
-//
-// It returns ErrStreamingUnsupported for an unknown ref or a profile without StreamArgs.
-func StreamingArgs(ref string, args []string) ([]string, error) {
-	p, ok := profiles[ref]
-	if !ok || len(p.StreamArgs) == 0 {
-		return nil, fmt.Errorf("%w: %q", ErrStreamingUnsupported, ref)
-	}
-	out := make([]string, 0, len(args)+len(p.StreamArgs))
-	replaced := false
-	for i := 0; i < len(args); i++ {
-		if args[i] == outputFormatFlag && !replaced {
-			out = append(out, p.StreamArgs...)
-			replaced = true
-			if i+1 < len(args) {
-				i++ // skip the old format value (a dangling flag has none)
-			}
-			continue
-		}
-		out = append(out, args[i])
-	}
-	if !replaced {
-		out = append(out, p.StreamArgs...)
-	}
-	return out, nil
-}
-
 func (p Profile) clone() Profile {
 	p.Args = slices.Clone(p.Args)
 	p.StreamArgs = slices.Clone(p.StreamArgs)
+	p.CredentialEnv = slices.Clone(p.CredentialEnv)
+	p.LoginCommand = slices.Clone(p.LoginCommand)
 	p.SessionArgs = slices.Clone(p.SessionArgs)
 	p.StateDirs = slices.Clone(p.StateDirs)
 	p.CredentialFiles = slices.Clone(p.CredentialFiles)
 	p.StateEnv = maps.Clone(p.StateEnv)
 	return p
+}
+
+// maxCredentialBytes bounds one login file read by ReadCredentials.
+const maxCredentialBytes = 1 << 20
+
+// ReadCredentials reads the login files p lists (CredentialFiles) from dir, the way they sit
+// under a CLI's HOME. Each must be a regular file that is not a symbolic link and at most 1 MiB;
+// a missing one is an error that names the path, never any content. At least one file must exist
+// for the result to be useful, so an empty p.CredentialFiles is an error too.
+func (p Profile) ReadCredentials(dir string) (map[string][]byte, error) {
+	if len(p.CredentialFiles) == 0 {
+		return nil, errors.New("profile: the profile has no login files")
+	}
+	out := make(map[string][]byte, len(p.CredentialFiles))
+	for _, rel := range p.CredentialFiles {
+		path := filepath.Join(dir, filepath.FromSlash(rel))
+		info, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, fmt.Errorf("profile: login file %s is missing", path)
+		case err != nil:
+			return nil, fmt.Errorf("profile: login file %s: %w", path, err)
+		case !info.Mode().IsRegular():
+			return nil, fmt.Errorf("profile: login file %s is not a regular file", path)
+		case info.Size() > maxCredentialBytes:
+			return nil, fmt.Errorf("profile: login file %s is larger than %d bytes", path, maxCredentialBytes)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("profile: read login file %s: %w", path, err)
+		}
+		out[rel] = b
+	}
+	return out, nil
 }

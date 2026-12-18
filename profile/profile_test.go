@@ -1,8 +1,9 @@
 package profile
 
 import (
-	"errors"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -87,27 +88,6 @@ func TestList_ReturnsIndependentCopy(t *testing.T) {
 func TestLookup_Unknown(t *testing.T) {
 	if _, ok := Lookup("nope"); ok {
 		t.Error("unknown key must not be found")
-	}
-}
-
-func TestResumeArgs(t *testing.T) {
-	tests := []struct {
-		name, ref, session string
-		want               []string
-	}{
-		{"claude", "claude_code", "s1", []string{"--resume", "s1"}},
-		{"antigravity", "antigravity", "s1", []string{"--conversation", "s1"}},
-		{"codex resume not supported yet", "openai_codex", "s1", nil},
-		{"empty session", "claude_code", "", nil},
-		{"unknown ref", "custom", "s1", nil},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := ResumeArgs(tt.ref, tt.session)
-			if strings.Join(got, " ") != strings.Join(tt.want, " ") {
-				t.Errorf("ResumeArgs = %v, want %v", got, tt.want)
-			}
-		})
 	}
 }
 
@@ -217,7 +197,9 @@ func TestProfiles_NoTools(t *testing.T) {
 func TestProfiles_NoToolsMarker(t *testing.T) {
 	want := map[string]bool{
 		"claude_code": false, "openai_codex": false, "antigravity": false,
-		"claude_code_notools": true, "openai_codex_notools": true, "antigravity_notools": true,
+		"claude_code_notools": true, "openai_codex_notools": true,
+		// Not proven to disable every tool and MCP server on a pinned binary, so not host-eligible.
+		"antigravity_notools": false,
 	}
 	profiles := List()
 	for ref, noTools := range want {
@@ -242,82 +224,6 @@ func TestProfiles_NoToolsMarker(t *testing.T) {
 					t.Errorf("%s is NoTools but passes %s", ref, bad)
 				}
 			}
-		}
-	}
-}
-
-func TestStreamingArgs(t *testing.T) {
-	prompt := promptFileInstruction
-	tests := []struct {
-		name    string
-		ref     string
-		args    []string
-		want    []string
-		wantErr bool
-	}{
-		{
-			name: "antigravity: trailing pair replaced, -p keeps its value",
-			ref:  "antigravity",
-			args: []string{"--dangerously-skip-permissions", "-p", prompt, "--output-format", "json"},
-			want: []string{"--dangerously-skip-permissions", "-p", prompt, "--output-format", "stream-json"},
-		},
-		{
-			name: "antigravity_notools: leading pair replaced in place",
-			ref:  "antigravity_notools",
-			args: []string{"--disable-slash-commands", "--output-format", "json", "-p", prompt},
-			want: []string{"--disable-slash-commands", "--output-format", "stream-json", "-p", prompt},
-		},
-		{
-			name: "no pair: streaming flags appended after the prompt",
-			ref:  "antigravity",
-			args: []string{"-p", prompt},
-			want: []string{"-p", prompt, "--output-format", "stream-json"},
-		},
-		{
-			name: "dangling flag at the end is replaced, not duplicated",
-			ref:  "antigravity",
-			args: []string{"-p", prompt, "--output-format"},
-			want: []string{"-p", prompt, "--output-format", "stream-json"},
-		},
-		{name: "claude has no stream args", ref: "claude_code", args: []string{"-p", prompt}, wantErr: true},
-		{name: "unknown ref", ref: "nope", args: []string{"-p", prompt}, wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			in := slices.Clone(tt.args)
-			got, err := StreamingArgs(tt.ref, tt.args)
-			if tt.wantErr {
-				if !errors.Is(err, ErrStreamingUnsupported) {
-					t.Fatalf("err = %v, want ErrStreamingUnsupported", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("StreamingArgs: %v", err)
-			}
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("got  %q\nwant %q", got, tt.want)
-			}
-			if !slices.Equal(tt.args, in) {
-				t.Errorf("input was modified: %q", tt.args)
-			}
-		})
-	}
-}
-
-func TestStreamingArgs_BuiltinProfilesKeepPromptNextToDashP(t *testing.T) {
-	for _, ref := range []string{"antigravity", "antigravity_notools"} {
-		p, _ := Lookup(ref)
-		got, err := StreamingArgs(ref, p.Args)
-		if err != nil {
-			t.Fatalf("%s: %v", ref, err)
-		}
-		i := slices.Index(got, "-p")
-		if i < 0 || i+1 >= len(got) || got[i+1] != promptFileInstruction {
-			t.Errorf("%s: -p must be immediately followed by the prompt instruction: %q", ref, got)
-		}
-		if !slices.Contains(got, "stream-json") || slices.Contains(got, "json") {
-			t.Errorf("%s: output format not swapped: %q", ref, got)
 		}
 	}
 }
@@ -393,5 +299,75 @@ func TestLookup_CredentialFilesAreCopies(t *testing.T) {
 	listed.CredentialFiles[0] = "mutated"
 	if again2, _ := Lookup("openai_codex"); again2.CredentialFiles[0] != ".codex/auth.json" {
 		t.Error("registry credential files were modified through a List result")
+	}
+}
+
+func TestReadCredentials(t *testing.T) {
+	p, _ := Lookup("openai_codex")
+	dir := t.TempDir()
+	if _, err := p.ReadCredentials(dir); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Errorf("missing file err = %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	login := filepath.Join(dir, ".codex", "auth.json")
+	if err := os.WriteFile(login, []byte(`{"k":"v"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.ReadCredentials(dir)
+	if err != nil || string(got[".codex/auth.json"]) != `{"k":"v"}` || len(got) != 1 {
+		t.Fatalf("got = %v, err = %v", got, err)
+	}
+
+	other := filepath.Join(t.TempDir(), "real")
+	if err := os.WriteFile(other, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linked := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(linked, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(linked, ".codex", "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ReadCredentials(linked); err == nil || !strings.Contains(err.Error(), "regular file") {
+		t.Errorf("symlink err = %v", err)
+	}
+
+	big := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(big, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(big, ".codex", "auth.json"), make([]byte, maxCredentialBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.ReadCredentials(big); err == nil || !strings.Contains(err.Error(), "larger") {
+		t.Errorf("oversized err = %v", err)
+	}
+	if _, err := (Profile{}).ReadCredentials(dir); err == nil {
+		t.Error("a profile without login files read something")
+	}
+}
+
+func TestProfiles_LoginCommand(t *testing.T) {
+	for ref, p := range List() {
+		if len(p.LoginCommand) > 0 && p.LoginCommand[0] != p.Command {
+			t.Errorf("%s: login command %v does not start with the CLI %q", ref, p.LoginCommand, p.Command)
+		}
+		if len(p.LoginCommand) > 0 && len(p.CredentialFiles) == 0 {
+			t.Errorf("%s: a login command without login files to read back", ref)
+		}
+	}
+	p, _ := Lookup("openai_codex")
+	if len(p.LoginCommand) == 0 {
+		t.Fatal("openai_codex has no login command")
+	}
+	p.LoginCommand[0] = "changed"
+	if q, _ := Lookup("openai_codex"); q.LoginCommand[0] == "changed" {
+		t.Error("LoginCommand is shared between lookups")
+	}
+	if ag, _ := Lookup("antigravity"); len(ag.LoginCommand) != 0 {
+		t.Error("antigravity has no login aicli can drive")
 	}
 }

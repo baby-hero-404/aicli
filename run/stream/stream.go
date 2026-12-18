@@ -34,27 +34,31 @@ const DefaultMaxSummary = 4096
 
 // Tool describes a tool call in a tool.use or tool.result Event.
 type Tool struct {
-	Name string
+	Name string `json:"name"`
 	// Summary is a short, truncated description: the call's parameters for tool.use, its
 	// output for tool.result. It may contain anything the tool touched, so callers must redact
 	// it before it leaves the server.
-	Summary string
-	IsError bool
+	Summary string `json:"summary,omitempty"`
+	IsError bool   `json:"is_error,omitempty"`
+	// Denied is true on a tool.result when the CLI refused to run the call (a permission or
+	// policy refusal) as opposed to the tool running and failing. Only decoders for CLIs that
+	// report the difference set it; the rest leave it false, which does not mean "allowed".
+	Denied bool `json:"denied,omitempty"`
 }
 
 // Event is one normalized unit of CLI output.
 type Event struct {
-	Kind Kind
+	Kind Kind `json:"kind"`
 	// Text is set for assistant.text and user.message.
-	Text string
+	Text string `json:"text,omitempty"`
 	// Tool is set for tool.use and tool.result.
-	Tool *Tool
+	Tool *Tool `json:"tool,omitempty"`
 	// Meta holds scalar metadata (for example token counts on turn.completed, or the failure
 	// status on turn.failed). Values are plain strings.
-	Meta map[string]string
+	Meta map[string]string `json:"meta,omitempty"`
 	// SessionID is the CLI's own conversation/session ID when the line carried one. It never
 	// leaves the server.
-	SessionID string
+	SessionID string `json:"-"`
 }
 
 // Decoder turns one complete line of CLI output into events.

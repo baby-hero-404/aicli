@@ -94,7 +94,7 @@ func (s *Store) switchTo(name, version string, recordPrevious bool) error {
 // Previous returns the version that was current before the last switch. ok is false when none is
 // recorded; "" with ok true means the CLI baked into the image.
 func (s *Store) Previous(name string) (version string, ok bool, err error) {
-	if _, err := lookup(name); err != nil {
+	if _, err := s.lookup(name); err != nil {
 		return "", false, err
 	}
 	b, err := os.ReadFile(s.toolFile(name, "previous"))
@@ -114,7 +114,7 @@ func (s *Store) Previous(name string) (version string, ok bool, err error) {
 // BadVersions returns the versions marked bad, with the reason. Sync never makes one current
 // again.
 func (s *Store) BadVersions(name string) (map[string]string, error) {
-	if _, err := lookup(name); err != nil {
+	if _, err := s.lookup(name); err != nil {
 		return nil, err
 	}
 	bad := map[string]string{}

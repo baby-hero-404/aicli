@@ -6,8 +6,11 @@ import { useEffect, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 // src/react/ConversationList.tsx
 /** Your conversations, newest first, with a button to start a new one. */
-function ConversationList({ profile, selectedId, onSelect, pageSize = 20, className }) {
+function ConversationList({ profile, profiles, selectedId, onSelect, pageSize = 20, className }) {
 	const client = useClient();
+	const options = profiles && profiles.length > 0 ? profiles : [profile ?? "antigravity"];
+	const [chosenProfile, setChosenProfile] = useState(profile ?? options[0]);
+	const activeProfile = options.includes(chosenProfile) ? chosenProfile : options[0];
 	const [items, setItems] = useState([]);
 	const [next, setNext] = useState();
 	const [loading, setLoading] = useState(true);
@@ -44,7 +47,7 @@ function ConversationList({ profile, selectedId, onSelect, pageSize = 20, classN
 	async function create() {
 		setError(null);
 		try {
-			const c = await client.conversations.create({ profile });
+			const c = await client.conversations.create({ profile: activeProfile });
 			setItems((prev) => [c, ...prev]);
 			onSelect(c.id);
 		} catch (err) {
@@ -55,10 +58,22 @@ function ConversationList({ profile, selectedId, onSelect, pageSize = 20, classN
 		className: cls("aicli-list", className),
 		"aria-label": "Conversations",
 		children: [
-			/* @__PURE__ */ jsx("button", {
-				type: "button",
-				onClick: () => void create(),
-				children: "New conversation"
+			/* @__PURE__ */ jsxs("div", {
+				className: "aicli-list-controls",
+				children: [options.length > 1 && /* @__PURE__ */ jsx("select", {
+					"aria-label": "Profile",
+					className: "aicli-profile-select",
+					value: activeProfile,
+					onChange: (e) => setChosenProfile(e.target.value),
+					children: options.map((p) => /* @__PURE__ */ jsx("option", {
+						value: p,
+						children: p
+					}, p))
+				}), /* @__PURE__ */ jsx("button", {
+					type: "button",
+					onClick: () => void create(),
+					children: "New conversation"
+				})]
 			}),
 			error && /* @__PURE__ */ jsx("p", {
 				role: "alert",
@@ -69,13 +84,20 @@ function ConversationList({ profile, selectedId, onSelect, pageSize = 20, classN
 				type: "button",
 				"aria-current": c.id === selectedId ? "true" : void 0,
 				onClick: () => onSelect(c.id),
-				children: [/* @__PURE__ */ jsx("span", {
-					className: "aicli-list-title",
-					children: c.title || "Untitled"
-				}), /* @__PURE__ */ jsx("time", {
-					dateTime: c.createdAt,
-					children: new Date(c.createdAt).toLocaleString()
-				})]
+				children: [
+					/* @__PURE__ */ jsx("span", {
+						className: "aicli-list-title",
+						children: c.title || "Untitled"
+					}),
+					/* @__PURE__ */ jsx("span", {
+						className: "aicli-list-profile",
+						children: c.profile
+					}),
+					/* @__PURE__ */ jsx("time", {
+						dateTime: c.createdAt,
+						children: new Date(c.createdAt).toLocaleString()
+					})
+				]
 			}) }, c.id)) }),
 			!loading && items.length === 0 && !error && /* @__PURE__ */ jsx("p", {
 				className: "aicli-empty",

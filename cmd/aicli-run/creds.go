@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/run"
 )
 
@@ -22,6 +23,8 @@ const (
 	// values ("true", "Bearer", ids of a few characters) would blank ordinary words in the output.
 	minSecretLen = 8
 	redacted     = "[REDACTED]"
+	// minEnvSecretLen is the shortest credential environment value that is scrubbed by value.
+	minEnvSecretLen = 4
 
 	writeBackDisabled  = "disabled"
 	writeBackUnchanged = "unchanged"
@@ -91,8 +94,14 @@ func newTaskID() string {
 // shape-based run.RedactSecrets (which cannot know a value that has no recognizable shape).
 type scrubber struct{ secrets []string }
 
-func newScrubber(creds []credFile) *scrubber {
+func newScrubber(creds []credFile, values ...string) *scrubber {
 	seen := map[string]bool{}
+	for _, v := range values {
+		// A value the caller named as a credential is scrubbed whole, whatever its length.
+		if len(v) >= minEnvSecretLen {
+			seen[v] = true
+		}
+	}
 	add := func(s string) {
 		if len(s) >= minSecretLen && !seen[s] {
 			seen[s] = true
@@ -127,6 +136,32 @@ func walkStrings(v any, f func(string)) {
 			walkStrings(e, f)
 		}
 	}
+}
+
+// addCredentials adds the secret values of a login lent by an account store. It must be called
+// before anything is scrubbed concurrently, which a Pool's OnLease hook guarantees.
+func (s *scrubber) addCredentials(c account.Credentials) {
+	seen := map[string]bool{}
+	for _, secret := range s.secrets {
+		seen[secret] = true
+	}
+	add := func(v string, min int) {
+		if len(v) >= min && !seen[v] {
+			seen[v] = true
+			s.secrets = append(s.secrets, v)
+		}
+	}
+	for _, v := range c.Env {
+		add(v, minEnvSecretLen)
+	}
+	for _, content := range c.Files {
+		add(strings.TrimSpace(string(content)), minSecretLen)
+		var v any
+		if json.Unmarshal(content, &v) == nil {
+			walkStrings(v, func(leaf string) { add(leaf, minSecretLen) })
+		}
+	}
+	sort.Slice(s.secrets, func(i, j int) bool { return len(s.secrets[i]) > len(s.secrets[j]) })
 }
 
 // Scrub returns s without any login value and without secret-shaped strings.

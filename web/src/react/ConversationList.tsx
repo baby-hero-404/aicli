@@ -7,8 +7,10 @@ import { describe } from "./Conversation";
 import { cls } from "./MessageList";
 
 export interface ConversationListProps {
-  /** Profile for new conversations; it must be on the server's allowlist. */
-  profile: string;
+  /** Default profile for new conversations; must be on the server's allowlist. */
+  profile?: string;
+  /** Allowed profiles for new conversations; when more than one is given, a selector is shown. */
+  profiles?: readonly string[];
   selectedId?: string;
   onSelect: (conversationId: string) => void;
   pageSize?: number;
@@ -16,8 +18,11 @@ export interface ConversationListProps {
 }
 
 /** Your conversations, newest first, with a button to start a new one. */
-export function ConversationList({ profile, selectedId, onSelect, pageSize = 20, className }: ConversationListProps) {
+export function ConversationList({ profile, profiles, selectedId, onSelect, pageSize = 20, className }: ConversationListProps) {
   const client = useClient();
+  const options = profiles && profiles.length > 0 ? profiles : [profile ?? "antigravity"];
+  const [chosenProfile, setChosenProfile] = useState(profile ?? options[0]!);
+  const activeProfile = options.includes(chosenProfile) ? chosenProfile : options[0]!;
   const [items, setItems] = useState<Conversation[]>([]);
   const [next, setNext] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
@@ -57,7 +62,7 @@ export function ConversationList({ profile, selectedId, onSelect, pageSize = 20,
   async function create() {
     setError(null);
     try {
-      const c = await client.conversations.create({ profile });
+      const c = await client.conversations.create({ profile: activeProfile });
       setItems((prev) => [c, ...prev]);
       onSelect(c.id);
     } catch (err) {
@@ -67,9 +72,25 @@ export function ConversationList({ profile, selectedId, onSelect, pageSize = 20,
 
   return (
     <nav className={cls("aicli-list", className)} aria-label="Conversations">
-      <button type="button" onClick={() => void create()}>
-        New conversation
-      </button>
+      <div className="aicli-list-controls">
+        {options.length > 1 && (
+          <select
+            aria-label="Profile"
+            className="aicli-profile-select"
+            value={activeProfile}
+            onChange={(e) => setChosenProfile(e.target.value)}
+          >
+            {options.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        )}
+        <button type="button" onClick={() => void create()}>
+          New conversation
+        </button>
+      </div>
       {error && (
         <p role="alert" className="aicli-error">
           {error}
@@ -80,6 +101,7 @@ export function ConversationList({ profile, selectedId, onSelect, pageSize = 20,
           <li key={c.id}>
             <button type="button" aria-current={c.id === selectedId ? "true" : undefined} onClick={() => onSelect(c.id)}>
               <span className="aicli-list-title">{c.title || "Untitled"}</span>
+              <span className="aicli-list-profile">{c.profile}</span>
               <time dateTime={c.createdAt}>{new Date(c.createdAt).toLocaleString()}</time>
             </button>
           </li>

@@ -227,7 +227,7 @@ type blockingRuntime struct {
 }
 
 func newBlocking() *blockingRuntime {
-	return &blockingRuntime{started: make(chan struct{}, 16), release: make(chan struct{}), stdout: agyLine("init", "")}
+	return &blockingRuntime{started: make(chan struct{}, 16), release: make(chan struct{}), stdout: agyCompleted}
 }
 
 func (b *blockingRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox.CommandResult, error) {
@@ -243,12 +243,10 @@ func (b *blockingRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (
 	}
 }
 
-func agyLine(kind, id string) string {
-	if kind == "init" {
-		return `{"event":"init","conversation_id":"blocking-1","init":{}}` + "\n"
-	}
-	return ""
-}
+// agyCompleted is the shortest agy stream that counts as a finished turn: a streamed run that
+// never reports completion is classified as failed.
+const agyCompleted = `{"event":"init","conversation_id":"blocking-1","init":{}}` + "\n" +
+	`{"event":"result","result":{"conversation_id":"blocking-1","status":"SUCCESS","response":"ok\n","num_turns":1}}` + "\n"
 
 func fixture(t *testing.T, name string) string {
 	t.Helper()
@@ -382,7 +380,6 @@ func TestNewService_Validation(t *testing.T) {
 		{"no store", func(c *Config) { c.Store = nil }, false},
 		{"no resolver", func(c *Config) { c.Resolver = nil }, false},
 		{"no profiles", func(c *Config) { c.Profiles = nil }, false},
-		{"profile that cannot stream", func(c *Config) { c.Profiles = []string{"claude_code"} }, false},
 		{"unknown profile", func(c *Config) { c.Profiles = []string{"nope"} }, false},
 	}
 	for _, tt := range tests {
@@ -1151,7 +1148,10 @@ func (p *policyRuntime) Run(_ context.Context, req sandbox.CommandRequest) (*san
 	p.mu.Lock()
 	p.executed++
 	p.mu.Unlock()
-	return &sandbox.CommandResult{}, nil
+	if req.Output != nil {
+		_, _ = io.WriteString(req.Output, agyCompleted)
+	}
+	return &sandbox.CommandResult{Stdout: agyCompleted}, nil
 }
 
 // A Resolver is trusted, but a mistake in it must not hand the host user's HOME to the sandbox.
@@ -1166,7 +1166,8 @@ func TestResolverMountingHostHomeIsRejected(t *testing.T) {
 	}{
 		{"HOME itself", home, true},
 		{"parent of HOME", filepath.Dir(home), true},
-		{"directory inside HOME", filepath.Join(home, "sessions", "c1"), false},
+		{"directory inside HOME", filepath.Join(home, "sessions", "c1"), true},
+		{"directory outside HOME", filepath.Join(t.TempDir(), "sessions", "c1"), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

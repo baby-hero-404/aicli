@@ -45,7 +45,8 @@ stream yet and are rejected at start-up.
   hit a collision with an existing `…0021`).
 - Never mount anything from your users' HOME. The sandbox rejects a mount whose host source is
   the HOME of the user running the server, or a directory above it such as `/` (the turn then
-  fails with `run_failed`); a directory inside HOME, such as your data root, is allowed.
+  fails with `run_failed`); a workspace inside HOME is allowed, while `SessionDir` (and every
+  other non-workspace mount) must sit outside HOME.
 
 ## Go side
 

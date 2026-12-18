@@ -1,0 +1,69 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/baby-hero-404/aicli/sandbox"
+)
+
+func TestCheck_ReportsTheLoginState(t *testing.T) {
+	ok := &sandbox.CommandResult{}
+	tests := []struct {
+		name                                          string
+		results                                       []*sandbox.CommandResult
+		wantOK, wantChecked, wantInvalid, wantConfirm bool
+		wantExit                                      int
+	}{
+		{"logged in", []*sandbox.CommandResult{ok, {Stdout: `{"loggedIn": true}`}}, true, true, false, false, 0},
+		{"confirmed logout", []*sandbox.CommandResult{ok, {Stdout: `{"loggedIn": false}`}}, false, true, true, true, 0},
+		{"check could not tell", []*sandbox.CommandResult{ok, {ExitCode: 3, Stderr: "boom"}}, false, false, false, false, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := baseReq(t)
+			req.AuthCheckCommand = "claude auth status"
+			runner, _ := newRunner(tt.results...)
+			res, err := runner.Check(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.OK() != tt.wantOK || res.Checked != tt.wantChecked || res.AuthInvalid != tt.wantInvalid || res.AuthInvalidConfirmed != tt.wantConfirm || res.ExitCode != tt.wantExit {
+				t.Errorf("res = %+v", res)
+			}
+		})
+	}
+}
+
+// Checking a login can refresh it; the new file must reach the caller.
+func TestCheck_ReturnsRefreshedFilesAndPassesCredentialEnv(t *testing.T) {
+	req := baseReq(t)
+	req.AuthCheckCommand = "claude auth status"
+	req.CredentialEnv = map[string]string{"ANTHROPIC_API_KEY": "sk-key"}
+	runner, rt := newRunner(&sandbox.CommandResult{}, &sandbox.CommandResult{
+		Stdout:                 `{"loggedIn": true}`,
+		UpdatedCredentialFiles: map[string]string{"/home/agent/.claude/.credentials.json": "fresh"},
+	})
+	res, err := runner.Check(context.Background(), req)
+	if err != nil || !res.OK() {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if res.UpdatedCredentialFiles[".claude/.credentials.json"] != "fresh" {
+		t.Errorf("UpdatedCredentialFiles = %v", res.UpdatedCredentialFiles)
+	}
+	for i, r := range rt.reqs {
+		if r.CredentialEnv["ANTHROPIC_API_KEY"] != "sk-key" {
+			t.Errorf("request %d did not carry the credential variable: %+v", i, r.CredentialEnv)
+		}
+	}
+}
+
+func TestCheck_RejectsAForeignCredentialVariable(t *testing.T) {
+	req := baseReq(t)
+	req.CredentialEnv = map[string]string{"PATH": "x"}
+	runner, _ := newRunner()
+	if _, err := runner.Check(context.Background(), req); !errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("err = %v, want ErrInvalidRequest", err)
+	}
+}

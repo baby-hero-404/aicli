@@ -20,7 +20,7 @@ TMPDIR=$(mktemp -d) bin/aicli-run \
 
 1. Reads the profile (`profile.Lookup`), and exactly the files in its `CredentialFiles` from the invoking user's HOME into memory (for `openai_codex`: `.codex/auth.json`). A missing file, a symlink, a non-regular file or a file over 1 MiB stops the command with exit status 2 before any container exists. HOME is never mounted.
 2. Runs the CLI through `run.Runner` on a `sandbox/docker` runtime wrapped with `toolchain` (host-installed CLI versions are mounted read-only), with the login injected as a credential file. The container is removed afterwards.
-3. Writes `trace.log` and `run.json` into `--out`, and removes every secret value it knows from them.
+3. Writes `trace.log`, `stdout.log`, `stderr.log`, `events.jsonl` and `run.json` into `--out`, and removes every secret value it knows from them while they are written (a `SIGKILL` leaves no unscrubbed byte on disk).
 
 ## Flags
 
@@ -34,11 +34,21 @@ TMPDIR=$(mktemp -d) bin/aicli-run \
 | `--tool-version tool=version` | Pin a host-installed CLI version for this run (repeatable). Without it the tool's `current` version is used. A version that is not installed fails the run before it starts. |
 | `--timeout`, `--idle-timeout` | Absolute limit and silence limit. Defaults: `run.DefaultTimeout` and the runtime's. |
 | `--pids-limit` | Process cap in the container. Default 512; `0` means no cap. |
+| `--memory` | Memory limit of the container (`4g`, `512m`, a byte count). Default `4g`; `0` means no limit. |
+| `--cpus` | CPU limit of the container. Default `2`; `0` means no limit. |
 | `--write-back` | See below. Off by default. |
+| `--account-store DIR`, `--account ID` | Lease the login from an account store (see [accounts.md](accounts.md)) instead of `$HOME`: the pool picks an account, or `--account` pins one. Not with `--auth-dir`, `--pass-env` or `--write-back` (the store keeps a refreshed login itself). `--account` needs `--account-store`. `run.json` records `account_id`. With `--session-dir` the account is written to `<session-dir>/.aicli-account`, and `--resume` then uses it: another `--account`, or no store, is exit 2, and an owner that is disabled or gone fails the run instead of moving to another login. |
+| `--auth-dir DIR` | Absolute directory to read the profile's login files from instead of `$HOME`, with the same checks. Not with `--pass-env`; not with `--write-back`. |
+| `--pass-env NAME` | Pass the API key in this process's environment variable `NAME` to the CLI (repeatable). `NAME` must be one the profile lists as `CredentialEnv` (`CODEX_API_KEY` for Codex, `ANTHROPIC_API_KEY` for Claude; both unverified until recorded against a pinned binary), and must be set and non-empty. No login file is read. The value is scrubbed from every output by value; `run.json` lists only the names (`credential_env`). Not with `--auth-dir` or `--write-back`. |
+| `--env NAME=VALUE` | Set a plain environment variable (repeatable), for example `LANG`. A credential variable of the profile (use `--pass-env`) or a name aicli protects (`HOME`, `PATH`, `BASH_ENV`, `AICLI_*`, `LD_*`, the profile's state variables; see `sandbox.ProtectedEnvName`) is refused. `run.json` lists only the names (`env_names`). |
+| `--network none\|bridge` | The container network. Default: the runtime's. |
+| `--model NAME` | Ask the CLI for a model through its adapter (Codex `-m`). |
+| `--resume ID` | Continue session `ID` through the adapter's resume form. Needs `--session-dir`. The run fails with `error_kind: session_mismatch` when the CLI starts another session or never reports one. |
+| `--ro-mount HOST:CONTAINER` | Mount a host path read-only at a container path (repeatable), for reference material. The source must exist, must not be, cover or lie inside the host `$HOME`, and must not contain `:`; the target must be a clean absolute path that does not touch `/workspace`, `/run/aicli`, the sandbox HOME itself, a login file, session state or the toolchain mounts. Recorded in `run.json` as `read_only_mounts`. |
 | `--session-dir` | Absolute host directory that keeps the CLI's state between runs. See [Continuing a session](#continuing-a-session). Off by default. |
-| `-- <args>` | Required. Everything after it **replaces** the profile's `Args`; nothing is appended. The prompt is fed on stdin (`< prompt.md`) unless an argument contains `{prompt_file}`. |
+| `-- <args>` | Required. Everything after it **replaces** the profile's `Args`; nothing is appended. The prompt is fed on stdin unless an argument contains `{prompt_file}`. `{state_dir}` expands to the run's read-only state directory. |
 
-The container always runs with `cap-drop ALL` and `no-new-privileges`. The network is the runtime default (egress on, because the CLI must reach its model).
+The container always runs with `cap-drop ALL` and `no-new-privileges`. When aicli ends a run itself (idle timeout, loop, output limit, timeout, Ctrl-C) the CLI first gets SIGTERM and is killed after a 3 second grace. The network is the runtime default (egress on, because the CLI must reach its model).
 
 ## Why the arguments replace the profile's
 
@@ -46,8 +56,11 @@ Profile `Args` are fixed (for `openai_codex`: `exec --full-auto …`) and `run.R
 
 ## Output
 
+- `stdout.log` and `stderr.log`: each stream alone, scrubbed as it is written. `events.jsonl`: one normalized event per line (`{"kind", "text"?, "tool"?, "meta"?}`, never the session ID) for every line the profile's decoder understands; the arguments are never changed to produce it, so a CLI run without a streaming format simply yields few or no events. `skipped_lines` in `run.json` counts the ones it could not decode.
 - `trace.log`: the CLI's combined stdout and stderr, in the order the container produced them. The CLI's own JSON lines (for example Codex `exec --json`) are in it, mixed with anything written to stderr: read it line by line and keep the lines that parse. Redaction makes it not byte-exact.
-- `run.json`: `profile`, `command` (redacted), `exit_code`, `success`, `error`, `quota_exceeded`, `auth_invalid`, `auth_invalid_confirmed`, `idle_timeout`, `loop_killed`, `awaiting_input`, `duration_ms`, `tool_versions` (those requested with `--tool-version`), `credential_files` (names only), `wrote_back`, `aicli_commit` (`revision`, `modified`, from the build info), and `session_dir` (only when `--session-dir` is set). It never holds credential content or anything from the session directory.
+- `run.json`: `profile`, `command` (redacted), `exit_code`, `success`, `error`, `quota_exceeded`, `auth_invalid`, `auth_invalid_confirmed`, `idle_timeout`, `loop_killed`, `awaiting_input`, `duration_ms`, `tool_versions` (those requested with `--tool-version`), `credential_files` (names only), `wrote_back`, `aicli_commit` (`revision`, `modified`, from the build info), and `session_dir` (only when `--session-dir` is set). Schema version 2 adds `schema_version`, `argv` (the arguments after `--`, scrubbed), `error_kind` (`output_limit`, `idle_timeout`, `loop`, `auth`, `quota`, `awaiting_input`, `exit`, `incomplete_stream`, `turn_failed`, `session_mismatch`; empty on success), `turn_completed`, `session_id`, `model`, `tools_denied`, `skipped_lines`, `image` (the image ID when Docker could inspect it), `network_mode`, `env_names`, `credential_env`, `executed_tool_versions` (what the toolchain wrapper actually mounted) and `telemetry`. Every v0.3.3 field keeps its name and meaning. `session_id` is the CLI's own conversation ID: treat `run.json` like the login when you pass it on. `run.json` never holds credential content, environment values or anything from the session directory.
+
+`success` here is the run's own verdict without a decoder in the way: a clean exit with none of the failure signals. A decoded `turn_completed` does not make a run succeed and a missing one does not fail it, because the arguments are the caller's.
 
 Exit status: `0` the run succeeded; `1` the run happened but did not succeed, or was interrupted or failed to complete; `2` usage or pre-flight error, before any container.
 
@@ -82,6 +95,6 @@ The container is still new for every turn; only the CLI's state persists. Use on
 
 ## Things to know
 
-- While the CLI runs, `<workspace>/.aicli/prompt.md` exists (`run.Runner` writes the prompt there) and the CLI can see it. It is removed afterwards.
+- The run's own files (the prompt for `{prompt_file}` arguments, context files, a CLI's private catalog) live in a state directory outside the workspace, mounted read-only at `/run/aicli` and removed afterwards. The workspace is never written to by aicli, and a `.aicli` directory already in it is left alone. A stdin run needs no prompt file at all.
 - `toolchain.WrapDefault` creates `~/.aicli/tools/.staging` on the host if it does not exist (the root `aicli-tools setup` uses).
 - A CLI whose login is not a plain file (for example agy on a host that keeps it in the system keyring) has no `CredentialFiles`, and `aicli-run` refuses its profile.

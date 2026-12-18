@@ -37,14 +37,22 @@ function MessageList({ turns, className }) {
 						className: "aicli-tool",
 						"data-done": tool.done,
 						"data-error": tool.isError ? "true" : void 0,
-						children: [/* @__PURE__ */ jsx("span", {
-							className: "aicli-tool-name",
-							children: tool.name
-						}), tool.summary && /* @__PURE__ */ jsx("span", {
-							className: "aicli-tool-summary",
-							style: pre,
-							children: ` ${tool.summary}`
-						})]
+						"data-denied": tool.denied ? "true" : void 0,
+						children: [
+							/* @__PURE__ */ jsx("span", {
+								className: "aicli-tool-name",
+								children: tool.name
+							}),
+							tool.denied && /* @__PURE__ */ jsx("span", {
+								className: "aicli-tool-denied",
+								children: " (denied)"
+							}),
+							tool.summary && /* @__PURE__ */ jsx("span", {
+								className: "aicli-tool-summary",
+								style: pre,
+								children: ` ${tool.summary}`
+							})
+						]
 					}, i))
 				}),
 				(t.assistant !== "" || t.status === "running") && /* @__PURE__ */ jsxs("div", {
@@ -56,6 +64,10 @@ function MessageList({ turns, className }) {
 						style: pre,
 						children: t.assistant
 					})]
+				}),
+				t.status === "completed" && t.usage && /* @__PURE__ */ jsx("p", {
+					className: "aicli-usage",
+					children: formatUsage(t.usage)
 				}),
 				t.status === "failed" && /* @__PURE__ */ jsx("p", {
 					role: "alert",
@@ -72,5 +84,12 @@ function MessageList({ turns, className }) {
 }
 function cls(...names) {
 	return names.filter(Boolean).join(" ");
+}
+function formatUsage(usage) {
+	const parts = [];
+	if (usage.inputTokens !== void 0) parts.push(`${usage.inputTokens} in`);
+	if (usage.outputTokens !== void 0) parts.push(`${usage.outputTokens} out`);
+	if (usage.totalTokens !== void 0) parts.push(`${usage.totalTokens} total`);
+	return `Tokens: ${parts.join(" · ")}`;
 }
 export { MessageList, cls };

@@ -29,7 +29,10 @@ type Runtime struct {
 	OnRollback func(RollbackEvent)
 }
 
-var _ sandbox.Runtime = (*Runtime)(nil)
+var (
+	_ sandbox.Runtime        = (*Runtime)(nil)
+	_ sandbox.BinaryResolver = (*Runtime)(nil)
+)
 
 // Wrap returns inner with the store's tools mounted read-only into every Run and
 // RunInteractive. Requests are copied, never modified.
@@ -38,8 +41,8 @@ func Wrap(inner sandbox.Runtime, store *Store) *Runtime {
 }
 
 // WrapDefault opens the default toolchain store (at DefaultRoot()) and wraps inner.
-func WrapDefault(inner sandbox.Runtime) (*Runtime, error) {
-	store, err := OpenDefault()
+func WrapDefault(inner sandbox.Runtime, tools ...ToolSpec) (*Runtime, error) {
+	store, err := OpenDefault(tools...)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +56,12 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 		return nil, err
 	}
 	res, err := r.inner.Run(ctx, req)
-	if err == nil {
+	if res != nil && len(mounted) > 0 {
+		res.ToolVersions = maps.Clone(mounted)
+	}
+	// A probe aicli starts for itself (a --version check) says nothing about how the release
+	// behaves on real work, so it never counts towards the tool's health.
+	if err == nil && !req.InternalProbe {
 		r.report(req, mounted, res)
 	}
 	return res, err
@@ -66,6 +74,25 @@ func (r *Runtime) RunInteractive(ctx context.Context, req sandbox.CommandRequest
 		return err
 	}
 	return r.inner.RunInteractive(ctx, req, stdin, stdout, stderr)
+}
+
+// BinaryIdentity implements sandbox.BinaryResolver. A command that is one of the mounted
+// installed tools is identified by tool and version, which is exactly what changes when an
+// update or a rollback swaps the release; anything else is left to the wrapped runtime.
+func (r *Runtime) BinaryIdentity(ctx context.Context, req sandbox.CommandRequest, command string) (string, error) {
+	req, mounted, err := r.apply(req)
+	if err != nil {
+		return "", err
+	}
+	for name, version := range mounted {
+		if t, err := r.store.lookup(name); err == nil && t.Binary == command {
+			return "toolchain:" + name + "@" + version, nil
+		}
+	}
+	if rr, ok := r.inner.(sandbox.BinaryResolver); ok {
+		return rr.BinaryIdentity(ctx, req, command)
+	}
+	return "", nil
 }
 
 // Layout implements sandbox.LayoutProvider by delegating to the wrapped runtime.
@@ -112,8 +139,8 @@ func (r *Runtime) apply(req sandbox.CommandRequest) (sandbox.CommandRequest, map
 			return req, nil, err
 		}
 		names = append(names, name)
-		t, _ := lookup(name)
-		for k, v := range t.env {
+		t, _ := r.store.lookup(name)
+		for k, v := range t.Env {
 			if _, set := env[k]; !set {
 				env[k] = v
 			}
@@ -160,7 +187,7 @@ func (r *Runtime) report(req sandbox.CommandRequest, mounted map[string]string, 
 	}
 	command := strings.Join(req.Command, " ")
 	for name, version := range mounted {
-		if t, err := lookup(name); err != nil || !mentions(command, t.binary) {
+		if t, err := r.store.lookup(name); err != nil || !mentions(command, t.Binary) {
 			continue
 		}
 		ev, err := r.store.ReportOutcome(name, version, ok, fmt.Sprintf("exit code %d", res.ExitCode), r.Health)

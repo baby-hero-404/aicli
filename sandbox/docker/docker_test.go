@@ -98,36 +98,30 @@ func TestRuntimeHomeBindMount(t *testing.T) {
 		t.Fatalf("Failed to create docker runtime: %v", err)
 	}
 
+	// A session mount may sit inside the sandbox HOME, but never replace it: HOME also holds the
+	// login files and the other state aicli places there.
 	homeDir := leakyTempDir(t)
-
-	if err := rt.Prewarm(ctx); err != nil {
-		t.Fatalf("Prewarm failed: %v", err)
+	_, err = rt.Run(ctx, sandbox.CommandRequest{
+		Command:       []string{"true"},
+		SessionMounts: map[string]string{"/home/agent": homeDir},
+		Timeout:       15 * time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "sandbox HOME") {
+		t.Fatalf("err = %v, want the HOME replacement refused", err)
 	}
 
-	req := sandbox.CommandRequest{
-		Command: []string{"bash", "-c", "echo 'test-home-content' > /home/agent/test_home_file.txt"},
-		SessionMounts: map[string]string{
-			"/home/agent": homeDir,
-		},
-		Timeout: 15 * time.Second,
+	inside := leakyTempDir(t)
+	res, err := rt.Run(ctx, sandbox.CommandRequest{
+		Command:       []string{"bash", "-c", "echo 'test-home-content' > /home/agent/.state/test_home_file.txt"},
+		SessionMounts: map[string]string{"/home/agent/.state": inside},
+		Timeout:       15 * time.Second,
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("Run = %+v, %v", res, err)
 	}
-
-	res, err := rt.Run(ctx, req)
-	if err != nil {
-		t.Fatalf("Run failed: %v", err)
-	}
-	if res.ExitCode != 0 {
-		t.Fatalf("Run failed with exit code %d. Stderr: %s", res.ExitCode, res.Stderr)
-	}
-
-	hostFilePath := filepath.Join(homeDir, "test_home_file.txt")
-	data, err := os.ReadFile(hostFilePath)
-	if err != nil {
-		t.Fatalf("Failed to read file from host home dir mount: %v", err)
-	}
-
-	if content := string(data); strings.TrimSpace(content) != "test-home-content" {
-		t.Errorf("Expected content 'test-home-content', got %q", content)
+	data, err := os.ReadFile(filepath.Join(inside, "test_home_file.txt"))
+	if err != nil || strings.TrimSpace(string(data)) != "test-home-content" {
+		t.Errorf("content = %q, %v", data, err)
 	}
 }
 

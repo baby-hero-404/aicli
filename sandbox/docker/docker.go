@@ -2,12 +2,13 @@
 package docker
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"github.com/baby-hero-404/aicli/sandbox"
 	"github.com/baby-hero-404/aicli/sandbox/internal/watch"
 	"io"
+	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -48,15 +49,19 @@ type Config struct {
 	MemoryBytes       int64
 	NanoCPUs          int64
 	DisableNetworking bool
-	// CapDrop lists Linux capabilities removed from every container (for example "ALL").
-	// Empty keeps the Docker default set.
+	// CapDrop lists Linux capabilities removed from every container. Nil means the hardened
+	// default, ["ALL"]; a non-nil empty slice keeps Docker's default capability set.
 	CapDrop []string
-	// SecurityOpt is passed to every container as is (for example "no-new-privileges").
-	// Empty keeps the Docker default.
+	// SecurityOpt is passed to every container as is. Nil means the hardened default,
+	// ["no-new-privileges"]; a non-nil empty slice passes nothing.
 	SecurityOpt []string
-	// PidsLimit caps the number of processes in every container. Zero or negative means no cap.
+	// PidsLimit caps the number of processes in every container. Zero means DefaultPidsLimit;
+	// a negative value means no cap.
 	PidsLimit int64
 }
+
+// DefaultPidsLimit is Config.PidsLimit when it is zero.
+const DefaultPidsLimit int64 = 512
 
 // Runtime runs sandbox requests as Docker containers. It implements sandbox.Runtime.
 type Runtime struct {
@@ -64,7 +69,10 @@ type Runtime struct {
 	config Config
 }
 
-var _ sandbox.Runtime = (*Runtime)(nil)
+var (
+	_ sandbox.Runtime        = (*Runtime)(nil)
+	_ sandbox.BinaryResolver = (*Runtime)(nil)
+)
 
 // New connects to the Docker daemon configured by the environment (DOCKER_HOST etc.).
 func New(config Config) (*Runtime, error) {
@@ -120,7 +128,8 @@ func (r *Runtime) Prewarm(ctx context.Context) error {
 
 // hostConfig builds the HostConfig shared by every container the runtime creates. The
 // hardening fields of Config are copied, so the caller cannot change a running runtime by
-// editing its own slices later, and stay unset (Docker defaults) when the Config leaves them empty.
+// editing its own slices later. A zero Config is hardened: all capabilities dropped,
+// no-new-privileges, and a process cap; each can be opted out of explicitly.
 func (r *Runtime) hostConfig(networkMode container.NetworkMode, mounts []mount.Mount) *container.HostConfig {
 	hc := &container.HostConfig{
 		NetworkMode: networkMode,
@@ -130,14 +139,23 @@ func (r *Runtime) hostConfig(networkMode container.NetworkMode, mounts []mount.M
 		},
 		Mounts: mounts,
 	}
-	if len(r.config.CapDrop) > 0 {
+	switch {
+	case r.config.CapDrop == nil:
+		hc.CapDrop = []string{"ALL"}
+	case len(r.config.CapDrop) > 0:
 		hc.CapDrop = append([]string(nil), r.config.CapDrop...)
 	}
-	if len(r.config.SecurityOpt) > 0 {
+	switch {
+	case r.config.SecurityOpt == nil:
+		hc.SecurityOpt = []string{"no-new-privileges"}
+	case len(r.config.SecurityOpt) > 0:
 		hc.SecurityOpt = append([]string(nil), r.config.SecurityOpt...)
 	}
-	if r.config.PidsLimit > 0 {
-		limit := r.config.PidsLimit
+	switch limit := r.config.PidsLimit; {
+	case limit == 0:
+		limit = DefaultPidsLimit
+		hc.Resources.PidsLimit = &limit
+	case limit > 0:
 		hc.Resources.PidsLimit = &limit
 	}
 	return hc
@@ -214,6 +232,13 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 			Type:   mount.TypeBind,
 			Source: req.LogsHostDir,
 			Target: sandbox.LogsContainerDir,
+		})
+	}
+
+	if req.StateDir != "" {
+		// The run's own files, outside the workspace: read-only unless the CLI must write there.
+		mounts = append(mounts, mount.Mount{
+			Type: mount.TypeBind, Source: req.StateDir, Target: sandbox.StateDir, ReadOnly: !req.StateWritable,
 		})
 	}
 
@@ -365,13 +390,23 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 		defer cancel()
 	}
 
+	workingDir, err := containerWorkDir(req.WorkDir)
+	if err != nil {
+		return nil, err
+	}
+	withStdin := req.Stdin != nil
 	createResp, err := r.client.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config: &container.Config{
 			Image:      r.resolveImage(req.Image),
 			Cmd:        req.Command,
 			Env:        env,
-			WorkingDir: "/workspace",
+			WorkingDir: workingDir,
 			Labels:     r.buildLabels(req),
+			// With stdin the container's input is attached and closed after the bytes are
+			// written, so the process sees EOF; without it stdin stays closed.
+			OpenStdin:   withStdin,
+			AttachStdin: withStdin,
+			StdinOnce:   withStdin,
 		},
 		HostConfig: r.hostConfig(networkMode, mounts),
 	})
@@ -384,6 +419,20 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 		_, _ = r.client.ContainerStop(context.Background(), containerID, client.ContainerStopOptions{Timeout: &timeout})
 		_, _ = r.client.ContainerRemove(context.Background(), containerID, client.ContainerRemoveOptions{Force: true})
 	}()
+
+	var stdinDone chan struct{}
+	if withStdin {
+		attach, err := r.client.ContainerAttach(ctx, containerID, client.ContainerAttachOptions{Stream: true, Stdin: true})
+		if err != nil {
+			return nil, fmt.Errorf("attach docker container stdin: %w", err)
+		}
+		defer attach.Close()
+		stdinDone = make(chan struct{})
+		go func() {
+			defer close(stdinDone)
+			writeStdin(attach.Conn, req.Stdin)
+		}()
+	}
 
 	if _, err := r.client.ContainerStart(ctx, containerID, client.ContainerStartOptions{}); err != nil {
 		return nil, fmt.Errorf("start docker container: %w", err)
@@ -398,7 +447,24 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	// concurrently with the wait means a real-time on-disk copy (via
 	// req.LogFilePath) survives up to the
 	// point of failure even when the container itself never exits cleanly.
-	stdout, stderr, logsErrCh, logCloser, activity, loopDet, err := r.streamContainerLogs(ctx, containerID, req.LogFilePath, req.Output)
+	grace := req.KillGrace
+	if grace <= 0 {
+		grace = sandbox.DefaultKillGrace
+	}
+	var stallMu sync.Mutex
+	var stallReason string
+	// stop ends the run for reason: a graceful stop first, a kill after the grace. The first
+	// reason wins. It runs in its own goroutine because ContainerStop blocks until the container
+	// is down, and the caller is a log-copy goroutine or the watchdog.
+	stop := func(reason string) {
+		stallMu.Lock()
+		if stallReason == "" && reason != "" {
+			stallReason = reason
+		}
+		stallMu.Unlock()
+		go r.stopContainer(containerID, grace)
+	}
+	stdout, stderr, logsErrCh, logCloser, activity, loopDet, err := r.streamContainerLogs(ctx, containerID, req, func() { stop(sandbox.KillReasonOutputLimit) })
 	if err != nil {
 		return nil, err
 	}
@@ -417,14 +483,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	}
 	watchdogDone := make(chan struct{})
 	defer close(watchdogDone)
-	var stallMu sync.Mutex
-	var stallReason string
-	go watch.Stall(watchdogDone, activity, loopDet, idleTimeout, 5*time.Second, func(reason string) {
-		stallMu.Lock()
-		stallReason = reason
-		stallMu.Unlock()
-		_, _ = r.client.ContainerKill(context.Background(), containerID, client.ContainerKillOptions{Signal: "SIGKILL"})
-	})
+	go watch.Stall(watchdogDone, activity, loopDet, idleTimeout, 5*time.Second, stop)
 
 	waitResp := r.client.ContainerWait(ctx, containerID, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
 	waitCh, errCh := waitResp.Result, waitResp.Error
@@ -437,18 +496,19 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	case waitResp := <-waitCh:
 		statusCode = waitResp.StatusCode
 	case <-ctx.Done():
-		// Context cancellation (e.g. a user cancelling the job from a UI) must reach
-		// and kill the container immediately, not just stop polling it: the
-		// deferred ContainerStop below still runs, but it's a graceful
-		// SIGTERM-then-wait-5s-then-SIGKILL — an explicit SIGKILL here skips
-		// that grace period so a stuck/looping agent dies instantly instead
-		// of continuing to run (and burn tokens/cost) for another 5s after
-		// the user asked it to stop. Best-effort: ContainerKill errors are
-		// swallowed since ctx.Err() is already the error being returned, and
-		// the deferred ContainerStop/ContainerRemove are the backstop either
-		// way.
-		_, _ = r.client.ContainerKill(context.Background(), containerID, client.ContainerKillOptions{Signal: "SIGKILL"})
-		return nil, ctx.Err()
+		// A cancelled or timed-out run is stopped gracefully (SIGTERM, then SIGKILL after the
+		// grace) and torn down before returning, so the caller never sees a half-dead
+		// container. The output seen so far is returned beside the error.
+		r.stopContainer(containerID, grace)
+		select {
+		case <-logsErrCh:
+		case <-time.After(2 * time.Second):
+		}
+		return &sandbox.CommandResult{
+			ExitCode: 137, Stdout: strings.TrimSpace(stdout.String()), Stderr: strings.TrimSpace(stderr.String()),
+			OutputLimitExceeded: stdout.Exceeded() || stderr.Exceeded(),
+			OutputTruncated:     stdout.Truncated() || stderr.Truncated(),
+		}, ctx.Err()
 	}
 
 	// The container has stopped; the log stream should reach EOF on its own
@@ -501,7 +561,29 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 		UpdatedCredentialFiles: updatedCredentialFiles,
 		Killed:                 killed,
 		KillReason:             killReason,
+		OutputLimitExceeded:    stdout.Exceeded() || stderr.Exceeded(),
+		OutputTruncated:        stdout.Truncated() || stderr.Truncated(),
+		Image:                  r.imageID(ctx, req.Image),
+		NetworkMode:            resolvedNetworkMode,
 	}, nil
+}
+
+// imageID returns the ID of the image a request ran in, or its name when it cannot be inspected.
+func (r *Runtime) imageID(ctx context.Context, requested string) string {
+	image := r.resolveImage(requested)
+	if res, err := r.client.ImageInspect(context.WithoutCancel(ctx), image); err == nil && res.ID != "" {
+		return res.ID
+	}
+	return image
+}
+
+// stopContainer asks the container to stop, waits up to grace (rounded up to whole seconds, the
+// API's resolution) and kills it if it is still running. Errors are ignored: the container may
+// already be gone, and the caller's own error is what matters.
+func (r *Runtime) stopContainer(containerID string, grace time.Duration) {
+	seconds := int(math.Ceil(grace.Seconds()))
+	_, _ = r.client.ContainerStop(context.Background(), containerID, client.ContainerStopOptions{Timeout: &seconds})
+	_, _ = r.client.ContainerKill(context.Background(), containerID, client.ContainerKillOptions{Signal: "SIGKILL"})
 }
 
 // streamContainerLogs attaches to containerID's log stream with Follow:true
@@ -515,7 +597,8 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 // that observed every byte
 // written to either stream, so Run's watchdog can poll them without a second
 // pass over the output.
-func (r *Runtime) streamContainerLogs(ctx context.Context, containerID, logFilePath string, output io.Writer) (*bytes.Buffer, *bytes.Buffer, chan error, func(), *watch.Activity, *watch.LoopDetector, error) {
+func (r *Runtime) streamContainerLogs(ctx context.Context, containerID string, req sandbox.CommandRequest, onExceed func()) (*watch.Capture, *watch.Capture, chan error, func(), *watch.Activity, *watch.LoopDetector, error) {
+	logFilePath, output := req.LogFilePath, req.Output
 	logReader, err := r.client.ContainerLogs(ctx, containerID, client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
@@ -525,8 +608,9 @@ func (r *Runtime) streamContainerLogs(ctx context.Context, containerID, logFileP
 		return nil, nil, nil, nil, nil, nil, fmt.Errorf("read docker container logs: %w", err)
 	}
 
-	var stdoutBuf, stderrBuf bytes.Buffer
-	var stdoutW, stderrW io.Writer = &stdoutBuf, &stderrBuf
+	stdoutBuf := watch.NewCapture(req.MaxCaptureBytes, req.MaxOutputBytes, onExceed)
+	stderrBuf := watch.NewCapture(req.MaxCaptureBytes, req.MaxOutputBytes, onExceed)
+	var stdoutW, stderrW io.Writer = stdoutBuf, stderrBuf
 
 	var logFile *os.File
 	if logFilePath != "" {
@@ -543,8 +627,8 @@ func (r *Runtime) streamContainerLogs(ctx context.Context, containerID, logFileP
 			logReader.Close()
 			return nil, nil, nil, nil, nil, nil, fmt.Errorf("open run log file: %w", err)
 		}
-		stdoutW = io.MultiWriter(&stdoutBuf, logFile)
-		stderrW = io.MultiWriter(&stderrBuf, logFile)
+		stdoutW = io.MultiWriter(stdoutBuf, logFile)
+		stderrW = io.MultiWriter(stderrBuf, logFile)
 	}
 
 	// watch.Activity/watch.LoopDetector both wrap the already-composed
@@ -554,7 +638,22 @@ func (r *Runtime) streamContainerLogs(ctx context.Context, containerID, logFileP
 	// either stream depending on the CLI.
 	activity := watch.NewActivity(io.Discard)
 	loopDet := watch.NewLoopDetector(io.Discard)
-	stdoutW = io.MultiWriter(stdoutW, activity, loopDet)
+	if req.LogWriter != nil {
+		lw := watch.NewSyncWriter(req.LogWriter)
+		stdoutW, stderrW = io.MultiWriter(stdoutW, lw), io.MultiWriter(stderrW, lw)
+	}
+	if req.StdoutLog != nil {
+		stdoutW = io.MultiWriter(stdoutW, watch.NewSyncWriter(req.StdoutLog))
+	}
+	if req.StderrLog != nil {
+		stderrW = io.MultiWriter(stderrW, watch.NewSyncWriter(req.StderrLog))
+	}
+	if req.StructuredStdout {
+		// Repeated lines are normal in an event stream; stderr is still watched for loops.
+		stdoutW = io.MultiWriter(stdoutW, activity)
+	} else {
+		stdoutW = io.MultiWriter(stdoutW, activity, loopDet)
+	}
 	stderrW = io.MultiWriter(stderrW, activity, loopDet)
 	if output != nil {
 		// Last, so the buffers, log file and watchdogs have seen a chunk before the caller does.
@@ -581,7 +680,7 @@ func (r *Runtime) streamContainerLogs(ctx context.Context, containerID, logFileP
 			_ = logFile.Close()
 		}
 	}
-	return &stdoutBuf, &stderrBuf, errCh, closer, activity, loopDet, nil
+	return stdoutBuf, stderrBuf, errCh, closer, activity, loopDet, nil
 }
 
 // RunInteractive runs req attached to a PTY, streaming stdin and output until the process exits
@@ -835,4 +934,38 @@ func orphanState(state container.ContainerState) bool {
 		return true
 	}
 	return false
+}
+
+// containerWorkDir returns the container working directory for a request's WorkDir: the
+// workspace itself when empty, otherwise a directory inside /workspace.
+func containerWorkDir(workDir string) (string, error) {
+	if workDir == "" || workDir == sandbox.WorkspaceDir {
+		return sandbox.WorkspaceDir, nil
+	}
+	if !strings.HasPrefix(workDir, sandbox.WorkspaceDir+"/") {
+		return "", fmt.Errorf("docker: work directory %q is outside %s", workDir, sandbox.WorkspaceDir)
+	}
+	return workDir, nil
+}
+
+// writeStdin writes data to a container's attached stdin and then half-closes the connection,
+// so the process reads EOF after the last byte. Errors are ignored on purpose: the process may
+// exit without reading its input, and the run's outcome is decided by its exit status.
+func writeStdin(conn net.Conn, data []byte) {
+	_, _ = conn.Write(data)
+	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+}
+
+// BinaryIdentity implements sandbox.BinaryResolver. Inside a container the program a command
+// resolves to is fixed by the image, so the identity is the image's content ID: a rebuilt or
+// re-tagged image is a new identity, an unchanged one is cached.
+func (r *Runtime) BinaryIdentity(ctx context.Context, req sandbox.CommandRequest, command string) (string, error) {
+	image := r.resolveImage(req.Image)
+	res, err := r.client.ImageInspect(ctx, image)
+	if err != nil {
+		return "", fmt.Errorf("inspect docker image %q: %w", image, err)
+	}
+	return "docker:" + res.ID + ":" + command, nil
 }

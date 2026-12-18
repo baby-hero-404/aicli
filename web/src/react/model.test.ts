@@ -85,6 +85,22 @@ describe("buildTurns", () => {
     expect(sessionExpired(turns)).toBe(true);
     expect(sessionExpired(buildTurns([ev(1, "turn.completed")]))).toBe(false);
   });
+
+  it("records denied tool calls (including trailing permission_denials) and token usage", () => {
+    const [t] = buildTurns([
+      ev(1, "tool.use", { tool: { name: "Bash", summary: "rm -rf /" } }),
+      ev(2, "tool.result", { tool: { name: "Bash", summary: "Permission denied", isError: true } }),
+      ev(3, "tool.result", { tool: { name: "Bash", summary: '{"command":"rm -rf /"}', isError: true, denied: true } }),
+      ev(4, "tool.use", { tool: { name: "write_file" } }),
+      ev(5, "tool.result", { tool: { name: "write_file", isError: true, denied: true } }),
+      ev(6, "turn.completed", { meta: { input_tokens: "120", output_tokens: "30", total_tokens: "150" } }),
+    ]);
+    expect(t?.tools).toEqual([
+      { name: "Bash", summary: "Permission denied", done: true, isError: true, denied: true },
+      { name: "write_file", done: true, isError: true, denied: true },
+    ]);
+    expect(t?.usage).toEqual({ inputTokens: 120, outputTokens: 30, totalTokens: 150 });
+  });
 });
 
 describe("failureMessage", () => {

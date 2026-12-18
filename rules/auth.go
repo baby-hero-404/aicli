@@ -2,55 +2,24 @@ package rules
 
 import "regexp"
 
-// authInvalidRules is keyed by profile ref ("*" fallback for
-// "custom"/unknown refs), mirroring quotaRules (quota.go) but for a
-// different failure class: the linked credential is present and marked
-// active, yet the CLI itself reports it isn't authenticated. Unlike quota
-// (transient, cools down and retries later), this is permanent until a
-// human re-runs the CLI auth capture flow — retrying burns attempts for
-// nothing since the same credential produces the same failure every time.
-var authInvalidRules = map[string][]*regexp.Regexp{
-	"claude_code": {
-		regexp.MustCompile(`(?i)not logged in`),
-		regexp.MustCompile(`(?i)please run\s*/login`),
-		regexp.MustCompile(`(?i)invalid api key`),
-		regexp.MustCompile(`(?i)failed to authenticate`),
-		regexp.MustCompile(`(?i)(oauth )?(access )?token (has been |was )?revoked`),
-		// "claude auth status" (the profile's AuthCheckCommand) exits 0
-		// regardless of login state and reports it via this JSON field
-		// instead — verified against the real `claude` binary.
-		regexp.MustCompile(`(?i)"loggedIn"\s*:\s*false`),
-	},
-	"openai_codex": {
-		regexp.MustCompile(`(?i)not logged in`),
-		regexp.MustCompile(`(?i)please run\s*['"]?codex login`),
-		regexp.MustCompile(`(?i)authentication required`),
-		regexp.MustCompile(`(?i)failed to authenticate`),
-		regexp.MustCompile(`(?i)(oauth )?(access )?token (has been |was )?revoked`),
-	},
-	"antigravity": {
-		regexp.MustCompile(`(?i)not logged in`),
-		regexp.MustCompile(`(?i)not authenticated`),
-		regexp.MustCompile(`(?i)authentication required`),
-		regexp.MustCompile(`(?i)please (log|sign) in`),
-		regexp.MustCompile(`(?i)failed to authenticate`),
-		// Printed by `agy -p` when no account is signed in (verified against agy 1.4.2).
-		regexp.MustCompile(`(?i)authentication (failed|interrupted)`),
-		regexp.MustCompile(`(?i)(oauth )?(access )?token (has been |was )?revoked`),
-	},
-	"*": {
-		regexp.MustCompile(`(?i)not logged in`),
-		regexp.MustCompile(`(?i)not authenticated`),
-		regexp.MustCompile(`(?i)authentication required`),
-		regexp.MustCompile(`(?i)failed to authenticate`),
-		regexp.MustCompile(`(?i)unauthorized`),
-		regexp.MustCompile(`(?i)(oauth )?(access )?token (has been |was )?revoked`),
-		regexp.MustCompile(`\b401\b`),
-	},
+// genericAuthInvalid is the broad fallback list. A match means "suspected" only: bare 401s and
+// "unauthorized" also appear in legitimate output, so the result is never confirmed.
+var genericAuthInvalid = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)not logged in`),
+	regexp.MustCompile(`(?i)not authenticated`),
+	regexp.MustCompile(`(?i)authentication required`),
+	regexp.MustCompile(`(?i)failed to authenticate`),
+	regexp.MustCompile(`(?i)unauthorized`),
+	regexp.MustCompile(`(?i)(oauth )?(access )?token (has been |was )?revoked`),
+	regexp.MustCompile(`\b401\b`),
 }
 
-// authInvalidTailWindowBytes bounds how much of the *end* of a CLI's output
-// DetectAuthInvalid inspects, instead of the full transcript. Agentic CLIs
+// GenericAuthInvalid reports whether window (already cut with TailWindow) matches the generic
+// signatures.
+func GenericAuthInvalid(window string) bool { return MatchAny(genericAuthInvalid, window) }
+
+// AuthInvalidTailWindowBytes bounds how much of the *end* of a CLI's output
+// auth detection inspects, instead of the full transcript. Agentic CLIs
 // routinely emit thousands of lines of tool-call trace per run and
 // legitimate work on auth-related code produces incidental text matching
 // these patterns mid-transcript — a test asserting a 401 response, a
@@ -60,10 +29,10 @@ var authInvalidRules = map[string][]*regexp.Regexp{
 // afterward. Bounding the match window to the tail keeps recall for genuine
 // failures (e.g. an "OAuth token revoked" message right before the process exited) while dropping mid-transcript false
 // positives from unrelated, successful work.
-const authInvalidTailWindowBytes = 2000
+const AuthInvalidTailWindowBytes = 2000
 
-// tailWindow returns the last n bytes of s, or s unchanged if it's shorter.
-func tailWindow(s string, n int) string {
+// TailWindow returns the last n bytes of s, or s unchanged if it's shorter.
+func TailWindow(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
@@ -91,32 +60,3 @@ const (
 	AuthInvalidSuspected
 	AuthInvalidConfirmed
 )
-
-// DetectAuthInvalid reports how confidently the tail of combined
-// stdout/stderr for the given profile ref matches a known "not
-// authenticated" signature (see authInvalidTailWindowBytes for why only the
-// tail is checked). Checks the profile-specific list AND the "*" generic
-// list unconditionally — a known ref (e.g. "claude_code") having its own
-// entry must never shadow the generic 401/"failed to authenticate"/
-// revoked-token patterns just because that specific CLI's wording wasn't
-// anticipated (this exact gap is why a real "OAuth access token has been
-// revoked" 401 went undetected in production: claude_code's list existed
-// but didn't cover it, and the old code only fell back to "*" when the ref
-// was entirely unknown).
-func DetectAuthInvalid(ref string, combined string) AuthInvalidConfidence {
-	window := tailWindow(combined, authInvalidTailWindowBytes)
-	ref = ruleProfile(ref)
-	if ref != "*" {
-		for _, p := range authInvalidRules[ref] {
-			if p.MatchString(window) {
-				return AuthInvalidConfirmed
-			}
-		}
-	}
-	for _, p := range authInvalidRules["*"] {
-		if p.MatchString(window) {
-			return AuthInvalidSuspected
-		}
-	}
-	return AuthInvalidNone
-}

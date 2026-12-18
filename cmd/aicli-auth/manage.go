@@ -1,0 +1,153 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/baby-hero-404/aicli/account"
+)
+
+// state is the one-word state of an account for list.
+func state(a account.Account, now time.Time) string {
+	switch {
+	case a.Corrupt:
+		return "corrupt"
+	case a.Disabled:
+		return "disabled"
+	case a.AuthInvalid:
+		return "auth_invalid"
+	case now.Before(a.CooldownUntil):
+		return "cooldown until " + a.CooldownUntil.UTC().Format(time.RFC3339)
+	}
+	for model, until := range a.ModelCooldowns {
+		if now.Before(until) {
+			return "ok (" + model + " cooling until " + until.UTC().Format(time.RFC3339) + ")"
+		}
+	}
+	return "ok"
+}
+
+func (c *cmdEnv) list(args []string) error {
+	fs := newFlags("list")
+	provider := fs.String("provider", "", "only this provider, e.g. cli:codex")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	s, err := c.open()
+	if err != nil {
+		return err
+	}
+	accs, err := s.List(c.ctx, account.Filter{Provider: *provider, IncludeDisabled: true})
+	if err != nil {
+		return fmt.Errorf("list the accounts: %w", err)
+	}
+	w := tabwriter.NewWriter(c.out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tPROVIDER\tPROFILE\tSTATE\tLEASES\tPRIORITY\tMODELS\tREVISION")
+	now := time.Now()
+	for _, a := range accs {
+		if a.Corrupt {
+			fmt.Fprintf(w, "%s\t-\t-\tcorrupt\t-\t-\t-\t-\n", a.ID)
+			continue
+		}
+		models := "any"
+		if len(a.Models) > 0 {
+			models = strings.Join(a.Models, ",")
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%d\t%s\t%d\n", a.ID, a.Provider, a.Profile, state(a, now), a.ActiveLeases, a.Priority, models, a.Revision)
+	}
+	return w.Flush()
+}
+
+// update changes the metadata of one account: read, change, store with the revision it was read
+// at, and again if another writer got there first.
+func (c *cmdEnv) update(id string, change func(*account.Account)) error {
+	s, err := c.open()
+	if err != nil {
+		return err
+	}
+	for range 3 {
+		acc, _, err := s.Get(c.ctx, id)
+		if errors.Is(err, account.ErrNotFound) {
+			return usagef("no account %q", id)
+		}
+		if err != nil {
+			return err
+		}
+		change(&acc)
+		_, err = s.Put(c.ctx, acc, nil, account.PutUpdate)
+		if errors.Is(err, account.ErrRevisionConflict) {
+			continue
+		}
+		return err
+	}
+	return fmt.Errorf("account %q keeps changing; try again", id)
+}
+
+func idFlag(name string, args []string) (string, error) {
+	fs := newFlags(name)
+	id := fs.String("id", "", "account ID (required)")
+	if err := parse(fs, args); err != nil {
+		return "", err
+	}
+	if *id == "" {
+		return "", usagef("%s: --id is required", name)
+	}
+	return *id, nil
+}
+
+func (c *cmdEnv) setDisabled(args []string, disabled bool) error {
+	name := "enable"
+	if disabled {
+		name = "disable"
+	}
+	id, err := idFlag(name, args)
+	if err != nil {
+		return err
+	}
+	if err := c.update(id, func(a *account.Account) { a.Disabled = disabled }); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "%sd %s\n", name, id)
+	return nil
+}
+
+func (c *cmdEnv) clearCooldown(args []string) error {
+	id, err := idFlag("clear-cooldown", args)
+	if err != nil {
+		return err
+	}
+	if err := c.update(id, func(a *account.Account) { a.CooldownUntil, a.ModelCooldowns = time.Time{}, nil }); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "cleared the cooldowns of %s\n", id)
+	return nil
+}
+
+func (c *cmdEnv) remove(args []string) error {
+	fs := newFlags("remove")
+	id := fs.String("id", "", "account ID (required)")
+	force := fs.Bool("force", false, "remove even while a run holds a lease on it")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *id == "" {
+		return usagef("remove: --id is required")
+	}
+	s, err := c.open()
+	if err != nil {
+		return err
+	}
+	switch err := s.Remove(c.ctx, *id, *force); {
+	case errors.Is(err, account.ErrNotFound):
+		return usagef("no account %q", *id)
+	case errors.Is(err, account.ErrLeaseActive):
+		return fmt.Errorf("account %q is in use by a run; wait for it, or pass --force to remove it anyway", *id)
+	case err != nil:
+		return fmt.Errorf("remove the account: %w", err)
+	}
+	fmt.Fprintf(c.out, "removed %s\n", *id)
+	return nil
+}

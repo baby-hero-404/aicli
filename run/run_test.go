@@ -7,10 +7,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/baby-hero-404/aicli/cli/builtin"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
 
@@ -64,10 +66,10 @@ func TestRun_BuildsScriptAndCleansUp(t *testing.T) {
 
 	runner, rt := newRunner(&sandbox.CommandResult{Stdout: "ok"})
 	var promptSeen, ctxSeen string
-	rt.onRun = func(sandbox.CommandRequest) {
-		b, _ := os.ReadFile(filepath.Join(req.Workspace, ".aicli", "prompt.md"))
+	rt.onRun = func(r sandbox.CommandRequest) {
+		b, _ := os.ReadFile(filepath.Join(r.StateDir, "prompt.md"))
 		promptSeen = string(b)
-		c, _ := os.ReadFile(filepath.Join(req.Workspace, ".aicli", "context", "a", "b.md"))
+		c, _ := os.ReadFile(filepath.Join(r.StateDir, "context", "a", "b.md"))
 		ctxSeen = string(c)
 	}
 	res, err := runner.Run(context.Background(), req)
@@ -77,21 +79,24 @@ func TestRun_BuildsScriptAndCleansUp(t *testing.T) {
 	if promptSeen != "do it" || ctxSeen != "ctx" {
 		t.Errorf("prompt/context not on disk during the run: %q %q", promptSeen, ctxSeen)
 	}
-	if _, err := os.Stat(filepath.Join(req.Workspace, ".aicli")); !os.IsNotExist(err) {
+	if entries, err := os.ReadDir(req.Workspace); err != nil || len(entries) != 0 {
+		t.Errorf("the workspace must stay untouched: %v, %v", entries, err)
+	}
+	if _, err := os.Stat(rt.reqs[0].StateDir); !os.IsNotExist(err) {
 		t.Errorf("state dir should be removed after the run, stat err = %v", err)
 	}
 
 	got := rt.reqs[0]
 	script := got.Command[2]
 	for _, want := range []string{
-		"cd '/workspace' && echo setup && 'claude' '-p' 'Read /workspace/.aicli/prompt.md in /workspace' '--resume' 'sess-1' '--extra'",
-		"echo cleanup; rm -rf '/workspace/.aicli'; exit $status",
+		"cd '/workspace' && echo setup && 'claude' '-p' 'Read /run/aicli/prompt.md in /workspace' '--resume' 'sess-1' '--extra'",
+		"; echo cleanup; exit $status",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("script missing %q:\n%s", want, script)
 		}
 	}
-	if got.Env["CI"] != "1" || got.Env["HOME"] != sandbox.HomeDir || got.Env["FOO"] != "bar" || got.Env["AICLI_CONTEXT_DIR"] != "/workspace/.aicli/context" {
+	if got.Env["CI"] != "1" || got.Env["HOME"] != sandbox.HomeDir || got.Env["FOO"] != "bar" || got.Env["AICLI_CONTEXT_DIR"] != "/run/aicli/context" {
 		t.Errorf("env = %v", got.Env)
 	}
 	if got.Timeout != DefaultTimeout {
@@ -109,7 +114,7 @@ func TestRun_PromptViaStdin(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := rt.reqs[0].Command[2]
-	if want := "&& 'claude' '-p' < '/workspace/.aicli/prompt.md'; status=$?"; !strings.Contains(script, want) {
+	if want := "&& 'claude' '-p' < '/run/aicli/prompt.md'; status=$?"; !strings.Contains(script, want) {
 		t.Errorf("stdin redirect missing, want %q in:\n%s", want, script)
 	}
 
@@ -440,5 +445,135 @@ func TestRunAndPreflightPassToolVersions(t *testing.T) {
 		if sr.ToolVersions["agy"] != "1.4.10" {
 			t.Errorf("request %d lacks the pin: %v", i, sr.ToolVersions)
 		}
+	}
+}
+
+// A stdin run with nothing to script starts the CLI directly: no shell, no prompt file, the
+// prompt reaches the process in memory, and the state directory stays outside the workspace.
+func TestRun_DirectExecForStdinRuns(t *testing.T) {
+	req := baseReq(t)
+	req.Args = []string{"-p"}
+	req.PromptViaStdin = true
+	req.Prompt = "line one\n$(rm -rf /) 'quoted'"
+	runner, rt := newRunner()
+	rt.onRun = func(r sandbox.CommandRequest) {
+		if _, err := os.Stat(filepath.Join(r.StateDir, "prompt.md")); !os.IsNotExist(err) {
+			t.Errorf("direct exec must not write a prompt file: %v", err)
+		}
+	}
+	if _, err := runner.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	got := rt.reqs[0]
+	if want := []string{"claude", "-p"}; !slices.Equal(got.Command, want) {
+		t.Errorf("Command = %q, want %q", got.Command, want)
+	}
+	if string(got.Stdin) != req.Prompt || got.WorkDir != "/workspace" || got.StateDir == "" || got.StateWritable {
+		t.Errorf("request = %+v", got)
+	}
+	if entries, _ := os.ReadDir(req.Workspace); len(entries) != 0 {
+		t.Errorf("workspace touched: %v", entries)
+	}
+}
+
+// Anything that needs a script (setup, cleanup, capture) keeps using the shell.
+func TestRun_ScriptedRunsKeepTheShell(t *testing.T) {
+	for name, mutate := range map[string]func(*Request){
+		"setup":   func(r *Request) { r.Setup = "true" },
+		"cleanup": func(r *Request) { r.Cleanup = "true" },
+		"capture": func(r *Request) { r.CaptureFiles = []string{"o"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := baseReq(t)
+			req.Args, req.PromptViaStdin = []string{"-p"}, true
+			mutate(&req)
+			runner, rt := newRunner()
+			if _, err := runner.Run(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			if got := rt.reqs[0]; got.Command[0] != "bash" || got.Stdin != nil {
+				t.Errorf("request = %+v", got)
+			}
+		})
+	}
+}
+
+func TestRun_RejectsProtectedEnv(t *testing.T) {
+	for _, name := range []string{"HOME", "PATH", "BASH_ENV", "LD_PRELOAD", "AICLI_CONTEXT_DIR", "CLAUDE_CONFIG_DIR"} {
+		req := baseReq(t)
+		req.Env = map[string]string{name: "x"}
+		runner, rt := newRunner()
+		if _, err := runner.Run(context.Background(), req); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if len(rt.reqs) != 0 {
+			t.Errorf("%s: the runtime was called", name)
+		}
+	}
+}
+
+func TestRun_StateRootIsHonoredAndCleaned(t *testing.T) {
+	root := t.TempDir()
+	req := baseReq(t)
+	runner, rt := newRunner()
+	runner.StateRoot = root
+	rt.onRun = func(r sandbox.CommandRequest) {
+		if !strings.HasPrefix(r.StateDir, root+string(filepath.Separator)) {
+			t.Errorf("StateDir = %q, want under %q", r.StateDir, root)
+		}
+	}
+	if _, err := runner.Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(root); len(entries) != 0 {
+		t.Errorf("state root not cleaned: %v", entries)
+	}
+}
+
+func TestRun_CaptureLimitAndStructuredStdout(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   int64
+		want int64
+	}{"default": {0, DefaultMaxCaptureBytes}, "explicit": {1024, 1024}, "unbounded": {-1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			req := baseReq(t)
+			req.MaxCaptureBytes = tc.in
+			runner, rt := newRunner()
+			if _, err := runner.Run(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			if got := rt.reqs[0]; got.MaxCaptureBytes != tc.want || got.StructuredStdout {
+				t.Errorf("MaxCaptureBytes = %d (want %d), StructuredStdout = %v", got.MaxCaptureBytes, tc.want, got.StructuredStdout)
+			}
+		})
+	}
+}
+
+// Truncation and the output limit are reported, and a repeated stdout line in a structured
+// stream is not a loop while the same text on stderr is.
+func TestClassify_OutputLimitsAndStructuredLoops(t *testing.T) {
+	reg, err := builtin.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := Request{Profile: "claude_code"}
+	repeated := strings.Repeat("error: connection refused\n", 40)
+
+	res := classify(reg, req, "/home", &sandbox.CommandResult{Stdout: "head\n[... 99 bytes omitted ...]\ntail", OutputTruncated: true}, "x", nil)
+	if !res.OutputTruncated || !res.Success {
+		t.Errorf("truncated but successful run: %+v", res)
+	}
+	res = classify(reg, req, "/home", &sandbox.CommandResult{Stdout: "partial", Killed: true, KillReason: sandbox.KillReasonOutputLimit, OutputLimitExceeded: true, ExitCode: 143}, "x", nil)
+	if res.Success || !res.OutputLimitExceeded || !strings.Contains(res.Error, "size limit") {
+		t.Errorf("output limit: %+v", res)
+	}
+	if res := classify(reg, req, "/home", &sandbox.CommandResult{Stdout: repeated}, "x", &streamState{completed: true}); res.LoopKilled || !res.Success {
+		t.Errorf("a structured stdout repeat was called a loop: %+v", res)
+	}
+	if res := classify(reg, req, "/home", &sandbox.CommandResult{Stdout: repeated}, "x", nil); !res.LoopKilled {
+		t.Errorf("an unstructured repeat must stay a loop: %+v", res)
+	}
+	if res := classify(reg, req, "/home", &sandbox.CommandResult{Stderr: repeated}, "x", &streamState{completed: true}); !res.LoopKilled {
+		t.Errorf("a stderr repeat must stay a loop: %+v", res)
 	}
 }

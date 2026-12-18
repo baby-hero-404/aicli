@@ -26,6 +26,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/baby-hero-404/aicli/cli/builtin"
 	"github.com/baby-hero-404/aicli/sandbox"
 	dockerrt "github.com/baby-hero-404/aicli/sandbox/docker"
 	"github.com/baby-hero-404/aicli/toolchain"
@@ -43,6 +44,8 @@ commands:
   reset <tool>                              clear current: runs use the CLI in the image again
   list                                      installed versions; * marks current
   remove <tool> <version>                   delete a version that is not current
+  verify-notools --profile REF              run the canary checks against a *_notools profile: [--runtime docker|host]
+                                            [--auth-dir DIR | --pass-env NAME ...]; exit 0 pass, 1 fail, 2 usage
 
 root: --root, else $AICLI_TOOLS_ROOT, else ~/.aicli/tools (servers: --root /var/lib/aicli/tools)
 tools: ` + "agy, claude, codex" + `
@@ -53,6 +56,9 @@ func main() {
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout, newDocker); err != nil {
 		fmt.Fprintln(os.Stderr, "aicli-tools:", err)
+		if errors.Is(err, errUsage) {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
@@ -72,7 +78,11 @@ func run(ctx context.Context, args []string, out io.Writer, newRuntime func() (s
 	if len(rest) == 0 {
 		return errors.New("missing command\n" + usage)
 	}
-	store, err := toolchain.Open(*root)
+	reg, err := builtin.New()
+	if err != nil {
+		return err
+	}
+	store, err := toolchain.Open(*root, reg.Tools()...)
 	if err != nil {
 		return err
 	}
@@ -93,7 +103,7 @@ func run(ctx context.Context, args []string, out io.Writer, newRuntime func() (s
 			return err
 		}
 		in := &toolchain.Installer{Store: store, Runtime: rt, Image: *image}
-		for _, tool := range toolchain.Tools() {
+		for _, tool := range store.Tools() {
 			v, err := in.Install(ctx, tool, toolchain.Latest)
 			if err != nil {
 				return fmt.Errorf("install %s: %w", tool, err)
@@ -108,7 +118,7 @@ func run(ctx context.Context, args []string, out io.Writer, newRuntime func() (s
 		if err != nil {
 			return fmt.Errorf("prune: %w", err)
 		}
-		for _, tool := range toolchain.Tools() {
+		for _, tool := range store.Tools() {
 			if vers := pruned[tool]; len(vers) > 0 {
 				fmt.Fprintf(out, "pruned %s: %s\n", tool, strings.Join(vers, ", "))
 			}
@@ -149,7 +159,7 @@ func run(ctx context.Context, args []string, out io.Writer, newRuntime func() (s
 		if len(pruned) == 0 {
 			fmt.Fprintf(out, "nothing to prune (keeping %d versions)\n", keep)
 		} else {
-			for _, tool := range toolchain.Tools() {
+			for _, tool := range store.Tools() {
 				if vers := pruned[tool]; len(vers) > 0 {
 					fmt.Fprintf(out, "pruned %s: %s\n", tool, strings.Join(vers, ", "))
 				}
@@ -244,8 +254,10 @@ func run(ctx context.Context, args []string, out io.Writer, newRuntime func() (s
 		}
 		fmt.Fprintf(out, "removed %s %s\n", params[0], params[1])
 		return nil
+	case "verify-notools":
+		return verifyNoTools(ctx, params, out, newRuntime, store)
 	case "list":
-		for _, tool := range toolchain.Tools() {
+		for _, tool := range store.Tools() {
 			versions, err := store.Versions(tool)
 			if err != nil {
 				return err

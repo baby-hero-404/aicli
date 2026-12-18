@@ -10,7 +10,7 @@ import (
 
 // SyncOptions configures Sync.
 type SyncOptions struct {
-	// Tools to check; empty means Tools() (agy, claude, codex).
+	// Tools to check; empty means every tool the store manages.
 	Tools []string
 	// Keep is how many recent versions to retain per tool; <= 0 means DefaultKeepVersions.
 	Keep int
@@ -49,7 +49,7 @@ func Sync(ctx context.Context, installer *Installer, opts SyncOptions) (SyncResu
 	}
 	tools := opts.Tools
 	if len(tools) == 0 {
-		tools = Tools()
+		tools = installer.Store.Tools()
 	}
 	var errs []error
 	for _, name := range tools {

@@ -38,6 +38,22 @@ body {
   padding: 0;
   list-style: none;
 }
+.aicli-list-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.aicli-list-profile,
+.aicli-conversation-profile {
+  font-size: 0.75rem;
+  opacity: 0.75;
+}
+.aicli-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  justify-content: space-between;
+}
 .aicli-list li button {
   display: flex;
   flex-direction: column;
@@ -72,7 +88,16 @@ body {
   opacity: 0.8;
 }
 .aicli-tool[data-error="true"],
+.aicli-tool[data-denied="true"],
 .aicli-error,
 .aicli-failure {
   color: #c0392b;
+}
+.aicli-tool-denied {
+  font-weight: 600;
+}
+.aicli-usage {
+  font-size: 0.8rem;
+  opacity: 0.75;
+  margin: 0.25rem 0 0.5rem;
 }

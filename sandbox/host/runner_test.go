@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
@@ -68,28 +69,33 @@ func TestRunnerOverHostRuntime(t *testing.T) {
 	}
 }
 
-// The tool guardrail through the real run.Runner: the registry's own invocation of a notools
-// profile passes it, anything that alters the invocation does not.
+// The tool guardrail through the real run.Runner: the registry's own invocation of a pinned
+// notools profile passes it, anything that alters the invocation does not, and a profile
+// without a pinned version is never trusted.
 func TestRunnerGuardrail(t *testing.T) {
-	p, _ := profile.Lookup("claude_code_notools")
+	p, _ := profile.Lookup("openai_codex_notools")
 	marker := filepath.Join(t.TempDir(), "setup-ran")
+	out := t.TempDir()
 	base := func() run.Request {
-		return run.Request{Profile: "claude_code_notools", Command: p.Command, Args: p.Args, Prompt: "p", Workspace: t.TempDir(), TaskID: "g1"}
+		return run.Request{
+			Profile: "openai_codex_notools", Command: p.Command, Args: p.Args, Prompt: "p", PromptViaStdin: true,
+			Workspace: t.TempDir(), TaskID: "g1", Env: map[string]string{"OUT": out},
+		}
 	}
-	rt := newRuntime(t)
+	bin := writeFakeCLIs(t)
+	rt := newRuntime(t, guarded, func(c *Config) { c.PATH = bin + ":" + defaultPATH })
 	runner := &run.Runner{Runtime: rt}
 
-	// The CLI is not installed here, so the shell reports 127 — which shows the guardrail let it start.
 	res, err := runner.Run(context.Background(), base())
-	if err != nil || res.ExitCode != 127 {
+	if err != nil || !res.Success {
 		t.Fatalf("registry invocation: %+v, %v", res, err)
 	}
 
 	for name, mutate := range map[string]func(*run.Request){
-		"extra args":      func(r *run.Request) { r.ExtraArgs = []string{"--allowedTools", "Bash"} },
+		"extra args":      func(r *run.Request) { r.ExtraArgs = []string{"--enable", "shell_tool"} },
 		"setup snippet":   func(r *run.Request) { r.Setup = "touch " + marker },
-		"changed args":    func(r *run.Request) { r.Args = []string{"--allowedTools", "Bash", "-p", "x"} },
-		"another profile": func(r *run.Request) { r.Profile = "claude_code" },
+		"changed args":    func(r *run.Request) { r.Args = []string{"exec", "-"} },
+		"another profile": func(r *run.Request) { r.Profile = "openai_codex" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			req := base()
@@ -102,32 +108,110 @@ func TestRunnerGuardrail(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("a refused setup snippet ran")
 	}
+
+	// claude_code_notools carries no pinned version until it has been proven against a release.
+	cp, _ := profile.Lookup("claude_code_notools")
+	_, err = runner.Run(context.Background(), run.Request{
+		Profile: "claude_code_notools", Command: cp.Command, Args: cp.Args, Prompt: "p", PromptViaStdin: true,
+		Workspace: t.TempDir(), TaskID: "g2",
+	})
+	if !errors.Is(err, ErrToolsNotAllowed) || !strings.Contains(err.Error(), "pinned") {
+		t.Errorf("unpinned profile: err = %v", err)
+	}
+}
+
+// The host checks the binary itself: a runner with no probe of its own (a direct runtime call)
+// still cannot start a CLI whose version is not the pinned one, and an internal --version probe
+// may only ask for the version.
+func TestHostGate_VerifiesTheBinaryItself(t *testing.T) {
+	bin := writeFakeCLIs(t)
+	rt := newRuntime(t, guarded, func(c *Config) { c.PATH = bin + ":" + defaultPATH })
+	p, _ := profile.Lookup("openai_codex_notools")
+	mk := func(version string, mutate func(*sandbox.CommandRequest)) sandbox.CommandRequest {
+		setFakeCodexVersion(t, bin, version)
+		req := sandbox.CommandRequest{
+			TaskID: "gate", Workspace: t.TempDir(), Profile: "openai_codex_notools",
+			Command: []string{"codex", "--version"}, Env: map[string]string{"OUT": t.TempDir()}, InternalProbe: true,
+		}
+		mutate(&req)
+		return req
+	}
+	// A probe is let through whatever the version is, so the caller can report the mismatch.
+	if res, err := rt.Run(t.Context(), mk("9.9.9", func(*sandbox.CommandRequest) {})); err != nil || !strings.Contains(res.Stdout, "9.9.9") {
+		t.Fatalf("probe: %+v, %v", res, err)
+	}
+	// A probe may not carry anything else.
+	if _, err := rt.Run(t.Context(), mk("9.9.9", func(r *sandbox.CommandRequest) { r.Command = []string{"codex", "exec", "x"} })); !errors.Is(err, ErrToolsNotAllowed) {
+		t.Errorf("probe with other arguments: %v", err)
+	}
+	// A real run of the wrong version is refused, the right one runs.
+	real := func(version string) error {
+		_, err := rt.Run(t.Context(), mk(version, func(r *sandbox.CommandRequest) {
+			r.InternalProbe, r.Command, r.Stdin = false, append([]string{"codex"}, "exec", "-C", "/nowhere"), []byte("x")
+		}))
+		return err
+	}
+	if err := real("9.9.9"); !errors.Is(err, ErrToolsNotAllowed) || !strings.Contains(err.Error(), "9.9.9") {
+		t.Errorf("wrong version: %v", err)
+	}
+	if err := real(p.PinnedVersion); errors.Is(err, ErrToolsNotAllowed) {
+		t.Errorf("pinned version refused: %v", err)
+	}
+	// Through a shell the host cannot know which binary runs, so it refuses.
+	if _, err := rt.Run(t.Context(), mk(p.PinnedVersion, func(r *sandbox.CommandRequest) {
+		r.InternalProbe, r.Command = false, []string{"bash", "-lc", "codex --version"}
+	})); !errors.Is(err, ErrToolsNotAllowed) {
+		t.Errorf("shell invocation: %v", err)
+	}
+}
+
+// writeFakeCLIs installs stand-ins for the CLIs in a directory and returns it. They record argv
+// and stdin separately under $OUT; the codex one also checks the private catalog it was pointed
+// at and reports the pinned version (see setFakeCodexVersion).
+func writeFakeCLIs(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	record := `#!/bin/sh
+printf '%s\n' "$@" > "$OUT/args"
+cat > "$OUT/input"
+`
+	for _, name := range []string{"claude", "agy"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(record), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFakeCodexVersion(t, dir, "0.177.0")
+	return dir
+}
+
+// setFakeCodexVersion replaces the fake codex with one reporting version. The file is a new one
+// with a later modification time, like an upgrade in place, so cached version answers go stale.
+func setFakeCodexVersion(t *testing.T, dir, version string) {
+	t.Helper()
+	script := `#!/bin/sh
+if [ "$1" = --version ]; then echo "codex-cli ` + version + `"; exit 0; fi
+dir=
+for a in "$@"; do if [ "$prev" = -C ]; then dir=$a; fi; prev=$a; done
+test -s "$dir/catalog.json" || exit 1
+printf '%s\n' "$@" > "$OUT/args"
+cat > "$OUT/input"
+`
+	path := filepath.Join(dir, "codex")
+	_ = os.Remove(path)
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Duration(len(version)) * time.Hour * 24 * 365 / 10)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Exercise the actual host guard and shell boundary without contacting a provider.
-// The fixture captures argv and stdin separately, before the work directory is cleaned.
 func TestRunnerNoToolsStdin(t *testing.T) {
-	const fixture = `
-record() {
-    printf '%s\n' "$@" > "$OUT/args"
-    cat > "$OUT/input"
-}
-codex() {
-    # Codex creates its default state, but rejects an explicit nonexistent home.
-    if [ -n "$CODEX_HOME" ] && [ ! -d "$CODEX_HOME" ]; then return 1; fi
-    if [ "$1" = --version ]; then echo "codex-cli $VERSION"; return; fi
-    test -s .aicli/catalog.json || return 1
-    record "$@"
-}
-claude() { record "$@"; }
-agy() { record "$@"; }
-`
-	script := filepath.Join(t.TempDir(), "cli.sh")
-	if err := os.WriteFile(script, []byte(fixture), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runner := &run.Runner{Runtime: newRuntime(t)}
-	for _, ref := range []string{"openai_codex_notools", "claude_code_notools", "antigravity_notools"} {
+	bin := writeFakeCLIs(t)
+	runner := &run.Runner{Runtime: newRuntime(t, guarded, func(c *Config) { c.PATH = bin + ":" + defaultPATH })}
+	for _, ref := range []string{"openai_codex_notools"} {
 		t.Run(ref, func(t *testing.T) {
 			p, ok := profile.Lookup(ref)
 			if !ok {
@@ -138,7 +222,7 @@ agy() { record "$@"; }
 			req := run.Request{
 				Profile: ref, Command: p.Command, Args: p.Args, Prompt: prompt, PromptViaStdin: true,
 				Workspace: t.TempDir(), TaskID: "stdin",
-				Env: map[string]string{"BASH_ENV": script, "OUT": out, "VERSION": "0.177.0"},
+				Env: map[string]string{"OUT": out},
 			}
 			res, err := runner.Run(t.Context(), req)
 			if err != nil || !res.Success {
@@ -156,24 +240,17 @@ agy() { record "$@"; }
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := prompt
-			switch ref {
-			case "openai_codex_notools":
+			if ref == "openai_codex_notools" {
 				if !strings.HasSuffix(argv, "\n-\n") || strings.Contains(argv, "\n\n") ||
 					!strings.Contains(argv, "--sandbox\nread-only\n") || !strings.Contains(argv, "mcp_servers={}\n") {
 					t.Fatalf("unsafe or ambiguous Codex invocation: %q", argv)
 				}
-			case "antigravity_notools":
-				if !strings.Contains(argv, "--input-format\nstream-json\n") {
-					t.Fatal("agy needs framed input for multiline text")
-				}
-				want = `{"event":"user","message":{"content":"--extra '\" $(exit 9)\n` + strings.Repeat("đ", 70000) + "\"}}\n"
 			}
-			if string(input) != want {
-				t.Fatalf("stdin did not contain exactly one prompt: got %d bytes, want %d", len(input), len(want))
+			if string(input) != prompt {
+				t.Fatalf("stdin did not contain exactly one prompt: got %d bytes, want %d", len(input), len(prompt))
 			}
-			if _, err := os.Stat(filepath.Join(req.Workspace, ".aicli")); !os.IsNotExist(err) {
-				t.Fatalf("run state was not removed: %v", err)
+			if entries, err := os.ReadDir(req.Workspace); err != nil || len(entries) != 0 {
+				t.Fatalf("the workspace was touched: %v, %v", entries, err)
 			}
 			if ref != "openai_codex_notools" {
 				return
@@ -188,10 +265,10 @@ agy() { record "$@"; }
 				t.Fatalf("unexpected resume: %v", err)
 			}
 			req.ResumeSessionID = ""
-			req.Env["VERSION"] = "0.178.0"
+			setFakeCodexVersion(t, bin, "0.178.0")
 			req.Env["OUT"] = t.TempDir()
 			res, err = runner.Run(t.Context(), req)
-			if err != nil || res.Success || !strings.Contains(res.Output, "0.177.0") {
+			if !errors.Is(err, run.ErrVersionMismatch) || !strings.Contains(err.Error(), "0.177.0") {
 				t.Fatalf("unverified Codex version: %+v, %v", res, err)
 			}
 			if _, err := os.Stat(filepath.Join(req.Env["OUT"], "input")); !os.IsNotExist(err) {
@@ -202,17 +279,35 @@ agy() { record "$@"; }
 				t.Fatalf("unsafe override: %v", err)
 			}
 			req.ExtraArgs = nil
+			// A caller's own .aicli directory is never read, reused or removed.
 			state := filepath.Join(req.Workspace, ".aicli")
 			if err := os.Mkdir(state, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := runner.Run(t.Context(), req); !errors.Is(err, os.ErrExist) {
-				t.Fatalf("reused untrusted state: %v", err)
+			setFakeCodexVersion(t, bin, "0.177.0")
+			req.Env["OUT"] = out
+			if res, err := runner.Run(t.Context(), req); err != nil || !res.Success {
+				t.Fatalf("run with a pre-existing .aicli: %+v, %v", res, err)
 			}
 			if _, err := os.Stat(state); err != nil {
 				t.Fatalf("removed a pre-existing state directory: %v", err)
 			}
 		})
+	}
+}
+
+// Request.Env may not override what decides where a CLI keeps its state or which shell startup
+// file runs.
+func TestRunnerRejectsProtectedEnv(t *testing.T) {
+	runner := &run.Runner{Runtime: newRuntime(t)}
+	for _, name := range []string{"BASH_ENV", "HOME", "PATH", "LD_PRELOAD", "CODEX_HOME", "AICLI_X", "CLAUDE_CONFIG_DIR"} {
+		_, err := runner.Run(t.Context(), run.Request{
+			Profile: "claude_code_notools", Command: "claude", Prompt: "x", PromptViaStdin: true, Workspace: t.TempDir(),
+			TaskID: "env", Env: map[string]string{name: "x"},
+		})
+		if !errors.Is(err, run.ErrInvalidRequest) {
+			t.Errorf("%s: err = %v, want ErrInvalidRequest", name, err)
+		}
 	}
 }
 
@@ -229,5 +324,22 @@ func BenchmarkHostRun(b *testing.B) {
 		if _, err := rt.Run(context.Background(), req); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// antigravity_notools is not proven to disable every tool, so a host runtime that does not allow
+// tools must refuse it instead of running it with no container.
+func TestRunner_RefusesUnprovenAntigravityNoTools(t *testing.T) {
+	p, ok := profile.Lookup("antigravity_notools")
+	if !ok {
+		t.Fatal("missing profile antigravity_notools")
+	}
+	runner := &run.Runner{Runtime: newRuntime(t, guarded)}
+	req := run.Request{
+		Profile: "antigravity_notools", Command: p.Command, Args: p.Args, Prompt: "hi", PromptViaStdin: true,
+		Workspace: t.TempDir(), TaskID: "unproven",
+	}
+	if _, err := runner.Run(t.Context(), req); !errors.Is(err, ErrToolsNotAllowed) {
+		t.Fatalf("err = %v, want ErrToolsNotAllowed", err)
 	}
 }

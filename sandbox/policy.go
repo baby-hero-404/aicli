@@ -88,10 +88,16 @@ func isDestructiveRm(joined string) bool {
 // not the raw requested mode — the two previously diverged, letting secrets
 // be injected into containers that ended up with network access.
 func validateExecutionPolicy(req CommandRequest, resolvedNetworkMode string) error {
+	if req.KillGrace < 0 || req.MaxOutputBytes < 0 || req.MaxCaptureBytes < 0 {
+		return fmt.Errorf("sandbox: KillGrace, MaxOutputBytes and MaxCaptureBytes must not be negative")
+	}
 	switch req.NetworkMode {
 	case NetworkModeDefault, NetworkModeNone, NetworkModeBridge:
 	default:
 		return fmt.Errorf("unsupported sandbox network mode %q", req.NetworkMode)
+	}
+	if err := validateCredentialEnv(req); err != nil {
+		return err
 	}
 	if resolvedNetworkMode != NetworkModeNone && len(req.SecretEnv) > 0 {
 		return fmt.Errorf("sandbox policy blocks injecting secrets when network egress is enabled")
@@ -131,26 +137,57 @@ func validateMounts(req CommandRequest) error {
 			return fmt.Errorf("sandbox: cache mount target %q must be a clean absolute container path", target)
 		}
 	}
+	if err := validateState(req); err != nil {
+		return err
+	}
+	if err := validateTargets(req); err != nil {
+		return err
+	}
 	return validateNoHostHome(req)
 }
 
-// validateNoHostHome rejects a bind-mount source that is the host user's HOME or one of its
-// ancestors (such as "/"): mounting it would hand the sandbox every login, key and token the
-// user has. A directory inside HOME is fine; data roots often live there.
+// validateNoHostHome rejects a bind-mount source that exposes the host user's HOME. The
+// workspace may not be HOME or one of its ancestors (such as "/"), but a workspace inside HOME
+// is the common layout and stays allowed. Every other source (session, read-only, cache, logs
+// and state) may be neither HOME, an ancestor, nor anything inside it: CLAUDE.md's rule is
+// that nothing from the host user's HOME is mounted into a sandbox. The one exception is the
+// read-only mounts toolchain makes for its tools (targets in the toolchain namespace), whose
+// default root is under HOME.
 func validateNoHostHome(req CommandRequest) error {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return nil // no HOME to protect
 	}
-	sources := []string{req.Workspace, req.LogsHostDir}
-	for _, m := range []map[string]string{req.SessionMounts, req.ReadOnlyMounts, req.ExtraCacheMounts} {
-		for _, host := range m {
-			sources = append(sources, host)
+	if req.Workspace != "" && coversPath(req.Workspace, home) {
+		return fmt.Errorf("sandbox policy: mount source %q would expose the host user's HOME", req.Workspace)
+	}
+	check := func(src string) error {
+		if src != "" && (coversPath(src, home) || insideHome(src, home)) {
+			return fmt.Errorf("sandbox policy: mount source %q is, covers or lies inside the host user's HOME", src)
+		}
+		return nil
+	}
+	for _, src := range []string{req.LogsHostDir, req.StateDir} {
+		if err := check(src); err != nil {
+			return err
 		}
 	}
-	for _, src := range sources {
-		if src != "" && coversPath(src, home) {
-			return fmt.Errorf("sandbox policy: mount source %q would expose the host user's HOME", src)
+	for _, m := range []map[string]string{req.SessionMounts, req.ExtraCacheMounts} {
+		for _, src := range m {
+			if err := check(src); err != nil {
+				return err
+			}
+		}
+	}
+	for target, src := range req.ReadOnlyMounts {
+		if toolsNamespace(target) {
+			if src != "" && coversPath(src, home) {
+				return fmt.Errorf("sandbox policy: mount source %q would expose the host user's HOME", src)
+			}
+			continue
+		}
+		if err := check(src); err != nil {
+			return err
 		}
 	}
 	return nil

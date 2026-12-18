@@ -41,6 +41,13 @@ type CommandRequest struct {
 	// network egress disabled (see ValidateRequest).
 	Env       map[string]string
 	SecretEnv map[string]string
+
+	// CredentialEnv holds API keys or tokens the CLI reads from the environment (names allowed
+	// by profile.Profile.CredentialEnv). Unlike SecretEnv they are allowed with network egress,
+	// because the CLI cannot reach its model without it; in return every name must be one the
+	// request's profile lists and may not collide with Env, SecretEnv or a protected name.
+	// Values are never logged by aicli.
+	CredentialEnv map[string]string
 	// NetworkMode is NetworkModeDefault, NetworkModeNone or NetworkModeBridge.
 	NetworkMode string
 	// Timeout is the absolute run time limit; zero means none beyond the context.
@@ -88,6 +95,15 @@ type CommandRequest struct {
 	// into ReadOnlyMounts.
 	ToolVersions map[string]string
 
+	// LogWriter, if set, receives the process's stdout and stderr interleaved as produced, like
+	// LogFilePath but to a writer the caller owns (for example one that scrubs secrets before
+	// anything reaches disk). Writes are serialized, and none happens after Run returns. A
+	// failing LogWriter never stops the run.
+	LogWriter io.Writer
+	// StdoutLog and StderrLog receive one stream each, as produced, under the same rules as
+	// LogWriter (serialized, nothing after Run returns, a failing writer never stops the run).
+	StdoutLog, StderrLog io.Writer
+
 	// Output, if set, receives the subprocess's stdout as it is produced, in addition to
 	// CommandResult.Stdout. Only stdout: stderr is not forwarded. A supporting runtime calls
 	// Write from its own goroutine while Run is in progress and stops calling it before Run
@@ -108,6 +124,32 @@ type CommandRequest struct {
 	// it.
 	IdleTimeout time.Duration
 
+	// KillGrace is how long a runtime waits between asking the process to stop (SIGTERM to the
+	// process group, or a Docker stop) and killing it, whenever it ends a run itself: idle
+	// timeout, loop, output limit, timeout or cancelled context. Zero means DefaultKillGrace.
+	// Docker rounds it up to whole seconds.
+	KillGrace time.Duration
+
+	// MaxOutputBytes, if > 0, is a hard limit on each of stdout and stderr: the run is killed
+	// at the first byte past it and the result has OutputLimitExceeded set, KillReason
+	// KillReasonOutputLimit. Use it where a partial stream must never be mistaken for a
+	// complete one (a one-shot call whose stdout is one JSON document).
+	MaxOutputBytes int64
+
+	// MaxCaptureBytes, if > 0, bounds what CommandResult.Stdout and Stderr hold in memory, each:
+	// the first and last half survive and the middle is replaced by a marker
+	// (CommandResult.OutputTruncated). LogFilePath and Output still receive everything.
+	MaxCaptureBytes int64
+
+	// StructuredStdout says stdout is a machine-readable event stream, where a repeated line is
+	// normal (identical progress or tool events). Loop detection then watches stderr only; idle
+	// detection still sees both streams.
+	StructuredStdout bool
+
+	// InternalProbe marks a run aicli starts for itself, such as a `--version` check. Wrappers
+	// do not count it towards health tracking of an installed tool.
+	InternalProbe bool
+
 	// Image, if non-empty, overrides the runtime's configured image for this single
 	// request. Manager fills it from the detected runtime's manifest.
 	Image string
@@ -123,6 +165,22 @@ type CommandRequest struct {
 	// ignore it. It must never be taken from client input.
 	Profile string
 
+	// StateDir is an absolute host directory holding the run's own files (prompt, context,
+	// schema, catalogs), outside the workspace. A container runtime bind-mounts it read-only at
+	// the fixed container path sandbox.StateDir (read-write when StateWritable is set); the host
+	// runtime links it at Layout.State. The caller creates it and removes it after the run.
+	StateDir string
+	// StateWritable mounts StateDir read-write, for a CLI that must write inside it.
+	StateWritable bool
+
+	// WorkDir is the directory to start in, in the runtime's own paths (see Layout): the
+	// workspace itself or a directory inside it. Empty means the layout's workspace.
+	WorkDir string
+	// Stdin, if non-nil, is written to the command's standard input from memory and the input
+	// is then closed (EOF), so the command sees exactly these bytes. Nil leaves stdin closed
+	// and empty, as before. Runtimes that cannot supply stdin refuse a request that sets it.
+	Stdin []byte
+
 	// CacheScope namespaces the package-install caches mounted by Manager when it has
 	// a cache root (see WithCacheRoot): runs with the same scope share caches, runs with
 	// different scopes never do. Use a project or organization ID to keep tenants apart;
@@ -133,6 +191,19 @@ type CommandRequest struct {
 // DefaultIdleTimeout is the idle-activity timeout applied when
 // CommandRequest.IdleTimeout is unset.
 const DefaultIdleTimeout = 15 * time.Minute
+
+// DefaultKillGrace is CommandRequest.KillGrace when it is unset.
+const DefaultKillGrace = 3 * time.Second
+
+// StateDir is the fixed in-container path CommandRequest.StateDir is bind-mounted to.
+const StateDir = "/run/aicli"
+
+// ToolsContainerRoot is where host-installed CLIs (package toolchain) are mounted read-only:
+// <ToolsContainerRoot>/<tool>. ToolsProfileTarget is the PATH script mounted next to them.
+const (
+	ToolsContainerRoot = "/opt/aicli/tools"
+	ToolsProfileTarget = "/etc/profile.d/aicli-tools.sh"
+)
 
 // LogsContainerDir is the fixed in-container path CommandRequest.LogsHostDir
 // is bind-mounted to.
@@ -169,6 +240,21 @@ type CommandResult struct {
 	// KillReason is "idle_timeout", "loop_detected", or "oom_killed" when
 	// Killed is true, "" otherwise.
 	KillReason string
+
+	// OutputLimitExceeded is true when stdout or stderr passed CommandRequest.MaxOutputBytes
+	// and the run was killed for it. Stdout and Stderr then hold the head and tail only.
+	OutputLimitExceeded bool
+	// OutputTruncated is true when CommandRequest.MaxCaptureBytes dropped part of Stdout or
+	// Stderr. The full text is in the log file when one was requested.
+	OutputTruncated bool
+	// Image is the image the command ran in (its ID when the runtime could inspect it) and
+	// NetworkMode the network mode it ran with, as the runtime resolved them. A runtime without
+	// containers reports an empty Image and "host".
+	Image, NetworkMode string
+
+	// ToolVersions holds the host-installed tool versions the run executed with (tool ->
+	// version), filled in by toolchain.Wrap; nil from a bare runtime.
+	ToolVersions map[string]string
 }
 
 // Values of CommandResult.KillReason.
@@ -183,7 +269,17 @@ const (
 	// so without this the run looked like a plain crash instead of a
 	// resumable interruption.
 	KillReasonOOM = "oom_killed"
+	// KillReasonOutputLimit: stdout or stderr passed CommandRequest.MaxOutputBytes.
+	KillReasonOutputLimit = "output_limit"
 )
+
+// BinaryResolver is implemented by a Runtime that can say which program a command would start,
+// so a caller can cache what it learned about it (for example its --version output). The
+// identity must change whenever the program a Run would execute changes: a new file, a new
+// installed version, a new image. An empty identity means "cannot tell": nothing may be cached.
+type BinaryResolver interface {
+	BinaryIdentity(ctx context.Context, req CommandRequest, command string) (string, error)
+}
 
 // Runtime executes sandboxed commands. sandbox/docker provides the Docker implementation.
 type Runtime interface {
@@ -268,10 +364,11 @@ func (r *StubRuntime) Run(ctx context.Context, req CommandRequest) (*CommandResu
 	}, nil
 }
 
-// MergedEnv returns Env overlaid with SecretEnv, the environment a runtime passes to the process.
+// MergedEnv returns Env overlaid with SecretEnv and CredentialEnv, the environment a runtime passes to the process.
 func (req CommandRequest) MergedEnv() map[string]string {
-	env := make(map[string]string, len(req.Env)+len(req.SecretEnv))
+	env := make(map[string]string, len(req.Env)+len(req.SecretEnv)+len(req.CredentialEnv))
 	maps.Copy(env, req.Env)
 	maps.Copy(env, req.SecretEnv)
+	maps.Copy(env, req.CredentialEnv)
 	return env
 }

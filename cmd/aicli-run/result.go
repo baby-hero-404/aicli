@@ -1,14 +1,70 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
-	"path/filepath"
+	"sync"
+
+	"github.com/baby-hero-404/aicli/run"
+	"github.com/baby-hero-404/aicli/run/stream"
 )
+
+// resultSchemaVersion is run.json's schema_version.
+const resultSchemaVersion = 2
+
+// eventLog writes events.jsonl: one scrubbed normalized event per line.
+type eventLog struct {
+	mu sync.Mutex
+	f  *os.File
+	s  *scrubber
+}
+
+func openEvents(path string, s *scrubber) (*eventLog, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	return &eventLog{f: f, s: s}, nil
+}
+
+// Add appends one event; a failing disk never fails the run. The session ID is never written:
+// events reach here without it, and the line is scrubbed again.
+func (e *eventLog) Add(ev stream.Event) {
+	ev.SessionID = ""
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, _ = e.f.WriteString(e.s.Scrub(string(b)) + "\n")
+}
+
+func (e *eventLog) Close() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.f.Close()
+}
 
 // resultFile is run.json. It never holds credential content, only the names of the files read.
 type resultFile struct {
+	SchemaVersion        int               `json:"schema_version"`
 	Profile              string            `json:"profile"`
+	Argv                 []string          `json:"argv,omitempty"`
+	ErrorKind            string            `json:"error_kind,omitempty"`
+	TurnCompleted        bool              `json:"turn_completed"`
+	SessionID            string            `json:"session_id,omitempty"`
+	Model                string            `json:"model,omitempty"`
+	AccountID            string            `json:"account_id,omitempty"`
+	ToolsDenied          int               `json:"tools_denied"`
+	SkippedLines         int               `json:"skipped_lines"`
+	Image                string            `json:"image,omitempty"`
+	NetworkMode          string            `json:"network_mode,omitempty"`
+	EnvNames             []string          `json:"env_names,omitempty"`
+	CredentialEnv        []string          `json:"credential_env,omitempty"`
+	ExecutedToolVersions map[string]string `json:"executed_tool_versions,omitempty"`
+	Telemetry            *run.Telemetry    `json:"telemetry,omitempty"`
 	Command              string            `json:"command,omitempty"`
 	ExitCode             int               `json:"exit_code"`
 	Success              bool              `json:"success"`
@@ -20,6 +76,7 @@ type resultFile struct {
 	LoopKilled           bool              `json:"loop_killed"`
 	AwaitingInput        bool              `json:"awaiting_input"`
 	DurationMS           int64             `json:"duration_ms"`
+	ReadOnlyMounts       map[string]string `json:"read_only_mounts,omitempty"`
 	ToolVersions         map[string]string `json:"tool_versions"`
 	CredentialFiles      []string          `json:"credential_files"`
 	WroteBack            string            `json:"wrote_back"`
@@ -35,20 +92,79 @@ func writeResult(path string, r resultFile) error {
 	return os.WriteFile(path, append(b, '\n'), 0o600)
 }
 
-// finishTrace turns the raw log the runtime streamed during the run (kept even when the run is
-// killed) into trace.log with secrets removed, then deletes the raw file. When the runtime wrote
-// nothing, fallback (the redacted output the runner returned) is used.
-func finishTrace(outDir, rawPath, fallback string, s *scrubber) error {
-	raw, err := os.ReadFile(rawPath)
+// traceWriter writes trace.log with secrets already removed: the output is scrubbed line by line
+// as it streams, so the file never holds an unscrubbed byte, whatever happens to the process.
+// A secret is removed only when it is whole inside the text scrubbed at once, so complete lines
+// are held back until their newline arrives (and an over-long line is cut with an overlap).
+type traceWriter struct {
+	mu      sync.Mutex
+	f       *os.File
+	s       *scrubber
+	pending []byte
+	wrote   bool
+}
+
+// traceHoldMax bounds how much of an unfinished line is held; traceHoldTail stays unwritten when
+// the limit forces a cut, so a secret straddling the cut is still seen whole later.
+const (
+	traceHoldMax  = 256 << 10
+	traceHoldTail = 4 << 10
+)
+
+func openTrace(path string, s *scrubber) (*traceWriter, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	text := string(raw)
-	if text == "" {
-		text = fallback
+	return &traceWriter{f: f, s: s}, nil
+}
+
+// Write implements io.Writer; a failing disk never fails the run.
+func (t *traceWriter) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.pending = append(t.pending, p...)
+	if i := bytes.LastIndexByte(t.pending, '\n'); i >= 0 {
+		t.emit(t.pending[:i+1])
+		t.pending = append([]byte(nil), t.pending[i+1:]...)
 	}
-	if err := os.WriteFile(filepath.Join(outDir, traceName), []byte(s.Scrub(text)), 0o600); err != nil {
-		return err
+	if len(t.pending) > traceHoldMax {
+		cut := len(t.pending) - traceHoldTail
+		for cut < len(t.pending) && t.pending[cut]&0xC0 == 0x80 {
+			cut++
+		}
+		t.emit(t.pending[:cut])
+		t.pending = append([]byte(nil), t.pending[cut:]...)
 	}
-	return os.Remove(rawPath)
+	return len(p), nil
+}
+
+func (t *traceWriter) emit(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	t.wrote = true
+	_, _ = t.f.WriteString(t.s.Scrub(string(b)))
+}
+
+// Finish writes what is still held and, when nothing was streamed at all, the runner's own
+// (already redacted) output instead.
+func (t *traceWriter) Finish(fallback string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.emit(t.pending)
+	t.pending = nil
+	if !t.wrote && fallback != "" {
+		if _, err := t.f.WriteString(t.s.Scrub(fallback)); err != nil {
+			return err
+		}
+	}
+	return t.f.Sync()
+}
+
+// Close closes the file.
+func (t *traceWriter) Close() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.f.Close()
 }

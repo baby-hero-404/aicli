@@ -1,0 +1,95 @@
+package claude
+
+import (
+	"bufio"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/baby-hero-404/aicli/run/stream"
+)
+
+func decodeFile(t *testing.T, name string) []stream.Event {
+	t.Helper()
+	f, err := os.Open("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var out []stream.Event
+	d := &Decoder{}
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		evs, err := d.Decode(sc.Bytes())
+		if err != nil {
+			t.Fatalf("%s: %v", sc.Text(), err)
+		}
+		out = append(out, evs...)
+	}
+	return out
+}
+
+func kinds(evs []stream.Event) string {
+	var k []string
+	for _, e := range evs {
+		k = append(k, string(e.Kind))
+	}
+	return strings.Join(k, ",")
+}
+
+func TestDecode_Success(t *testing.T) {
+	evs := decodeFile(t, "synthetic-success.jsonl")
+	if got, want := kinds(evs), "turn.started,assistant.text,tool.use,tool.result,assistant.text,turn.completed"; got != want {
+		t.Fatalf("kinds = %s, want %s", got, want)
+	}
+	if evs[0].SessionID != "sess-1" || evs[5].SessionID != "sess-1" {
+		t.Errorf("session ids = %q %q", evs[0].SessionID, evs[5].SessionID)
+	}
+	if evs[2].Tool.Name != "Read" || evs[3].Tool.Name != "Read" || evs[3].Tool.Summary != "hello" || evs[3].Tool.IsError {
+		t.Errorf("tool events = %+v %+v", evs[2].Tool, evs[3].Tool)
+	}
+	if evs[5].Meta["total_tokens"] != "15" {
+		t.Errorf("meta = %v", evs[5].Meta)
+	}
+}
+
+func TestDecode_DeniedToolCallIsNotAFailedRun(t *testing.T) {
+	evs := decodeFile(t, "synthetic-denied.jsonl")
+	if got, want := kinds(evs), "turn.started,tool.use,tool.result,tool.result,turn.completed"; got != want {
+		t.Fatalf("kinds = %s, want %s", got, want)
+	}
+	if evs[2].Tool.Denied || !evs[2].Tool.IsError || evs[2].Tool.Summary != "Permission denied" {
+		t.Errorf("the failed call itself = %+v", evs[2].Tool)
+	}
+	if !evs[3].Tool.Denied || evs[3].Tool.Name != "Bash" {
+		t.Errorf("the refusal = %+v", evs[3].Tool)
+	}
+}
+
+func TestDecode_ErrorResultIsAFailedTurn(t *testing.T) {
+	evs := decodeFile(t, "synthetic-error.jsonl")
+	last := evs[len(evs)-1]
+	if last.Kind != stream.KindTurnFailed || last.Meta["status"] != "error_during_execution" || last.SessionID != "sess-3" {
+		t.Errorf("last = %+v", last)
+	}
+	// is_error alone, with a success subtype, is still a failure.
+	d := &Decoder{}
+	got, _ := d.Decode([]byte(`{"type":"result","subtype":"success","is_error":true}`))
+	if len(got) != 1 || got[0].Kind != stream.KindTurnFailed {
+		t.Errorf("is_error result = %+v", got)
+	}
+}
+
+func TestDecode_InvalidAndUnknown(t *testing.T) {
+	d := &Decoder{}
+	for _, in := range []string{`{"type":"result","subt`, `nope`} {
+		if _, err := d.Decode([]byte(in)); err == nil {
+			t.Errorf("%q: want an error", in)
+		}
+	}
+	for _, in := range []string{`{}`, `{"type":"stream_event"}`, `{"type":"user","message":{"content":"plain text"}}`, `{"type":"assistant"}`} {
+		if evs, err := d.Decode([]byte(in)); err != nil || len(evs) != 0 {
+			t.Errorf("%q: %v, %v", in, evs, err)
+		}
+	}
+}

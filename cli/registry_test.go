@@ -1,0 +1,440 @@
+package cli_test
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/baby-hero-404/aicli/cli"
+	"github.com/baby-hero-404/aicli/cli/builtin"
+	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/rules"
+)
+
+func registry(t *testing.T) *cli.Registry {
+	t.Helper()
+	reg, err := builtin.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
+// The vendor signatures moved here from package rules; these are the corpus that pinned them.
+func TestRegistry_DetectAuthInvalid(t *testing.T) {
+	reg := registry(t)
+	cases := []struct {
+		name     string
+		ref      string
+		combined string
+		want     rules.AuthInvalidConfidence
+	}{
+		{"claude_code not logged in", "claude_code", "Not logged in · Please run /login\n", rules.AuthInvalidConfirmed},
+		{"claude_code revoked oauth token", "claude_code", "Failed to authenticate. API Error: 401 OAuth access token has been revoked.\n", rules.AuthInvalidConfirmed},
+		{"claude_code auth status loggedIn false", "claude_code", `{"loggedIn": false}`, rules.AuthInvalidConfirmed},
+		{"claude_code unrelated failure", "claude_code", "SyntaxError: unexpected token", rules.AuthInvalidNone},
+		{"antigravity models logged out", "antigravity", "Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.", rules.AuthInvalidConfirmed},
+		{"antigravity print logged out", "antigravity", "Error: authentication interrupted.\nerror: authentication failed or timed out\n" + `{"conversation_id":"","status":"ERROR","error":"authentication failed or timed out"}`, rules.AuthInvalidConfirmed},
+		{"openai_codex not logged in", "openai_codex", "Error: not logged in, please run codex login", rules.AuthInvalidConfirmed},
+		{"codex stdin needs login", "openai_codex_notools", "Please run codex login", rules.AuthInvalidConfirmed},
+		{"notools shares its CLI's signatures", "claude_code_notools", "Not logged in", rules.AuthInvalidConfirmed},
+		{"known ref, generic phrase only (suspected)", "claude_code", "request failed: 401 unauthorized", rules.AuthInvalidSuspected},
+		{"unknown ref matches generic 401 (suspected)", "some_future_tool", "request failed: 401 unauthorized", rules.AuthInvalidSuspected},
+		{"unknown ref, no match", "some_future_tool", "panic: nil pointer dereference", rules.AuthInvalidNone},
+		{"empty ref matches generic (suspected)", "", "authentication required", rules.AuthInvalidSuspected},
+		{"all good, task complete", "claude_code", "all good, task complete", rules.AuthInvalidNone},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := reg.DetectAuthInvalid(tc.ref, tc.combined); got != tc.want {
+				t.Errorf("DetectAuthInvalid(%q, %q) = %v, want %v", tc.ref, tc.combined, got, tc.want)
+			}
+		})
+	}
+}
+
+// A genuine failure sits at the end of the output; a phrase in the middle of a long, successful
+// transcript must not quarantine a good login.
+func TestRegistry_DetectAuthInvalid_TailWindow(t *testing.T) {
+	reg := registry(t)
+	filler := strings.Repeat("tool_call: read_file(\"src/auth.go\")\n", 200)
+
+	if got := reg.DetectAuthInvalid("claude_code", "Failed to authenticate is what this test asserts: 401 unauthorized.\n"+filler+"Done. All tests pass.\n"); got != rules.AuthInvalidNone {
+		t.Errorf("mid-transcript mention flagged: %v", got)
+	}
+	if got := reg.DetectAuthInvalid("claude_code", filler+"Not logged in · Please run /login\n"); got != rules.AuthInvalidConfirmed {
+		t.Errorf("real failure at the tail missed: %v", got)
+	}
+}
+
+func TestRegistry_DetectQuotaExceeded(t *testing.T) {
+	reg := registry(t)
+	cases := []struct {
+		name     string
+		ref      string
+		combined string
+		exitCode int
+		want     bool
+		wantDur  time.Duration
+	}{
+		{"claude_code usage limit", "claude_code", "Error: usage limit reached, please try again later", 1, true, 0},
+		{"claude_code session limit no parse", "claude_code", "You've hit your session limit · resets 7:10pm", 1, true, 0},
+		{"claude_code unrelated failure", "claude_code", "SyntaxError: unexpected token", 1, false, 0},
+		{"openai_codex rate limit", "openai_codex", "OpenAI API error: rate limit exceeded", 1, true, 0},
+		{"openai_codex 429", "openai_codex", "request failed with status 429", 1, true, 0},
+		{"openai_codex too many requests", "openai_codex", "HTTP 429 Too Many Requests", 1, true, 0},
+		{"codex stdin 429", "openai_codex_notools", "HTTP 429 Too Many Requests", 1, true, 0},
+		{"antigravity quota", "antigravity", "quota exceeded for this account", 1, true, 0},
+		{"antigravity quota reached", "antigravity", `{"error":"Individual quota reached. Please upgrade your subscription"}`, 1, true, 0},
+		{"antigravity quota with duration", "antigravity", `{"error":"Individual quota reached. Resets in 17h40m33s."}`, 1, true, 17*time.Hour + 40*time.Minute + 33*time.Second},
+		{"antigravity resource exhausted", "antigravity", "RESOURCE_EXHAUSTED: quota exceeded", 1, true, 0},
+		{"known ref does not use the generic fallback", "claude_code", "please try again later", 1, false, 0},
+		{"unknown ref falls back to generic", "some_future_tool", "please try again later", 1, true, 0},
+		{"unknown ref, no match", "some_future_tool", "panic: nil pointer dereference", 1, false, 0},
+		{"empty ref (legacy fallback) matches generic", "", "Rate Limit hit", 1, true, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, dur := reg.DetectQuotaExceeded(tc.ref, tc.combined, tc.exitCode)
+			if got != tc.want {
+				t.Errorf("DetectQuotaExceeded(%q, %q) = %v, want %v", tc.ref, tc.combined, got, tc.want)
+			}
+			if tc.wantDur > 0 && dur != tc.wantDur {
+				t.Errorf("cooldown = %v, want %v", dur, tc.wantDur)
+			}
+		})
+	}
+}
+
+func TestRegistry_ResumeInvocation(t *testing.T) {
+	reg := registry(t)
+	prompt := "do the task"
+	tests := []struct {
+		name, ref, id string
+		args          []string
+		want          []string
+		wantErr       error
+	}{
+		{"claude appends --resume", "claude_code", "s1", []string{"-p", prompt}, []string{"-p", prompt, "--resume", "s1"}, nil},
+		{"antigravity appends --conversation", "antigravity", "s1", []string{"-p", prompt}, []string{"-p", prompt, "--conversation", "s1"}, nil},
+		{"codex stdin prompt", "openai_codex", "T1", []string{"exec", "--json", "-m", "M", "-"}, []string{"exec", "resume", "--json", "-m", "M", "T1", "-"}, nil},
+		{"codex file-prompt instruction stays last", "openai_codex", "T1", []string{"exec", "--sandbox", "workspace-write", prompt}, []string{"exec", "resume", "--sandbox", "workspace-write", "T1", prompt}, nil},
+		{"codex args without exec", "openai_codex", "T1", []string{"--json", "-"}, nil, cli.ErrInvalidArgs},
+		{"codex args already resuming", "openai_codex", "T1", []string{"exec", "resume", "x", "-"}, nil, cli.ErrInvalidArgs},
+		{"empty id", "claude_code", "", []string{"-p", prompt}, nil, cli.ErrInvalidArgs},
+		{"id that looks like a flag", "claude_code", "--evil", []string{"-p", prompt}, nil, cli.ErrInvalidArgs},
+		{"no-tools profile is stateless", "claude_code_notools", "s1", []string{"-p", prompt}, nil, cli.ErrResumeUnsupported},
+		{"codex no-tools profile is stateless", "openai_codex_notools", "s1", []string{"exec", "-"}, nil, cli.ErrResumeUnsupported},
+		{"unknown ref", "custom", "s1", []string{"-p", prompt}, nil, cli.ErrResumeUnsupported},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := slices.Clone(tt.args)
+			got, err := reg.ResumeInvocation(tt.ref, tt.id, tt.args)
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ResumeInvocation: %v", err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got  %q\nwant %q", got, tt.want)
+			}
+			if !slices.Equal(tt.args, in) {
+				t.Errorf("input was modified: %q", tt.args)
+			}
+		})
+	}
+}
+
+func TestAdapter_StreamingArgs(t *testing.T) {
+	reg := registry(t)
+	prompt := "Read and follow the complete task instructions in the file {prompt_file}, then carry them out."
+	tests := []struct {
+		name    string
+		ref     string
+		args    []string
+		want    []string
+		wantErr bool
+	}{
+		{"antigravity: trailing pair replaced, -p keeps its value", "antigravity",
+			[]string{"--dangerously-skip-permissions", "-p", prompt, "--output-format", "json"},
+			[]string{"--dangerously-skip-permissions", "-p", prompt, "--output-format", "stream-json"}, false},
+		{"antigravity_notools: leading pair replaced in place", "antigravity_notools",
+			[]string{"--disable-slash-commands", "--output-format", "json", "-p", prompt},
+			[]string{"--disable-slash-commands", "--output-format", "stream-json", "-p", prompt}, false},
+		{"no pair: streaming flags appended after the prompt", "antigravity", []string{"-p", prompt},
+			[]string{"-p", prompt, "--output-format", "stream-json"}, false},
+		{"dangling flag at the end is replaced, not duplicated", "antigravity", []string{"-p", prompt, "--output-format"},
+			[]string{"-p", prompt, "--output-format", "stream-json"}, false},
+		{"claude: json replaced by stream-json with --verbose", "claude_code",
+			[]string{"--allowedTools", "Read", "-p", prompt, "--output-format", "json"},
+			[]string{"--allowedTools", "Read", "-p", prompt, "--output-format", "stream-json", "--verbose"}, false},
+		{"codex: --json inserted after exec", "openai_codex", []string{"exec", "--full-auto", prompt},
+			[]string{"exec", "--json", "--full-auto", prompt}, false},
+		{"codex: --json already present stays single", "openai_codex_notools", []string{"exec", "--json", "-"},
+			[]string{"exec", "--json", "-"}, false},
+		{"codex: arguments must start with exec", "openai_codex", []string{"--full-auto", prompt}, nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, a, ok := reg.Lookup(tt.ref)
+			if !ok {
+				t.Fatalf("unknown ref %s", tt.ref)
+			}
+			in := slices.Clone(tt.args)
+			got, err := a.StreamingArgs(p, tt.args)
+			if tt.wantErr {
+				if !errors.Is(err, cli.ErrUnsupported) && !errors.Is(err, cli.ErrInvalidArgs) {
+					t.Fatalf("err = %v, want ErrUnsupported or ErrInvalidArgs", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("StreamingArgs: %v", err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got  %q\nwant %q", got, tt.want)
+			}
+			if !slices.Equal(tt.args, in) {
+				t.Errorf("input was modified: %q", tt.args)
+			}
+		})
+	}
+}
+
+func TestAdapter_BuiltinProfilesKeepPromptNextToDashP(t *testing.T) {
+	reg := registry(t)
+	for _, ref := range []string{"antigravity", "antigravity_notools"} {
+		p, a, _ := reg.Lookup(ref)
+		got, err := a.StreamingArgs(p, p.Args)
+		if err != nil {
+			t.Fatalf("%s: %v", ref, err)
+		}
+		i := slices.Index(got, "-p")
+		if i < 0 || i+1 >= len(got) || !strings.Contains(got[i+1], "{prompt_file}") {
+			t.Errorf("%s: -p must be immediately followed by the prompt instruction: %q", ref, got)
+		}
+		if !slices.Contains(got, "stream-json") || slices.Contains(got, "json") {
+			t.Errorf("%s: output format not swapped: %q", ref, got)
+		}
+	}
+}
+
+func TestAdapter_StdinPrompt(t *testing.T) {
+	reg := registry(t)
+
+	t.Run("agy no-tools sends one stream-json turn with its session args", func(t *testing.T) {
+		p, a, _ := reg.Lookup("antigravity_notools")
+		argv, stdin, err := a.StdinPrompt("antigravity_notools", p, p.Args, "hi \"x\"\nline2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(argv, p.SessionArgs) {
+			t.Errorf("argv = %q, want SessionArgs %q", argv, p.SessionArgs)
+		}
+		if want := `{"event":"user","message":{"content":"hi \"x\"\nline2"}}` + "\n"; string(stdin) != want {
+			t.Errorf("stdin = %q, want %q", stdin, want)
+		}
+	})
+	t.Run("claude no-tools drops the prompt-file argument and keeps the boolean -p", func(t *testing.T) {
+		p, a, _ := reg.Lookup("claude_code_notools")
+		argv, stdin, err := a.StdinPrompt("claude_code_notools", p, p.Args, "text")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, arg := range argv {
+			if strings.Contains(arg, "{prompt_file}") {
+				t.Errorf("prompt-file argument kept: %q", argv)
+			}
+		}
+		if !slices.Contains(argv, "-p") || !slices.Contains(argv, "--tools") || string(stdin) != "text" {
+			t.Errorf("argv = %q, stdin = %q", argv, stdin)
+		}
+	})
+	t.Run("other profiles keep their args and send the text", func(t *testing.T) {
+		p, a, _ := reg.Lookup("openai_codex_notools")
+		argv, stdin, err := a.StdinPrompt("openai_codex_notools", p, p.Args, "text")
+		if err != nil || !slices.Equal(argv, p.Args) || string(stdin) != "text" {
+			t.Errorf("argv = %q, stdin = %q, err = %v", argv, stdin, err)
+		}
+	})
+}
+
+func TestAdapter_EncodeTurnAndResultLines(t *testing.T) {
+	reg := registry(t)
+	_, agy, _ := reg.Lookup("antigravity")
+	_, claude, _ := reg.Lookup("claude_code")
+	_, codex, _ := reg.Lookup("openai_codex")
+
+	if line, err := agy.EncodeTurn("p"); err != nil || string(line) != `{"event":"user","message":{"content":"p"}}` {
+		t.Errorf("agy turn = %s, %v", line, err)
+	}
+	if line, err := claude.EncodeTurn("p"); err != nil || string(line) != `{"message":{"content":[{"text":"p","type":"text"}],"role":"user"},"type":"user"}` {
+		t.Errorf("claude turn = %s, %v", line, err)
+	}
+	if _, err := codex.EncodeTurn("p"); !errors.Is(err, cli.ErrUnsupported) {
+		t.Errorf("codex turn err = %v, want ErrUnsupported", err)
+	}
+	if !agy.ResultLine([]byte(`{"event":"result"}`)) || agy.ResultLine([]byte(`{"event":"step_update"}`)) || agy.ResultLine([]byte("not json")) {
+		t.Error("agy result detection")
+	}
+	if !claude.ResultLine([]byte(`{"type":"result"}`)) || claude.ResultLine([]byte(`{"type":"assistant"}`)) {
+		t.Error("claude result detection")
+	}
+	if !agy.WaitsForReady() || !agy.IsReadyLine([]byte(`{"event":"init"}`)) || claude.WaitsForReady() {
+		t.Error("readiness: agy waits for init, claude does not")
+	}
+}
+
+func TestAdapter_OutputFormatAndDecoder(t *testing.T) {
+	reg := registry(t)
+	_, agy, _ := reg.Lookup("antigravity")
+	_, claude, _ := reg.Lookup("claude_code")
+	_, codex, _ := reg.Lookup("openai_codex")
+
+	if agy.OutputFormat([]string{"--output-format", "stream-json"}) != cli.FormatJSONL ||
+		agy.OutputFormat([]string{"--output-format", "json"}) != cli.FormatJSON ||
+		agy.OutputFormat([]string{"-p", "x"}) != cli.FormatText {
+		t.Error("agy output format")
+	}
+	if claude.OutputFormat([]string{"--output-format", "json"}) != cli.FormatJSON {
+		t.Error("claude output format")
+	}
+	if codex.OutputFormat([]string{"exec", "--json", "-"}) != cli.FormatJSONL || codex.OutputFormat([]string{"exec", "-"}) != cli.FormatText {
+		t.Error("codex output format")
+	}
+	if _, ok := agy.Decoder(cli.FormatJSONL); !ok {
+		t.Error("agy stream-json has a decoder")
+	}
+	if _, ok := agy.Decoder(cli.FormatJSON); ok {
+		t.Error("agy single-object json has no decoder in this release")
+	}
+}
+
+func TestAdapter_CodexModelAndSchemaAndState(t *testing.T) {
+	reg := registry(t)
+	p, codex, _ := reg.Lookup("openai_codex")
+	got, err := codex.WithModel([]string{"exec", "--json", "-"}, "gpt-x")
+	if err != nil || !slices.Equal(got, []string{"exec", "-m", "gpt-x", "--json", "-"}) {
+		t.Errorf("WithModel = %q, %v", got, err)
+	}
+	if _, err := codex.WithModel([]string{"--json"}, "gpt-x"); !errors.Is(err, cli.ErrInvalidArgs) {
+		t.Errorf("WithModel without exec: %v", err)
+	}
+	if _, err := codex.WithOutputSchema(p, []string{"exec", "-"}, "{}"); !errors.Is(err, cli.ErrUnsupported) {
+		t.Errorf("profile without OutputSchemaFlag: %v", err)
+	}
+	p.OutputSchemaFlag = "--output-schema"
+	if got, err := codex.WithOutputSchema(p, []string{"exec", "-"}, "/s/schema.json"); err != nil || !slices.Equal(got, []string{"exec", "--output-schema", "/s/schema.json", "-"}) {
+		t.Errorf("WithOutputSchema = %q, %v", got, err)
+	}
+}
+
+func TestFirstVersion(t *testing.T) {
+	cases := map[string]string{
+		"codex-cli 0.177.0\n": "0.177.0", "2.1.312 (Claude Code)": "2.1.312", "agy version 1.4.10": "1.4.10",
+	}
+	for in, want := range cases {
+		if got, ok := cli.FirstVersion([]byte(in)); !ok || got != want {
+			t.Errorf("FirstVersion(%q) = %q, %v", in, got, ok)
+		}
+	}
+	if _, ok := cli.FirstVersion([]byte("no version here 1.2")); ok {
+		t.Error("two-part number accepted")
+	}
+}
+
+// Every adapter that can be installed describes a spec toolchain accepts, and the registry
+// lists them by name.
+func TestRegistry_Tools(t *testing.T) {
+	reg := registry(t)
+	var names []string
+	for _, spec := range reg.Tools() {
+		if err := spec.Validate(); err != nil {
+			t.Errorf("%s: %v", spec.Name, err)
+		}
+		names = append(names, spec.Name)
+	}
+	if !slices.Equal(names, []string{"agy", "claude", "codex"}) {
+		t.Errorf("tools = %v", names)
+	}
+}
+
+type fakeAdapter struct {
+	cli.Base
+	name string
+}
+
+func (f fakeAdapter) Name() string { return f.name }
+
+func TestNewRegistry_Validation(t *testing.T) {
+	adapters := builtin.Adapters()
+	extra := profile.Profile{CLI: "fake", Command: "fake", Args: []string{"-"}}
+
+	t.Run("an out-of-tree adapter and profile register without touching aicli", func(t *testing.T) {
+		reg, err := cli.NewRegistry(append(slices.Clone(adapters), fakeAdapter{name: "fake"}), map[string]profile.Profile{"fake": extra})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, a, ok := reg.Lookup("fake")
+		if !ok || a.Name() != "fake" || p.Command != "fake" {
+			t.Fatalf("Lookup(fake) = %+v, %v, %v", p, a, ok)
+		}
+		if !slices.Contains(reg.Refs(), "fake") || !slices.Contains(reg.Refs(), "claude_code") {
+			t.Errorf("Refs = %v", reg.Refs())
+		}
+		// The built-in registry never learns the extra profile.
+		if _, _, ok := registry(t).Lookup("fake"); ok {
+			t.Error("extra profile leaked into another registry")
+		}
+	})
+	t.Run("duplicate adapter name", func(t *testing.T) {
+		if _, err := cli.NewRegistry(append(slices.Clone(adapters), fakeAdapter{name: "codex"}), nil); err == nil {
+			t.Error("accepted a second adapter named codex")
+		}
+	})
+	t.Run("extra ref that is already built in", func(t *testing.T) {
+		if _, err := cli.NewRegistry(adapters, map[string]profile.Profile{"claude_code": {CLI: "claude"}}); err == nil {
+			t.Error("accepted an extra profile named like a built-in one")
+		}
+	})
+	t.Run("profile names an adapter that is not registered", func(t *testing.T) {
+		if _, err := cli.NewRegistry(adapters, map[string]profile.Profile{"fake": extra}); err == nil {
+			t.Error("accepted a profile without its adapter")
+		}
+		if _, err := cli.NewRegistry(adapters[:1], nil); err == nil {
+			t.Error("accepted built-in profiles whose adapters are missing")
+		}
+	})
+	t.Run("session args need an adapter that encodes turns", func(t *testing.T) {
+		p := extra
+		p.SessionArgs = []string{"--stdin"}
+		if _, err := cli.NewRegistry(append(slices.Clone(adapters), fakeAdapter{name: "fake"}), map[string]profile.Profile{"fake": p}); err == nil {
+			t.Error("accepted SessionArgs the adapter cannot serve")
+		}
+	})
+	t.Run("output schema flag needs an adapter that passes schemas", func(t *testing.T) {
+		p := extra
+		p.OutputSchemaFlag = "--schema"
+		if _, err := cli.NewRegistry(append(slices.Clone(adapters), fakeAdapter{name: "fake"}), map[string]profile.Profile{"fake": p}); err == nil {
+			t.Error("accepted an OutputSchemaFlag the adapter cannot serve")
+		}
+	})
+}
+
+func TestReplaceFlagPair(t *testing.T) {
+	in := []string{"-p", "x", "--output-format", "json", "--verbose"}
+	got := cli.ReplaceFlagPair(in, "--output-format", []string{"--output-format", "stream-json"})
+	if !slices.Equal(got, []string{"-p", "x", "--output-format", "stream-json", "--verbose"}) {
+		t.Errorf("got %q", got)
+	}
+	if !slices.Equal(in, []string{"-p", "x", "--output-format", "json", "--verbose"}) {
+		t.Errorf("input modified: %q", in)
+	}
+}

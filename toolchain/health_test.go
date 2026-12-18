@@ -460,3 +460,32 @@ func TestStore_RollbackRefusesAVersionMarkedBad(t *testing.T) {
 		t.Errorf("a refused rollback marked %v bad", bad)
 	}
 }
+
+// A run aicli starts for itself (a --version check) is never evidence about the release, and
+// every wrapped result says which tool versions it ran with.
+func TestRuntime_InternalProbeDoesNotCountAndVersionsAreReported(t *testing.T) {
+	in, s := installer(t, claudeLatest())
+	fakeInstall(t, s, "claude", "2.1.311")
+	_ = s.Use("claude", "2.1.311")
+	syncClaude(t, in, SyncOptions{})
+
+	rt := Wrap(&recordingRuntime{exit: 139}, s)
+	for i := 0; i < 5; i++ {
+		res, err := rt.Run(context.Background(), sandbox.CommandRequest{Command: []string{"claude", "--version"}, InternalProbe: true})
+		if err != nil || res.ToolVersions["claude"] != "2.1.312" {
+			t.Fatalf("probe %d: %+v, %v", i, res, err)
+		}
+	}
+	if got := current(t, s, "claude"); got != "2.1.312" {
+		t.Fatalf("current = %q: probes were counted as failures and rolled the release back", got)
+	}
+	rt.OnRollback = func(RollbackEvent) {}
+	for i := 0; i < 3; i++ {
+		if _, err := rt.Run(context.Background(), sandbox.CommandRequest{Command: []string{"claude", "-p", "x"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := current(t, s, "claude"); got != "2.1.311" {
+		t.Errorf("real runs must still count: current = %q", got)
+	}
+}

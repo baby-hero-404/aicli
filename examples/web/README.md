@@ -9,14 +9,19 @@ Like the Go example, it is a demo: identity is a plain `X-Demo-User` header anyo
 ## Run
 
 ```sh
-make web-build                                              # @aicli/ui is linked from ../../web
-go run ./examples/go-server -origin http://localhost:5173   # the server must allow the page's origin
+make image-base                                                            # build aicli/base:latest once
+make web-build                                                             # @aicli/ui is linked from ../../web
+go run ./examples/go-server -login -profile openai_codex -credentials /tmp/aicli-creds
+go run ./examples/go-server -origin http://localhost:5173 -credentials /tmp/aicli-creds
 cd examples/web && pnpm install --frozen-lockfile --ignore-scripts && pnpm dev
 ```
 
 Open http://localhost:5173. Vite forwards `/api` to `127.0.0.1:8787`, so the browser sees one
-origin and no CORS is involved. The server runs agy in Docker, so it needs the base image
-(`make image-base`) and the CLI's login files (`-credentials`, see `examples/go-server`).
+origin and no CORS is involved. You can pick between `antigravity`, `claude_code`, and
+`openai_codex` (`-profiles` on `examples/go-server`). The `-login` flag opens an interactive
+container shell (`capture.Session`) so you can log in inside Docker and save the resulting files
+into `-credentials`; alternatively pass `-account-store ~/.aicli/accounts` to use logins managed
+with `aicli-auth`.
 
 `make web-example` type-checks and builds the app; it is part of `make verify`.
 

@@ -52,6 +52,7 @@ type exportTool struct {
 	Name    string `json:"name"`
 	Summary string `json:"summary,omitempty"`
 	IsError bool   `json:"isError,omitempty"`
+	Denied  bool   `json:"denied,omitempty"`
 }
 
 // Export renders the conversation (or one turn, when turnID is not empty) from its stored,
@@ -93,7 +94,7 @@ func (s *Service) Export(ctx context.Context, p Principal, id, format, turnID st
 		for _, e := range events {
 			ee := exportEvent{Seq: e.Seq, TurnID: e.TurnID, Time: e.Time, Kind: e.Kind, Text: e.Text, Meta: e.Meta}
 			if e.Tool != nil {
-				ee.Tool = &exportTool{Name: e.Tool.Name, Summary: e.Tool.Summary, IsError: e.Tool.IsError}
+				ee.Tool = &exportTool{Name: e.Tool.Name, Summary: e.Tool.Summary, IsError: e.Tool.IsError, Denied: e.Tool.Denied}
 			}
 			doc.Events = append(doc.Events, ee)
 		}
@@ -133,7 +134,11 @@ func markdown(c Conversation, events []Event) string {
 			fmt.Fprintf(&b, "> tool `%s`: %s\n\n", e.Tool.Name, oneLine(e.Tool.Summary))
 		case stream.KindToolResult:
 			endAssistantLine(&b, &inAssistant)
-			fmt.Fprintf(&b, "> tool `%s` finished: %s\n\n", e.Tool.Name, oneLine(e.Tool.Summary))
+			if e.Tool.Denied {
+				fmt.Fprintf(&b, "> tool `%s` denied: %s\n\n", e.Tool.Name, oneLine(e.Tool.Summary))
+			} else {
+				fmt.Fprintf(&b, "> tool `%s` finished: %s\n\n", e.Tool.Name, oneLine(e.Tool.Summary))
+			}
 		case stream.KindTurnFailed:
 			endAssistantLine(&b, &inAssistant)
 			fmt.Fprintf(&b, "**Turn failed:** %s\n\n", e.Meta["failure"])

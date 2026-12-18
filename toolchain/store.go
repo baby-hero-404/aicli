@@ -26,8 +26,9 @@ export PATH
 
 // Store manages installed tool versions under a root directory on the host.
 type Store struct {
-	root string
-	mu   sync.Mutex // serializes the small state files (current, previous, auto, bad) in this process
+	root  string
+	tools map[string]ToolSpec
+	mu    sync.Mutex // serializes the small state files (current, previous, auto, bad) in this process
 }
 
 // DefaultRoot returns the default tools directory on the host: $AICLI_TOOLS_ROOT when set,
@@ -53,13 +54,24 @@ func DefaultRoot() (string, error) {
 }
 
 // OpenDefault opens the store at DefaultRoot().
-func OpenDefault() (*Store, error) {
-	return Open("")
+func OpenDefault(tools ...ToolSpec) (*Store, error) {
+	return Open("", tools...)
 }
 
-// Open returns the store at root, creating the directory layout if needed. If root is empty,
+// Open returns the store at root, managing the given tools (each spec is validated), creating
+// the directory layout if needed. If root is empty,
 // DefaultRoot() is used. root must be an absolute path visible to the container runtime.
-func Open(root string) (*Store, error) {
+func Open(root string, tools ...ToolSpec) (*Store, error) {
+	specs := make(map[string]ToolSpec, len(tools))
+	for _, t := range tools {
+		if err := t.Validate(); err != nil {
+			return nil, err
+		}
+		if _, dup := specs[t.Name]; dup {
+			return nil, fmt.Errorf("%w: duplicate tool %q", ErrInvalidSpec, t.Name)
+		}
+		specs[t.Name] = t
+	}
 	if root == "" {
 		var err error
 		root, err = DefaultRoot()
@@ -74,7 +86,7 @@ func Open(root string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(root, ".staging"), 0o755); err != nil {
 		return nil, fmt.Errorf("toolchain: create root: %w", err)
 	}
-	s := &Store{root: root}
+	s := &Store{root: root, tools: specs}
 	if err := writeAtomic(s.profilePath(), []byte(profileScript), 0o644); err != nil {
 		return nil, fmt.Errorf("toolchain: write profile script: %w", err)
 	}
@@ -92,7 +104,7 @@ func (s *Store) versionDir(name, version string) string {
 
 // Installed reports whether name@version is installed.
 func (s *Store) Installed(name, version string) (bool, error) {
-	if _, err := lookup(name); err != nil {
+	if _, err := s.lookup(name); err != nil {
 		return false, err
 	}
 	if err := checkVersion(version); err != nil {
@@ -110,7 +122,7 @@ func (s *Store) Installed(name, version string) (bool, error) {
 
 // Versions returns the installed versions of a tool, sorted.
 func (s *Store) Versions(name string) ([]string, error) {
-	if _, err := lookup(name); err != nil {
+	if _, err := s.lookup(name); err != nil {
 		return nil, err
 	}
 	entries, err := os.ReadDir(filepath.Join(s.root, name))
@@ -132,7 +144,7 @@ func (s *Store) Versions(name string) ([]string, error) {
 
 // Current returns the tool's active version, or "" when none is set.
 func (s *Store) Current(name string) (string, error) {
-	if _, err := lookup(name); err != nil {
+	if _, err := s.lookup(name); err != nil {
 		return "", err
 	}
 	b, err := os.ReadFile(filepath.Join(s.root, name, "current"))
@@ -170,7 +182,7 @@ func (s *Store) Use(name, version string) error {
 // Unuse clears the tool's current version, so runs fall back to the CLI baked into the
 // sandbox image (pinned runs are unaffected). It is a no-op when no version is current.
 func (s *Store) Unuse(name string) error {
-	if _, err := lookup(name); err != nil {
+	if _, err := s.lookup(name); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -335,7 +347,7 @@ func (s *Store) PruneKeeping(name string, keep int, protect func(version string)
 // PruneAll prunes all registered tools, keeping at most keep versions each.
 func (s *Store) PruneAll(keep int) (map[string][]string, error) {
 	res := make(map[string][]string)
-	for _, tool := range Tools() {
+	for _, tool := range s.Tools() {
 		removed, err := s.Prune(tool, keep)
 		if err != nil {
 			return res, fmt.Errorf("prune %s: %w", tool, err)
@@ -353,7 +365,7 @@ func (s *Store) PruneAll(keep int) (map[string][]string, error) {
 func (s *Store) Resolve(pins map[string]string) (map[string]string, error) {
 	out := map[string]string{}
 	for name, version := range pins {
-		if _, err := lookup(name); err != nil {
+		if _, err := s.lookup(name); err != nil {
 			return nil, err
 		}
 		ok, err := s.Installed(name, version)
@@ -365,7 +377,7 @@ func (s *Store) Resolve(pins map[string]string) (map[string]string, error) {
 		}
 		out[name] = s.versionDir(name, version)
 	}
-	for _, name := range Tools() {
+	for _, name := range s.Tools() {
 		if _, pinned := out[name]; pinned {
 			continue
 		}

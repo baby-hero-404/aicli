@@ -20,9 +20,15 @@ import (
 )
 
 // newRuntime returns a runtime whose watchdog polls quickly.
+// guarded is a mutation that turns the tool guardrail on (newRuntime allows tools by default).
+func guarded(c *Config) { c.AllowTools = false }
+
 func newRuntime(t *testing.T, mutate ...func(*Config)) *Runtime {
 	t.Helper()
 	cfg := testCfg(t)
+	// Most tests are about run mechanics, not the tool guardrail, so they run with tools allowed;
+	// a test of the guardrail turns it back on with func(c *Config) { c.AllowTools = false }.
+	cfg.AllowTools = true
 	for _, m := range mutate {
 		m(&cfg)
 	}
@@ -118,7 +124,7 @@ func TestRun_Refused(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rt := newRuntime(t)
+			rt := newRuntime(t, guarded)
 			req := shReq(t, `touch "$PWD/ran"`)
 			tt.mutate(&req)
 			_, err := rt.Run(context.Background(), req)
@@ -438,8 +444,8 @@ func TestRun_IdleAndLoopWatchdog(t *testing.T) {
 			if !res.Killed || res.KillReason != tt.reason {
 				t.Errorf("Killed = %v reason = %q, want %q", res.Killed, res.KillReason, tt.reason)
 			}
-			if res.ExitCode != 137 {
-				t.Errorf("exit = %d, want 137", res.ExitCode)
+			if res.ExitCode != 137 && res.ExitCode != 143 {
+				t.Errorf("exit = %d, want 137 or 143", res.ExitCode)
 			}
 			if time.Since(start) > 10*time.Second {
 				t.Errorf("took %v", time.Since(start))
@@ -565,4 +571,31 @@ func TestHostConformance(t *testing.T) {
 	conformance.Run(t, newRuntime(t), conformance.Options{
 		Prepare: func(r *sandbox.CommandRequest) { r.Profile = "claude_code_notools" },
 	})
+}
+
+// The state directory is a link to the caller's directory: the process sees it at Layout.State,
+// and removing the run's own directory afterwards never touches the target.
+func TestRun_StateDirIsALinkAndSurvivesCleanup(t *testing.T) {
+	rt := newRuntime(t)
+	state := t.TempDir()
+	if err := os.WriteFile(filepath.Join(state, "prompt.md"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	req := sandbox.CommandRequest{TaskID: "st1", Workspace: t.TempDir(), StateDir: state, Profile: "claude_code_notools"}
+	layout, err := rt.Layout(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Command = []string{"sh", "-c", `cat "$1/prompt.md"; echo "$PWD"`, "sh", layout.State}
+	req.WorkDir = req.Workspace
+	res, err := rt.Run(context.Background(), req)
+	if err != nil || res.ExitCode != 0 || !strings.HasPrefix(res.Stdout, "hello") {
+		t.Fatalf("Run = %+v, %v", res, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(state, "prompt.md")); err != nil || string(b) != "hello" {
+		t.Errorf("the caller's state directory was changed: %q, %v", b, err)
+	}
+	if _, err := os.Lstat(layout.State); !os.IsNotExist(err) {
+		t.Errorf("the link outlived the run: %v", err)
+	}
 }

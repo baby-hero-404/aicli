@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"0199-dddd"}
+{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"cat /nope","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"cat /nope","aggregated_output":"cat: /nope: No such file","exit_code":1,"status":"failed"}}
+{"type":"item.started","item":{"id":"i2","type":"mcp_tool_call","server":"docs","tool":"search","status":"in_progress"}}
+{"type":"item.completed","item":{"id":"i2","type":"mcp_tool_call","server":"docs","tool":"search","status":"completed"}}
+{"type":"future.event","x":1}
+{"type":"turn.completed"}

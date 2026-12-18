@@ -13,10 +13,19 @@
 // between runs, so a later run can resume an earlier session. The login files are removed from
 // that directory before and after every run; the rest of the state is not scrubbed.
 //
+// Login: by default the profile's login files are read from HOME. --auth-dir reads them from
+// another directory instead; --pass-env NAME passes an API key from this process's environment
+// (only names the profile lists as CredentialEnv). Two sources at once, or --write-back with an
+// explicit one, are usage errors. --env NAME=VALUE sets a plain environment variable (never a
+// credential: those go through --pass-env). --network none|bridge picks the container network,
+// --model picks a model, --resume ID continues a session kept with --session-dir.
+//
 // Exit status: 0 the run succeeded; 1 the run happened but did not succeed (or could not
 // complete); 2 usage or pre-flight error, before any container is created.
 //
-// In the output directory: trace.log (the CLI's combined output, redacted) and run.json.
+// In the output directory: trace.log (stdout and stderr interleaved), stdout.log, stderr.log,
+// events.jsonl (the decoded events, when the CLI has a decoder) and run.json, all with secrets
+// removed while they are written.
 package main
 
 import (
@@ -25,15 +34,21 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/baby-hero-404/aicli/account"
+	"github.com/baby-hero-404/aicli/account/filestore"
+	"github.com/baby-hero-404/aicli/cli/builtin"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -46,10 +61,15 @@ const (
 	exitRunFail  = 1
 	exitUsageErr = 2
 
-	defaultPidsLimit = 512
-	rawTraceName     = ".trace.raw"
-	traceName        = "trace.log"
-	resultName       = "run.json"
+	defaultPidsLimit   = 512
+	defaultMemory      = "4g"
+	defaultCPUs        = 2.0
+	legacyRawTraceName = ".trace.raw"
+	traceName          = "trace.log"
+	stdoutName         = "stdout.log"
+	stderrName         = "stderr.log"
+	eventsName         = "events.jsonl"
+	resultName         = "run.json"
 )
 
 // deps are the parts of the environment the command reads, replaceable in tests.
@@ -57,6 +77,9 @@ type deps struct {
 	newRuntime func(cfg dockerrt.Config) (sandbox.Runtime, error)
 	home       func() (string, error)
 	commit     func() commitInfo
+	getenv     func(string) (string, bool)
+	// openAccountStore opens the directory store given with --account-store.
+	openAccountStore func(dir string) (account.Store, error)
 }
 
 func main() {
@@ -66,17 +89,43 @@ func main() {
 		newRuntime: newDockerRuntime,
 		home:       os.UserHomeDir,
 		commit:     buildCommit,
+		getenv:     os.LookupEnv,
+		openAccountStore: func(dir string) (account.Store, error) {
+			return filestore.New(dir, nil)
+		},
 	}))
 }
 
 // dockerConfig is the container hardening every aicli-run container gets.
-func dockerConfig(image string, pidsLimit int64) dockerrt.Config {
+func dockerConfig(image string, pidsLimit, memoryBytes int64, cpus float64) dockerrt.Config {
+	if pidsLimit <= 0 {
+		pidsLimit = -1 // the flag's 0 means no cap; the runtime's 0 means its default
+	}
 	return dockerrt.Config{
 		Image:       image,
 		CapDrop:     []string{"ALL"},
 		SecurityOpt: []string{"no-new-privileges"},
 		PidsLimit:   pidsLimit,
+		MemoryBytes: memoryBytes,
+		NanoCPUs:    int64(cpus * 1e9),
 	}
+}
+
+// parseMemory reads a size such as 4g, 512m, 64k or a plain byte count. "0" means no limit.
+func parseMemory(v string) (int64, error) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	mult := int64(1)
+	for suffix, m := range map[string]int64{"k": 1 << 10, "m": 1 << 20, "g": 1 << 30} {
+		if strings.HasSuffix(v, suffix) {
+			v, mult = strings.TrimSuffix(v, suffix), m
+			break
+		}
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < 0 || n > math.MaxInt64/mult {
+		return 0, fmt.Errorf("--memory: want a size such as 4g, 512m or a byte count, got %q", v)
+	}
+	return n * mult, nil
 }
 
 // newDockerRuntime connects to Docker and wraps it so host-installed CLI versions are mounted.
@@ -85,7 +134,11 @@ func newDockerRuntime(cfg dockerrt.Config) (sandbox.Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	return toolchain.WrapDefault(docker)
+	reg, err := builtin.New()
+	if err != nil {
+		return nil, err
+	}
+	return toolchain.WrapDefault(docker, reg.Tools()...)
 }
 
 type commitInfo struct {
@@ -122,12 +175,61 @@ func (t toolVersions) Set(v string) error {
 	return nil
 }
 
+// roMounts is a repeatable flag of HOST:CONTAINER read-only mounts.
+type roMounts []roMount
+
+type roMount struct{ host, target string }
+
+func (r *roMounts) String() string { return fmt.Sprint(*r) }
+
+func (r *roMounts) Set(v string) error {
+	host, target, ok := strings.Cut(v, ":")
+	if !ok || host == "" || target == "" || strings.Contains(target, ":") {
+		return fmt.Errorf("want HOST:CONTAINER, got %q", v)
+	}
+	*r = append(*r, roMount{host: host, target: target})
+	return nil
+}
+
+// readOnlyMounts validates the --ro-mount values against the policy and against the container
+// paths aicli-run itself uses (login files and session state), and returns target -> host.
+func readOnlyMounts(mounts roMounts, p profile.Profile, withSession bool) (map[string]string, error) {
+	reserved := []string{sandbox.HomeDir}
+	for _, f := range p.CredentialFiles {
+		reserved = append(reserved, sandbox.HomeDir+"/"+f)
+	}
+	if withSession {
+		for _, d := range p.StateDirs {
+			reserved = append(reserved, sandbox.HomeDir+"/"+d)
+		}
+	}
+	out := make(map[string]string, len(mounts))
+	for _, m := range mounts {
+		if _, dup := out[m.target]; dup {
+			return nil, fmt.Errorf("--ro-mount target %q given twice", m.target)
+		}
+		// HOME itself is reserved; paths below it are fine unless they hit a login or session path.
+		if err := sandbox.CheckUserReadOnlyMount(m.host, m.target, reserved[1:]); err != nil {
+			return nil, err
+		}
+		out[m.target] = m.host
+	}
+	return out, nil
+}
+
 type options struct {
 	profile, workspace, promptFile, out, image string
 	timeout, idleTimeout                       time.Duration
 	pidsLimit                                  int64
+	memory                                     string
+	cpus                                       float64
 	sessionDir                                 string
+	network, model, resume, authDir            string
+	accountStore, account                      string
+	env                                        envFlags
+	passEnv                                    envNames
 	writeBack                                  bool
+	roMounts                                   roMounts
 	tools                                      toolVersions
 	args                                       []string
 }
@@ -145,8 +247,19 @@ func parseOptions(args []string, stderr io.Writer) (*options, error) {
 	fs.DurationVar(&opt.timeout, "timeout", 0, "absolute time limit (default: run.DefaultTimeout)")
 	fs.DurationVar(&opt.idleTimeout, "idle-timeout", 0, "kill a run that prints nothing for this long (default: the runtime's)")
 	fs.Int64Var(&opt.pidsLimit, "pids-limit", defaultPidsLimit, "process cap in the container; 0 means no cap")
+	fs.StringVar(&opt.memory, "memory", defaultMemory, "memory limit of the container, e.g. 4g or 512m; 0 means no limit")
+	fs.Float64Var(&opt.cpus, "cpus", defaultCPUs, "CPU limit of the container; 0 means no limit")
 	fs.BoolVar(&opt.writeBack, "write-back", false, "write a login file the CLI refreshed back to the host, only if the host file is unchanged")
 
+	fs.StringVar(&opt.network, "network", "", "container network: none or bridge (default: the runtime's)")
+	fs.StringVar(&opt.model, "model", "", "model for the CLI, when its adapter can set one")
+	fs.StringVar(&opt.resume, "resume", "", "session ID to continue; needs --session-dir")
+	fs.StringVar(&opt.accountStore, "account-store", "", "absolute directory of an account store: the login is leased from it")
+	fs.StringVar(&opt.account, "account", "", "account ID in --account-store to use (default: the store picks; a resumed session keeps its account)")
+	fs.StringVar(&opt.authDir, "auth-dir", "", "absolute directory to read the profile's login files from instead of HOME")
+	fs.Var(&opt.env, "env", "set a plain environment variable, NAME=VALUE (repeatable); never for credentials")
+	fs.Var(&opt.passEnv, "pass-env", "pass this API-key variable of the profile's credential_env from the current environment (repeatable)")
+	fs.Var(&opt.roMounts, "ro-mount", "mount a host path read-only at a container path, HOST:CONTAINER (repeatable); not under the host HOME")
 	fs.StringVar(&opt.sessionDir, "session-dir", "", "absolute host directory that keeps the CLI's state between runs, created 0700; apart from the workspace")
 
 	sep := slices.Index(args, "--")
@@ -173,7 +286,41 @@ func parseOptions(args []string, stderr io.Writer) (*options, error) {
 	if !filepath.IsAbs(opt.workspace) {
 		return nil, errors.New("--workspace must be an absolute path")
 	}
+	switch {
+	case opt.account != "" && opt.accountStore == "":
+		return nil, errors.New("--account needs --account-store")
+	case opt.accountStore != "" && !filepath.IsAbs(opt.accountStore):
+		return nil, errors.New("--account-store must be an absolute path")
+	case opt.accountStore != "" && (opt.authDir != "" || len(opt.passEnv) > 0):
+		return nil, errors.New("--account-store, --auth-dir and --pass-env are mutually exclusive login sources")
+	case opt.accountStore != "" && opt.writeBack:
+		return nil, errors.New("--write-back works only with the login files read from HOME; an account store keeps its own")
+	case opt.authDir != "" && len(opt.passEnv) > 0:
+		return nil, errors.New("--auth-dir and --pass-env are mutually exclusive login sources")
+	case opt.authDir != "" && !filepath.IsAbs(opt.authDir):
+		return nil, errors.New("--auth-dir must be an absolute path")
+	case opt.writeBack && (opt.authDir != "" || len(opt.passEnv) > 0):
+		return nil, errors.New("--write-back works only with the login files read from HOME")
+	case opt.resume != "" && opt.sessionDir == "":
+		return nil, errors.New("--resume needs --session-dir: the session lives there")
+	case opt.network != "" && opt.network != sandbox.NetworkModeNone && opt.network != sandbox.NetworkModeBridge:
+		return nil, fmt.Errorf("--network must be %s or %s", sandbox.NetworkModeNone, sandbox.NetworkModeBridge)
+	}
 	return opt, nil
+}
+
+// fillFromResult copies what the run reported into run.json.
+func fillFromResult(out *resultFile, res *run.Result, scrub *scrubber) {
+	out.Command = scrub.Scrub(res.Command)
+	out.ExitCode, out.Success, out.Error = res.ExitCode, res.Success, scrub.Scrub(res.Error)
+	out.QuotaExceeded, out.AuthInvalid, out.AuthInvalidConfirmed = res.QuotaExceeded, res.AuthInvalid, res.AuthInvalidConfirmed
+	out.IdleTimeout, out.LoopKilled, out.AwaitingInput = res.IdleTimeoutHit, res.LoopKilled, res.AwaitingInput
+	out.ErrorKind, out.TurnCompleted, out.SessionID = string(res.ErrorKind), res.TurnCompleted, scrub.Scrub(res.SessionID)
+	out.ToolsDenied, out.SkippedLines, out.Telemetry = res.ToolsDenied, res.SkippedLines, res.Telemetry
+	out.ExecutedToolVersions, out.Image = res.ToolVersions, res.Image
+	if res.NetworkMode != "" {
+		out.NetworkMode = res.NetworkMode
+	}
 }
 
 func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
@@ -193,8 +340,24 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if !ok {
 		return fail(fmt.Errorf("unknown profile %q", opt.profile))
 	}
-	if len(p.CredentialFiles) == 0 {
+	if len(opt.passEnv) == 0 && opt.accountStore == "" && len(p.CredentialFiles) == 0 {
 		return fail(fmt.Errorf("profile %q has no known login file to inject", opt.profile))
+	}
+	getenv := d.getenv
+	if getenv == nil {
+		getenv = os.LookupEnv
+	}
+	credEnv, err := credentialEnv(opt.passEnv, p, getenv)
+	if err != nil {
+		return fail(err)
+	}
+	for name := range opt.env {
+		if slices.Contains(p.CredentialEnv, name) {
+			return fail(fmt.Errorf("--env %s: a credential variable goes through --pass-env", name))
+		}
+		if sandbox.ProtectedEnvName(name, p.Env(sandbox.HomeDir)) {
+			return fail(fmt.Errorf("--env %s: this variable is set by aicli and cannot be overridden", name))
+		}
 	}
 	if st, err := os.Stat(opt.workspace); err != nil || !st.IsDir() {
 		return fail(fmt.Errorf("workspace %s is not a directory", opt.workspace))
@@ -207,7 +370,17 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if err != nil {
 		return fail(fmt.Errorf("find HOME: %w", err))
 	}
-	creds, err := readCredentials(home, p.CredentialFiles)
+	var creds []credFile
+	if len(credEnv) == 0 && opt.accountStore == "" {
+		loginRoot := home
+		if opt.authDir != "" {
+			loginRoot = opt.authDir
+		}
+		if creds, err = readCredentials(loginRoot, p.CredentialFiles); err != nil {
+			return fail(err)
+		}
+	}
+	mounts, err := readOnlyMounts(opt.roMounts, p, opt.sessionDir != "")
 	if err != nil {
 		return fail(err)
 	}
@@ -223,26 +396,77 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if err := os.MkdirAll(opt.out, 0o700); err != nil {
 		return fail(fmt.Errorf("create output directory: %w", err))
 	}
-	rawTrace := filepath.Join(opt.out, rawTraceName)
-	if err := os.WriteFile(rawTrace, nil, 0o600); err != nil {
-		return fail(fmt.Errorf("create trace file: %w", err))
+	// An earlier version streamed the unscrubbed output to a raw file first; a leftover of one
+	// must not stay next to the new run's scrubbed trace.
+	if err := os.Remove(filepath.Join(opt.out, legacyRawTraceName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail(fmt.Errorf("remove stale raw trace: %w", err))
 	}
-	rt, err := d.newRuntime(dockerConfig(opt.image, opt.pidsLimit))
+	pin, err := pinnedAccount(opt.account, opt.sessionDir, opt.resume != "", opt.accountStore != "")
+	if err != nil {
+		return fail(err)
+	}
+	memoryBytes, err := parseMemory(opt.memory)
+	if err != nil {
+		return fail(err)
+	}
+	if opt.cpus < 0 {
+		return fail(errors.New("--cpus must not be negative"))
+	}
+	rt, err := d.newRuntime(dockerConfig(opt.image, opt.pidsLimit, memoryBytes, opt.cpus))
 	if err != nil {
 		return fail(fmt.Errorf("create runtime: %w", err))
 	}
 
-	scrub := newScrubber(creds)
+	secretValues := make([]string, 0, len(credEnv))
+	for _, v := range credEnv {
+		secretValues = append(secretValues, v)
+	}
+	scrub := newScrubber(creds, secretValues...)
+	logs := map[string]*traceWriter{}
+	for _, name := range []string{traceName, stdoutName, stderrName} {
+		w, err := openTrace(filepath.Join(opt.out, name), scrub)
+		if err != nil {
+			return fail(fmt.Errorf("create %s: %w", name, err))
+		}
+		defer w.Close()
+		logs[name] = w
+	}
+	trace := logs[traceName]
+	events, err := openEvents(filepath.Join(opt.out, eventsName), scrub)
+	if err != nil {
+		return fail(fmt.Errorf("create %s: %w", eventsName, err))
+	}
+	defer events.Close()
 	req := run.Request{
 		Profile: opt.profile, Command: p.Command, Args: opt.args,
 		Prompt: string(prompt), PromptViaStdin: !slices.ContainsFunc(opt.args, func(a string) bool { return strings.Contains(a, "{prompt_file}") }),
 		Workspace: opt.workspace, Image: opt.image, Timeout: opt.timeout, IdleTimeout: opt.idleTimeout,
 		CredentialFiles: credentialMap(creds), ToolVersions: opt.tools,
-		TaskID: newTaskID(), LogFilePath: rawTrace, SessionDir: opt.sessionDir,
+		TaskID: newTaskID(), LogWriter: trace, SessionDir: opt.sessionDir, ReadOnlyMounts: mounts,
+		StdoutLog: logs[stdoutName], StderrLog: logs[stderrName], OnDecodedEvent: events.Add,
+		NetworkMode: opt.network, Env: opt.env, CredentialEnv: credEnv, Model: opt.model, ResumeSessionID: opt.resume,
 	}
+	runner := &run.Runner{Runtime: rt}
 	start := time.Now()
-	res, runErr := (&run.Runner{Runtime: rt}).Run(ctx, req)
+	var res *run.Result
+	var runErr error
+	var accountID string
+	if opt.accountStore != "" {
+		store, err := d.openAccountStore(opt.accountStore)
+		if err != nil {
+			return fail(fmt.Errorf("open the account store: %w", err))
+		}
+		pool := &account.Pool{Store: store, Runner: runner, OnLease: func(l *account.Lease) { scrub.addCredentials(l.Creds) }}
+		res, accountID, runErr = pool.Run(ctx, req, pin)
+	} else {
+		res, runErr = runner.Run(ctx, req)
+	}
 	elapsed := time.Since(start)
+	if accountID != "" && opt.sessionDir != "" {
+		if err := writeSessionAccount(opt.sessionDir, accountID); err != nil {
+			fmt.Fprintln(stderr, "aicli-run: could not record the session's account:", scrub.Scrub(err.Error()))
+		}
+	}
 	// The runtime has already read back any login the CLI refreshed (res.UpdatedCredentialFiles).
 	var cleanupErr error
 	if opt.sessionDir != "" {
@@ -250,22 +474,28 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	}
 
 	out := resultFile{
+		SchemaVersion: resultSchemaVersion, Argv: scrubAll(scrub, opt.args), Model: opt.model,
+		EnvNames: opt.env.names(), CredentialEnv: slices.Sorted(maps.Keys(credEnv)), NetworkMode: opt.network,
 		Profile: opt.profile, DurationMS: elapsed.Milliseconds(),
 		ToolVersions: map[string]string(opt.tools), CredentialFiles: credNames(creds),
 		WroteBack: writeBackDisabled, AICLICommit: d.commit(), SessionDir: opt.sessionDir,
+		ReadOnlyMounts: mounts,
 	}
+	out.AccountID = accountID
 	var updated map[string]string
 	switch {
+	case runErr != nil && res != nil && errors.Is(runErr, account.ErrCredentialWriteBack):
+		// The CLI ran, but the refreshed login could not be kept: the account is quarantined.
+		fillFromResult(&out, res, scrub)
+		out.Success, out.ErrorKind = false, "credential_write_back"
+		out.Error = "the refreshed login could not be stored; the account is quarantined"
 	case runErr != nil:
 		out.Error = scrub.Scrub(runErr.Error())
 		if ctx.Err() != nil {
 			out.Error = "interrupted: " + out.Error
 		}
 	default:
-		out.Command = scrub.Scrub(res.Command)
-		out.ExitCode, out.Success, out.Error = res.ExitCode, res.Success, scrub.Scrub(res.Error)
-		out.QuotaExceeded, out.AuthInvalid, out.AuthInvalidConfirmed = res.QuotaExceeded, res.AuthInvalid, res.AuthInvalidConfirmed
-		out.IdleTimeout, out.LoopKilled, out.AwaitingInput = res.IdleTimeoutHit, res.LoopKilled, res.AwaitingInput
+		fillFromResult(&out, res, scrub)
 		updated = res.UpdatedCredentialFiles
 	}
 	if opt.writeBack {
@@ -276,7 +506,13 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if res != nil {
 		fallback = res.Output
 	}
-	if err := finishTrace(opt.out, rawTrace, fallback, scrub); err != nil {
+	for _, name := range []string{stdoutName, stderrName} {
+		if err := logs[name].Finish(""); err != nil {
+			fmt.Fprintln(stderr, "aicli-run:", scrub.Scrub(err.Error()))
+			return exitRunFail
+		}
+	}
+	if err := trace.Finish(fallback); err != nil {
 		fmt.Fprintln(stderr, "aicli-run:", scrub.Scrub(err.Error()))
 		return exitRunFail
 	}

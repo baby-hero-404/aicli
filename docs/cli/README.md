@@ -36,12 +36,12 @@ invocation contract cannot safely serve both:
 | [Host runtime](../host-runtime.md) | Runs without container isolation; refuses profiles unless marked `NoTools` (or `AllowTools: true`). Only use `_notools` profiles whose exact binary version has been proven tool-free. |
 
 Without `PromptViaStdin: true`, the standard [profiles](../../profile/profile.go)
-write `<workspace>/.aicli/prompt.md` during the run and instruct the agent to
-read that file (passing a bare filename as a positional prompt does **not** load
-the file). Because `.aicli/` is visible to `git status` while the CLI runs, use
-stdin mode (`PromptViaStdin: true`, or `-` / `< prompt.md` when calling a CLI
-directly) whenever workspace cleanliness or large prompts matter; see [aicli v0.4.0](../openspecs/aicli-v0.4/proposal.md)
-for moving run state out of `/workspace`.
+write the prompt to `prompt.md` in the run's state directory (`/run/aicli` in a
+container, mounted read-only and outside the workspace, so `git status` stays
+clean) and instruct the agent to read that file (passing a bare filename as a
+positional prompt does **not** load the file). With `PromptViaStdin: true` and
+no setup, cleanup or capture, the CLI is started directly and the prompt is
+handed over in memory: no shell and no prompt file.
 
 ### Credentials, output verification and hygiene
 

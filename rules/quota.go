@@ -1,5 +1,7 @@
-// Package rules classifies AI CLI output: quota exhaustion, invalid authentication, and
-// processes blocked waiting for input. Rules are keyed by profile ref with a "*" fallback.
+// Package rules holds the CLI-independent output classification helpers: the generic quota and
+// auth-failure patterns used for a CLI nobody wrote an adapter for, the confidence levels, the
+// tail window, reset-time parsing, and the "waiting for input" check. Vendor-specific wording
+// lives in the cli adapters (package cli and cli/<vendor>), not here.
 package rules
 
 import (
@@ -8,142 +10,31 @@ import (
 	"time"
 )
 
-// Tool policy changes the invocation, not the CLI's auth or quota messages.
-func ruleProfile(ref string) string {
-	switch ref {
-	case "claude_code_notools":
-		return "claude_code"
-	case "antigravity_notools":
-		return "antigravity"
-	case "openai_codex_notools":
-		return "openai_codex"
-	default:
-		return ref
-	}
+// genericQuota is the fallback applied to a profile ref nobody registered an adapter for.
+var genericQuota = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)rate.?limit`),
+	regexp.MustCompile(`(?i)quota`),
+	regexp.MustCompile(`(?i)try again later`),
 }
 
-// quotaRule is one pattern that, if matched against a CLI invocation's
-// combined stdout+stderr (or exit code), means the underlying credential hit
-// a rate limit / quota ceiling — not a code or environment bug.
-type quotaRule struct {
-	ExitCodes []int            // matches if result.ExitCode is one of these (empty = ignored)
-	Patterns  []*regexp.Regexp // matches if any pattern is found in the combined output
+// MatchAny reports whether any pattern matches s.
+func MatchAny(patterns []*regexp.Regexp, s string) bool {
+	for _, p := range patterns {
+		if p.MatchString(s) {
+			return true
+		}
+	}
+	return false
 }
 
-// quotaRules is keyed by profile ref (or "*" for a fallback rule set
-// applied when the ref has no dedicated entry, e.g. "custom"). Config-driven
-// table instead of scattered string checks — adding a CLI tool means adding
-// one map entry, not touching callers' control flow. Each CLI's
-// quota-exceeded message differs, so rules are not shared by default.
-var quotaRules = map[string][]quotaRule{
-	"claude_code": {
-		{Patterns: []*regexp.Regexp{
-			regexp.MustCompile(`(?i)usage limit reached`),
-			regexp.MustCompile(`(?i)session limit`),
-			regexp.MustCompile(`(?i)rate limit`),
-		}},
-	},
-	"openai_codex": {
-		{Patterns: []*regexp.Regexp{
-			regexp.MustCompile(`(?i)rate limit`),
-			regexp.MustCompile(`(?i)quota exceeded`),
-			regexp.MustCompile(`(?i)too many requests`),
-			regexp.MustCompile(`\b429\b`),
-		}},
-	},
-	"antigravity": {
-		{Patterns: []*regexp.Regexp{
-			regexp.MustCompile(`(?i)quota (?:exceeded|reached)`),
-			regexp.MustCompile(`(?i)rate limit`),
-			regexp.MustCompile(`(?i)resource_exhausted`),
-			regexp.MustCompile(`(?i)too many requests`),
-			regexp.MustCompile(`\b429\b`),
-		}},
-	},
-	"*": { // fallback for "custom" and any ref without a dedicated rule set
-		{Patterns: []*regexp.Regexp{
-			regexp.MustCompile(`(?i)rate.?limit`),
-			regexp.MustCompile(`(?i)quota`),
-			regexp.MustCompile(`(?i)try again later`),
-		}},
-	},
-}
+// GenericQuotaExceeded reports whether combined matches the fallback quota signatures. It is
+// used for refs without an adapter; it never reports a cooldown.
+func GenericQuotaExceeded(combined string) bool { return MatchAny(genericQuota, combined) }
 
-// DetectQuotaExceeded reports whether the combined output/exit code for the
-// given profile ref matches a known quota-exceeded signature. Never panics
-// on an unknown/empty ref — falls back to the "*" rule set.
-// It also attempts to dynamically parse the cooldown duration from the error message.
-func DetectQuotaExceeded(ref string, combined string, exitCode int) (bool, time.Duration) {
-	ref = ruleProfile(ref)
-	rules, ok := quotaRules[ref]
-	if !ok {
-		rules = quotaRules["*"]
-	}
-
-	matchFound := false
-	for _, rule := range rules {
-		for _, code := range rule.ExitCodes {
-			if code == exitCode {
-				matchFound = true
-				break
-			}
-		}
-		if matchFound {
-			break
-		}
-		for _, p := range rule.Patterns {
-			if p.MatchString(combined) {
-				matchFound = true
-				break
-			}
-		}
-		if matchFound {
-			break
-		}
-	}
-
-	if !matchFound {
-		return false, 0
-	}
-
-	var cooldown time.Duration
-
-	// Attempt to parse dynamic cooldown duration based on provider
-	if ref == "antigravity" {
-		// Example: "Resets in 17h40m33s"
-		if m := antigravityResetRe.FindStringSubmatch(combined); len(m) > 3 {
-			cooldown = parseResetDuration(m[1], m[2], m[3])
-		}
-	} else if ref == "claude_code" {
-		// Example: "Resets 12:10pm (UTC)"
-		if m := claudeResetRe.FindStringSubmatch(combined); len(m) > 1 {
-			timeStr := m[1]
-			// Very basic parsing attempt. Time formats vary, so we do best effort.
-			// Try "3:04pm (MST)"
-			t, err := time.Parse("3:04pm (MST)", timeStr)
-			if err == nil {
-				now := time.Now().UTC()
-				target := time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), 0, 0, time.UTC)
-				if target.Before(now) {
-					target = target.Add(24 * time.Hour)
-				}
-				cooldown = target.Sub(now)
-			}
-		}
-	}
-
-	return true, cooldown
-}
-
-var (
-	antigravityResetRe = regexp.MustCompile(`(?i)resets\s+in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?`)
-	claudeResetRe      = regexp.MustCompile(`(?i)resets\s+(\d{1,2}:\d{2}(?:am|pm)?\s*(?:\([A-Z]+\))?)`)
-)
-
-// parseResetDuration sums hour/minute/second digit strings (any may be empty). It returns 0
+// ParseResetDuration sums hour/minute/second digit strings (any may be empty). It returns 0
 // when a component does not parse (e.g. overflows), so a garbled reset time degrades to
 // "no cooldown hint" rather than a wrong one.
-func parseResetDuration(h, m, sec string) time.Duration {
+func ParseResetDuration(h, m, sec string) time.Duration {
 	var total time.Duration
 	for _, part := range []struct {
 		digits string
@@ -159,4 +50,37 @@ func parseResetDuration(h, m, sec string) time.Duration {
 		total += time.Duration(n) * part.unit
 	}
 	return total
+}
+
+// ResetInRe matches "Resets in 17h40m33s" and yields the hour, minute and second digits.
+var ResetInRe = regexp.MustCompile(`(?i)resets\s+in\s+(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?`)
+
+// ResetAtRe matches "Resets 12:10pm (UTC)" and yields the clock time.
+var ResetAtRe = regexp.MustCompile(`(?i)resets\s+(\d{1,2}:\d{2}(?:am|pm)?\s*(?:\([A-Z]+\))?)`)
+
+// ResetInDuration parses a "resets in 1h2m3s" phrase from combined, or returns 0.
+func ResetInDuration(combined string) time.Duration {
+	if m := ResetInRe.FindStringSubmatch(combined); len(m) > 3 {
+		return ParseResetDuration(m[1], m[2], m[3])
+	}
+	return 0
+}
+
+// ResetAtDuration parses a "resets 3:04pm (MST)" phrase from combined into the wait until the
+// next occurrence of that clock time, or returns 0 (a best-effort guess; formats vary).
+func ResetAtDuration(combined string, now time.Time) time.Duration {
+	m := ResetAtRe.FindStringSubmatch(combined)
+	if len(m) < 2 {
+		return 0
+	}
+	t, err := time.Parse("3:04pm (MST)", m[1])
+	if err != nil {
+		return 0
+	}
+	now = now.UTC()
+	target := time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), 0, 0, time.UTC)
+	if target.Before(now) {
+		target = target.Add(24 * time.Hour)
+	}
+	return target.Sub(now)
 }

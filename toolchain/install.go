@@ -44,7 +44,7 @@ type Installer struct {
 // already installed version is not reinstalled. Install never changes the current version; call
 // Store.Use for that.
 func (i *Installer) Install(ctx context.Context, name, version string) (string, error) {
-	t, err := lookup(name)
+	t, err := i.Store.lookup(name)
 	if err != nil {
 		return "", err
 	}
@@ -99,40 +99,40 @@ func (i *Installer) Install(ctx context.Context, name, version string) (string, 
 	return version, nil
 }
 
-func (i *Installer) resolveLatest(ctx context.Context, t tool) (string, error) {
+func (i *Installer) resolveLatest(ctx context.Context, t ToolSpec) (string, error) {
 	out, err := i.run(ctx, t, "resolve", "", sandbox.CommandRequest{})
 	if err != nil {
 		return "", err
 	}
 	v := lastLine(out)
 	if err := checkVersion(v); err != nil {
-		return "", fmt.Errorf("toolchain: %s: could not resolve the latest version: %w", t.name, err)
+		return "", fmt.Errorf("toolchain: %s: could not resolve the latest version: %w", t.Name, err)
 	}
 	return v, nil
 }
 
 // verify runs the installed binary from a read-only mount, as a sandbox will, and checks that
 // it reports the expected version.
-func (i *Installer) verify(ctx context.Context, t tool, version, dir string) error {
+func (i *Installer) verify(ctx context.Context, t ToolSpec, version, dir string) error {
 	res, err := i.Runtime.Run(ctx, sandbox.CommandRequest{
 		Image:          i.Image,
 		Command:        []string{"bash", "-c", `HOME="$(mktemp -d)" "$BIN" --version`},
-		Env:            map[string]string{"BIN": containerDir(t.name) + "/bin/" + t.binary, "CI": "1"},
-		ReadOnlyMounts: map[string]string{containerDir(t.name): dir},
+		Env:            map[string]string{"BIN": containerDir(t.Name) + "/bin/" + t.Binary, "CI": "1"},
+		ReadOnlyMounts: map[string]string{containerDir(t.Name): dir},
 		Timeout:        2 * time.Minute,
 	})
 	if err != nil {
-		return fmt.Errorf("toolchain: %s@%s: run version check: %w", t.name, version, err)
+		return fmt.Errorf("toolchain: %s@%s: run version check: %w", t.Name, version, err)
 	}
 	out := res.Stdout + "\n" + res.Stderr
 	if res.ExitCode != 0 || !regexp.MustCompile(`(^|[^0-9.])`+regexp.QuoteMeta(version)+`([^0-9.]|$)`).MatchString(out) {
-		return fmt.Errorf("toolchain: %s@%s: installed binary reports %q (exit %d)", t.name, version, strings.TrimSpace(lastLine(out)), res.ExitCode)
+		return fmt.Errorf("toolchain: %s@%s: installed binary reports %q (exit %d)", t.Name, version, strings.TrimSpace(lastLine(out)), res.ExitCode)
 	}
 	return nil
 }
 
 // run executes the install script in mode "resolve" or "install".
-func (i *Installer) run(ctx context.Context, t tool, mode, version string, req sandbox.CommandRequest) (string, error) {
+func (i *Installer) run(ctx context.Context, t ToolSpec, mode, version string, req sandbox.CommandRequest) (string, error) {
 	base := i.ManifestBase
 	if base == "" {
 		base = DefaultManifestBase
@@ -146,20 +146,20 @@ func (i *Installer) run(ctx context.Context, t tool, mode, version string, req s
 	// Values travel as environment variables, never spliced into the script text.
 	req.Env = map[string]string{
 		"MODE": mode, "VERSION": version, "DEST": installMount, "CI": "1",
-		"PKG": t.npmPackage, "POSTINSTALL": t.postinstall, "BINARY": t.binary,
+		"PKG": t.NPMPackage, "POSTINSTALL": t.Postinstall, "BINARY": t.Binary,
 		"MANIFEST_BASE": base, "DOWNLOAD_PREFIX": agyDownloadPrefix,
 	}
 	script := npmScript
-	if t.manifest {
+	if t.Manifest {
 		script = agyScript
 	}
 	req.Command = []string{"bash", "-c", script}
 	res, err := i.Runtime.Run(ctx, req)
 	if err != nil {
-		return "", fmt.Errorf("toolchain: %s %s: %w", mode, t.name, err)
+		return "", fmt.Errorf("toolchain: %s %s: %w", mode, t.Name, err)
 	}
 	if res.ExitCode != 0 {
-		return "", fmt.Errorf("toolchain: %s %s@%s failed (exit %d): %s", mode, t.name, version, res.ExitCode, tail(res.Stderr+"\n"+res.Stdout, 600))
+		return "", fmt.Errorf("toolchain: %s %s@%s failed (exit %d): %s", mode, t.Name, version, res.ExitCode, tail(res.Stderr+"\n"+res.Stdout, 600))
 	}
 	return res.Stdout, nil
 }

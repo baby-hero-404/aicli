@@ -1,0 +1,76 @@
+# Migrating from v0.3.x to v0.4
+
+What changes for code that calls aicli (an evaluation harness wrapper, a Go service adapter) and
+for people who run its commands. Nothing here needs a database change.
+
+## Build
+
+- `go.mod` requires Go 1.27.5.
+
+## Removed or moved
+
+| v0.3.x | v0.4 |
+|---|---|
+| `profile.ResumeArgs(ref, id)`, `profile.StreamingArgs(ref, args)` | `cli.Registry.ResumeInvocation` and `cli.Adapter.StreamingArgs` (get the registry from `cli/builtin.New()`, or `run.Runner.CLIs`) |
+| `profile.ErrStreamingUnsupported` | `cli.ErrUnsupported` |
+| `rules.DetectAuthInvalid(ref, out)`, `rules.DetectQuotaExceeded(ref, out, code)` | `cli.Registry.DetectAuthInvalid` and `DetectQuotaExceeded`; the signatures live in `cli/<vendor>` |
+| `toolchain.WrapDefault(inner)`, `toolchain.Open(root)`, `toolchain.OpenDefault()`, `toolchain.Tools()`, `ContainerRoot`, `ProfileTarget` | `toolchain.WrapDefault(inner, specs...)`, `Open(root, specs...)`, `OpenDefault(specs...)`; get the specs from `reg.Tools()` |
+| the Codex version guard in `run` | `profile.Profile.PinnedVersion` plus `Adapter.ParseVersion`, checked by `Runner` through `sandbox.BinaryResolver` |
+
+## Behavior that changes
+
+- **`Result.Error` is sanitized.** It is now a fixed sentence per `Result.ErrorKind` and never carries
+  CLI output (`Result.SafeError` is the same string). `Result.Output` still holds the redacted
+  output for callers that handle it deliberately. Pre-flight errors no longer include CLI output
+  either. `ErrorKind` is one of `output_limit`, `idle_timeout`, `loop`, `auth`, `quota`,
+  `awaiting_input`, `exit`, `incomplete_stream`, `turn_failed`, `session_mismatch`; empty on success.
+- **Streamed runs are classified strictly.** With `Request.OnEvent`, success needs a completed turn
+  and no undecodable line: a stream that stops early or has a damaged line is
+  `incomplete_stream` even when the exit status is 0, and the signatures for quota and auth are
+  not searched in the text of a completed turn (an answer that mentions "429" is not a quota
+  error). Runs without `OnEvent`, and `agy --output-format json`, classify as before. `Request.OnDecodedEvent`
+  records events without changing the arguments or the classification.
+- **A prompt on stdin starts the CLI directly**, with no `bash -lc` and no `prompt.md`. Runs with
+  `Setup`, `Cleanup` or `CaptureFiles` keep the shell. The run's own files (prompt for `{prompt_file}`,
+  context files, a CLI's private catalog) are in a state directory outside the workspace, mounted
+  read-only at `/run/aicli`; `{state_dir}` is a new placeholder. Nothing is written to the workspace.
+- **Protected environment names.** `Request.Env` can no longer set `HOME`, `PATH`, `USER`, `TMPDIR`, `PWD`, `BASH_ENV`, `ENV`,
+  `CODEX_HOME`, `SHELL`, `IFS`, `AICLI_*`, `LD_*` or the profile's state variables (`sandbox.ProtectedEnvName`); such a run fails with `ErrInvalidRequest`. API keys go
+  through `Request.CredentialEnv` (names the profile lists), which is allowed with network access,
+  unlike `SecretEnv`.
+- **`$HOME` mounts are tighter.** A mount of the host user's HOME, anything above it, or anything
+  inside it is rejected, and so is a mount over the sandbox HOME itself. Session directories must sit
+  outside the host HOME. A `--ro-mount`/`ReadOnlyMounts` source must not be, cover or lie inside it.
+- **Docker is hardened by default.** All capabilities dropped, `no-new-privileges`, 512 processes. An empty
+  (non-nil) `CapDrop` or `SecurityOpt`, or a negative `PidsLimit`, relaxes them. `aicli-run` also sets
+  `--memory 4g` and `--cpus 2` (0 means no limit). A stop sends SIGTERM and waits (`KillGrace`, default 3 s)
+  before SIGKILL, so the exit status of a killed run is 143 as often as 137.
+- **Output is bounded.** `Result.Output` keeps the head and tail of each stream up to 8 MiB
+  (`OutputTruncated`); `Request.MaxOutputBytes` kills a run that writes more (`OutputLimitExceeded`).
+- **The host runtime needs a pin.** `sandbox/host` with `AllowTools: false` runs only a no-tools profile
+  that has a `PinnedVersion`, and checks the binary's version itself. Only `openai_codex_notools`
+  has one; `claude_code_notools` is refused until a version is verified with
+  `aicli-tools verify-notools` and pinned. `antigravity_notools` is not host-eligible.
+- **`aicli-run` output.** `trace.log` is scrubbed while it is written, and `.trace.raw` is gone (a stale
+  one is deleted at the start). New: `stdout.log`, `stderr.log`, `events.jsonl`, and `run.json`
+  schema version 2 (every v0.3.3 field keeps its name and meaning). New flags: `--ro-mount`,
+  `--memory`, `--cpus`, `--network`, `--env`, `--pass-env`, `--auth-dir`, `--model`, `--resume`,
+  `--account-store`, `--account`. The profile's arguments after `--` are still replaced as before.
+- **Codex.** The base image moves from Codex 0.165.0 to 0.177.0. `--full-auto` is kept in `openai_codex`:
+  dropping it (proposal V19) needs a recorded run against 0.177.0 first.
+
+## New
+
+`cli` (adapters), `account` (+ `filestore`, `accountmock`, `storetest`), `cmd/aicli-auth`,
+`Runner.OneShot` (stateless text calls on no-tools profiles), `Runner.Check`, `run/notoolstest` and
+`aicli-tools verify-notools`, `Request.{Model, OutputSchema, CredentialEnv, ReadOnlyMounts, LogWriter,
+StdoutLog, StderrLog}`, `Result.{ErrorKind, TurnCompleted, FinalMessage, ToolsDenied, ToolVersions,
+SchemaApplied, Image, NetworkMode}`. See [accounts.md](accounts.md) and [cli/adapters.md](cli/adapters.md).
+
+## Risk that stays
+
+An agentic run has open network egress when the host or container allows it: aicli does not filter
+destinations (non-goal N1), so a prompt-injected agent can send what it can read to any host. Give
+a run only the workspace and the login it needs, use `--network none` where the task allows it, and
+do not rely on redaction as a barrier: it removes known secret values and shapes from what aicli
+writes, nothing more. Credentials in `account/filestore` are not encrypted (N3).

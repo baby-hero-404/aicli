@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"sess-2"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_9","name":"Bash","input":{"command":"rm -rf /"}}]},"session_id":"sess-2"}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_9","content":[{"type":"text","text":"Permission denied"}],"is_error":true}]},"session_id":"sess-2"}
+{"type":"result","subtype":"success","is_error":false,"result":"I could not.","session_id":"sess-2","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_9","tool_input":{"command":"rm -rf /"}}]}

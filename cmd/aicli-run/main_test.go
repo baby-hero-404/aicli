@@ -7,9 +7,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/sandbox"
 	dockerrt "github.com/baby-hero-404/aicli/sandbox/docker"
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
@@ -27,6 +29,7 @@ const (
 type env struct {
 	home, workspace, out, prompt string
 	rt                           *sandboxmock.Runtime
+	accounts                     account.Store
 	stdout, stderr               bytes.Buffer
 }
 
@@ -59,6 +62,12 @@ func (e *env) run(ctx context.Context, extra ...string) int {
 		newRuntime: func(dockerrt.Config) (sandbox.Runtime, error) { return e.rt, nil },
 		home:       func() (string, error) { return e.home, nil },
 		commit:     func() commitInfo { return commitInfo{Revision: "abc123", Modified: true} },
+		openAccountStore: func(string) (account.Store, error) {
+			if e.accounts == nil {
+				return nil, errors.New("no account store in this test")
+			}
+			return e.accounts, nil
+		},
 	})
 }
 
@@ -113,12 +122,11 @@ func TestRun_Success(t *testing.T) {
 	if req.ToolVersions["codex"] != "0.175.0" {
 		t.Errorf("ToolVersions = %v", req.ToolVersions)
 	}
-	script := strings.Join(req.Command, " ")
-	if !strings.Contains(script, "'exec' '--json' '-m' 'm' '-'") || strings.Contains(script, "--full-auto") {
-		t.Errorf("arguments were not replaced exactly: %s", script)
+	if want := []string{"codex", "exec", "--json", "-m", "m", "-"}; !slices.Equal(req.Command, want) {
+		t.Errorf("arguments were not replaced exactly: %q", req.Command)
 	}
-	if !strings.Contains(script, "< '/workspace/.aicli/prompt.md'") {
-		t.Errorf("prompt is not fed on stdin: %s", script)
+	if len(req.Stdin) == 0 {
+		t.Error("the prompt is not fed on stdin")
 	}
 	for _, m := range req.SessionMounts {
 		if strings.Contains(m, e.home) {
@@ -140,7 +148,7 @@ func TestRun_Success(t *testing.T) {
 	if !strings.Contains(string(trace), `"thread_id":"t-1"`) {
 		t.Errorf("trace lacks the CLI output: %s", trace)
 	}
-	if _, err := os.Stat(filepath.Join(e.out, rawTraceName)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(e.out, legacyRawTraceName)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("raw trace was not removed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(e.workspace, ".aicli")); !errors.Is(err, os.ErrNotExist) {
@@ -270,8 +278,8 @@ func TestRun_AuthInvalidIsClassified(t *testing.T) {
 func TestRun_RuntimeErrorKeepsPartialTrace(t *testing.T) {
 	e := newEnv(t)
 	e.rt.OnRun = func(req sandbox.CommandRequest) {
-		// What a runtime streams to LogFilePath before it dies.
-		_ = os.WriteFile(req.LogFilePath, []byte("partial output "+refreshValue+"\n"), 0o600)
+		// What a runtime streams to LogWriter before it dies.
+		_, _ = req.LogWriter.Write([]byte("partial output " + refreshValue + "\n"))
 	}
 	e.rt.Err = errors.New("container killed")
 	if code := e.run(context.Background(), "--", "exec", "-"); code != exitRunFail {
@@ -284,7 +292,7 @@ func TestRun_RuntimeErrorKeepsPartialTrace(t *testing.T) {
 	if r := e.result(t); r.Success || !strings.Contains(r.Error, "container killed") {
 		t.Errorf("run.json = %+v", r)
 	}
-	if _, err := os.Stat(filepath.Join(e.out, rawTraceName)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(e.out, legacyRawTraceName)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("raw trace left behind: %v", err)
 	}
 }
@@ -361,7 +369,10 @@ func TestRun_WriteBackWhenNothingRefreshed(t *testing.T) {
 }
 
 func TestDockerConfig_Hardening(t *testing.T) {
-	cfg := dockerConfig("img:1", 99)
+	cfg := dockerConfig("img:1", 99, 4<<30, 2)
+	if cfg.MemoryBytes != 4<<30 || cfg.NanoCPUs != 2e9 || dockerConfig("i", 0, 0, 0).PidsLimit != -1 {
+		t.Errorf("limits = %+v", cfg)
+	}
 	if cfg.Image != "img:1" || cfg.PidsLimit != 99 ||
 		len(cfg.CapDrop) != 1 || cfg.CapDrop[0] != "ALL" ||
 		len(cfg.SecurityOpt) != 1 || cfg.SecurityOpt[0] != "no-new-privileges" {
@@ -381,5 +392,171 @@ func TestScrubber(t *testing.T) {
 	}
 	if !strings.Contains(got, "short") {
 		t.Errorf("a value under %d characters was scrubbed: %s", minSecretLen, got)
+	}
+}
+
+func TestRun_ReadOnlyMounts(t *testing.T) {
+	ref := t.TempDir()
+	e := newEnv(t)
+	e.writeLogin(t, loginJSON)
+	if code := e.run(context.Background(), "--ro-mount", ref+":/refs/docs", "--", "exec", "-"); code != exitOK {
+		t.Fatalf("exit = %d, stderr: %s", code, e.stderr.String())
+	}
+	if got := e.rt.Requests()[0].ReadOnlyMounts["/refs/docs"]; got != ref {
+		t.Errorf("ReadOnlyMounts = %v", e.rt.Requests()[0].ReadOnlyMounts)
+	}
+	if got := e.result(t).ReadOnlyMounts["/refs/docs"]; got != ref {
+		t.Errorf("run.json read_only_mounts = %v", e.result(t).ReadOnlyMounts)
+	}
+}
+
+func TestRun_RejectsBadReadOnlyMounts(t *testing.T) {
+	ref := t.TempDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no HOME")
+	}
+	cases := map[string][]string{
+		"malformed":        {ref},
+		"relative source":  {"rel:/refs"},
+		"missing source":   {ref + "/nope:/refs"},
+		"host HOME":        {home + ":/refs"},
+		"relative target":  {ref + ":refs"},
+		"unclean target":   {ref + ":/refs/../x"},
+		"workspace":        {ref + ":/workspace"},
+		"inside workspace": {ref + ":/workspace/x"},
+		"state dir":        {ref + ":/run/aicli"},
+		"inside state dir": {ref + ":/run/aicli/context"},
+		"sandbox HOME":     {ref + ":/home/agent"},
+		"login file":       {ref + ":/home/agent/.codex/auth.json"},
+		"toolchain root":   {ref + ":/opt/aicli/tools/codex"},
+		"container root":   {ref + ":/"},
+		"duplicate target": {ref + ":/refs", ref + ":/refs"},
+		"colon in source":  {ref + ":x:/refs"},
+	}
+	for name, vals := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.writeLogin(t, loginJSON)
+			args := []string{}
+			for _, v := range vals {
+				args = append(args, "--ro-mount", v)
+			}
+			args = append(args, "--", "exec", "-")
+			if code := e.run(context.Background(), args...); code != exitUsageErr {
+				t.Errorf("exit = %d, want %d; stderr: %s", code, exitUsageErr, e.stderr.String())
+			}
+			if len(e.rt.Requests()) != 0 {
+				t.Error("the runtime was called")
+			}
+		})
+	}
+}
+
+func TestParseMemory(t *testing.T) {
+	for in, want := range map[string]int64{"4g": 4 << 30, "512M": 512 << 20, "64k": 64 << 10, "1000": 1000, "0": 0} {
+		if got, err := parseMemory(in); err != nil || got != want {
+			t.Errorf("parseMemory(%q) = %d, %v, want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "g", "-1g", "1.5g", "abc", "99999999999g"} {
+		if _, err := parseMemory(in); err == nil {
+			t.Errorf("parseMemory(%q) accepted", in)
+		}
+	}
+}
+
+func TestRun_AppliesResourceDefaults(t *testing.T) {
+	e := newEnv(t)
+	e.writeLogin(t, loginJSON)
+	var got dockerrt.Config
+	code := runCommand(context.Background(),
+		[]string{"--profile", "openai_codex", "--workspace", e.workspace, "--prompt-file", e.prompt, "--out", e.out, "--", "exec", "-"},
+		&e.stdout, &e.stderr, deps{
+			newRuntime: func(c dockerrt.Config) (sandbox.Runtime, error) { got = c; return e.rt, nil },
+			home:       func() (string, error) { return e.home, nil },
+			commit:     func() commitInfo { return commitInfo{} },
+		})
+	if code != exitOK || got.MemoryBytes != 4<<30 || got.NanoCPUs != 2e9 || got.PidsLimit != 512 {
+		t.Errorf("exit %d, config = %+v", code, got)
+	}
+	if code := e.run(context.Background(), "--memory", "lots", "--", "exec", "-"); code != exitUsageErr {
+		t.Errorf("a bad --memory exited %d", code)
+	}
+}
+
+// The trace on disk never holds an unscrubbed byte, even while the run is still going, even when
+// a secret arrives split over several writes, and a stale raw file from an older version goes.
+func TestRun_TraceIsScrubbedWhileStreaming(t *testing.T) {
+	e := newEnv(t)
+	if err := os.MkdirAll(e.out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(e.out, legacyRawTraceName)
+	if err := os.WriteFile(stale, []byte("old secret "+refreshValue), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var midRun string
+	e.rt.OnRun = func(req sandbox.CommandRequest) {
+		w := req.LogWriter
+		half := len(refreshValue) / 2
+		_, _ = w.Write([]byte("line one " + refreshValue[:half]))
+		_, _ = w.Write([]byte(refreshValue[half:] + "\nline two\n"))
+		_, _ = w.Write([]byte("unfinished " + refreshValue))
+		b, _ := os.ReadFile(filepath.Join(e.out, traceName)) // what a SIGKILL right now would leave
+		midRun = string(b)
+	}
+	if code := e.run(context.Background(), "--", "exec", "-"); code != exitOK {
+		t.Fatalf("exit = %d: %s", code, e.stderr.String())
+	}
+	if strings.Contains(midRun, refreshValue) || strings.Contains(midRun, "unfinished") {
+		t.Errorf("trace.log while running = %q", midRun)
+	}
+	if !strings.Contains(midRun, "line one") {
+		t.Errorf("complete lines should already be on disk: %q", midRun)
+	}
+	final, _ := os.ReadFile(filepath.Join(e.out, traceName))
+	if strings.Contains(string(final), refreshValue) || !strings.Contains(string(final), "unfinished") {
+		t.Errorf("trace.log = %q", final)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the stale raw trace was left: %v", err)
+	}
+	entries, _ := os.ReadDir(e.out)
+	for _, ent := range entries {
+		b, _ := os.ReadFile(filepath.Join(e.out, ent.Name()))
+		if strings.Contains(string(b), refreshValue) {
+			t.Errorf("%s holds a login value", ent.Name())
+		}
+	}
+}
+
+func TestTraceWriter_LongLineWithoutBreakIsCutWithOverlap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.log")
+	s := newScrubber([]credFile{{content: `{"k":"overlap-secret-value"}`}})
+	w, err := openTrace(path, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filler := strings.Repeat("x", traceHoldMax-traceHoldTail/2)
+	_, _ = w.Write([]byte(filler + "overlap-secret-"))
+	_, _ = w.Write([]byte("value tail"))
+	if err := w.Finish(""); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if strings.Contains(string(b), "overlap-secret") || !strings.HasSuffix(string(b), "tail") {
+		t.Errorf("secret across the hold limit leaked or text lost: ...%q", b[max(0, len(b)-80):])
+	}
+}
+
+func TestTraceWriter_FallbackOnlyWhenNothingStreamed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.log")
+	w, _ := openTrace(path, newScrubber(nil))
+	if err := w.Finish("from the runner"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "from the runner" {
+		t.Errorf("trace = %q", b)
 	}
 }

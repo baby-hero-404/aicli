@@ -11,12 +11,16 @@ type Layout struct {
 	Workspace string
 	// Home is $HOME for the CLI; credential files and session mounts target paths below it.
 	Home string
+	// State is where CommandRequest.StateDir appears to the CLI: the run's prompt, context and
+	// schema files are read from here. Empty means the runtime has no state directory and
+	// refuses a request that sets StateDir.
+	State string
 }
 
 // ContainerLayout is the layout of container runtimes such as sandbox/docker: the workspace at
 // WorkspaceDir and HOME at HomeDir.
 func ContainerLayout() Layout {
-	return Layout{Workspace: WorkspaceDir, Home: HomeDir}
+	return Layout{Workspace: WorkspaceDir, Home: HomeDir, State: StateDir}
 }
 
 // LayoutProvider is implemented by runtimes whose processes do not see the container layout.

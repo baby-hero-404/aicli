@@ -37,7 +37,10 @@ func layoutFor(cfg Config, req sandbox.CommandRequest) (sandbox.Layout, error) {
 	if err != nil {
 		return sandbox.Layout{}, fmt.Errorf("host: workspace %q: %w", ws, err)
 	}
-	return sandbox.Layout{Workspace: abs, Home: filepath.Join(cfg.RunRoot, req.TaskID, "home")}, nil
+	return sandbox.Layout{
+		Workspace: abs, Home: filepath.Join(cfg.RunRoot, req.TaskID, "home"),
+		State: filepath.Join(cfg.RunRoot, req.TaskID, "state"),
+	}, nil
 }
 
 // checkRequest validates req for a run (interactive false) or a login session (true) and returns
@@ -60,7 +63,13 @@ func checkRequest(cfg Config, req sandbox.CommandRequest, interactive bool) (san
 	if len(req.ExtraCacheMounts) > 0 {
 		return layout, fmt.Errorf("%w: ExtraCacheMounts (no mount namespace)", ErrUnsupported)
 	}
+	if _, err := workDirRel(layout, req); err != nil {
+		return layout, err
+	}
 	if interactive {
+		if req.StateDir != "" || len(req.Stdin) > 0 {
+			return layout, fmt.Errorf("%w: StateDir and Stdin are not applied to interactive sessions", ErrUnsupported)
+		}
 		if len(req.SessionMounts) > 0 || len(req.CredentialFiles) > 0 {
 			return layout, fmt.Errorf("%w: SessionMounts and CredentialFiles are not applied to interactive sessions", ErrUnsupported)
 		}
@@ -256,4 +265,17 @@ func readRegularFile(p string) ([]byte, error) {
 		return nil, fmt.Errorf("%s exceeds %d bytes", p, maxCredentialReadBytes)
 	}
 	return os.ReadFile(p)
+}
+
+// workDirRel returns where req.WorkDir lies relative to the workspace ("." for the workspace
+// itself and for an empty WorkDir). A directory outside the workspace is refused.
+func workDirRel(layout sandbox.Layout, req sandbox.CommandRequest) (string, error) {
+	if req.WorkDir == "" {
+		return ".", nil
+	}
+	rel, err := filepath.Rel(layout.Workspace, req.WorkDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("host: work directory %q is outside the workspace %q", req.WorkDir, layout.Workspace)
+	}
+	return rel, nil
 }

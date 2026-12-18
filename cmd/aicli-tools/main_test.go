@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,5 +217,37 @@ func TestUnbadCommandAndTheMarkInList(t *testing.T) {
 		if _, err := do(bad...); err == nil {
 			t.Errorf("%v succeeded", bad)
 		}
+	}
+}
+
+func TestVerifyNoTools_Usage(t *testing.T) {
+	root := t.TempDir()
+	for name, args := range map[string][]string{
+		"no profile":     {"verify-notools"},
+		"unknown":        {"verify-notools", "--profile", "nope"},
+		"not notools":    {"verify-notools", "--profile", "claude_code"},
+		"both sources":   {"verify-notools", "--profile", "claude_code_notools", "--auth-dir", "/x", "--pass-env", "A"},
+		"relative auth":  {"verify-notools", "--profile", "claude_code_notools", "--auth-dir", "x"},
+		"bad runtime":    {"verify-notools", "--profile", "claude_code_notools", "--runtime", "vm"},
+		"env not set":    {"verify-notools", "--profile", "claude_code_notools", "--pass-env", "AICLI_TEST_UNSET_VAR"},
+		"empty auth dir": {"verify-notools", "--profile", "openai_codex_notools", "--auth-dir", t.TempDir()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var b strings.Builder
+			err := run(context.Background(), append([]string{"--root", root}, args...), &b, noRuntime)
+			if !errors.Is(err, errUsage) {
+				t.Errorf("err = %v, want a usage error", err)
+			}
+		})
+	}
+}
+
+// With the stub runtime nothing answers, so the turn never completes: the profile is reported as
+// not proven and the command fails, rather than passing silently.
+func TestVerifyNoTools_NoAnswerIsAFailure(t *testing.T) {
+	var b strings.Builder
+	err := run(context.Background(), []string{"--root", t.TempDir(), "verify-notools", "--profile", "claude_code_notools"}, &b, noRuntime)
+	if !errors.Is(err, errVerifyFailed) || !strings.Contains(b.String(), "FAIL the turn completed") {
+		t.Errorf("err = %v, output:\n%s", err, b.String())
 	}
 }

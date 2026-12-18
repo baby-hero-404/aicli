@@ -42,6 +42,9 @@ type process struct {
 // controls the child's lifetime through the returned Process (Wait / Kill), exactly as it must
 // decide for itself how long an idle, pre-spawned process is worth keeping.
 func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbox.Process, error) {
+	if req.Stdin != nil {
+		return nil, fmt.Errorf("%w: Stdin (a session writes to the process's pipe instead)", ErrUnsupported)
+	}
 	d, err := r.prepare(req, false)
 	if err != nil {
 		return nil, err
@@ -49,6 +52,11 @@ func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbo
 	argv0, err := lookPath(req.Command[0], r.cfg.PATH)
 	if err != nil {
 		d.close()
+		return nil, err
+	}
+	if err := r.gateBinary(ctx, req); err != nil {
+		d.close()
+		r.log.Info("host runtime refused a request", "task_id", req.TaskID, "profile", req.Profile, "reason", err.Error())
 		return nil, err
 	}
 	cmd := exec.Command(argv0, req.Command[1:]...)

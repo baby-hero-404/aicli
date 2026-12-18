@@ -6,6 +6,13 @@ export interface ToolView {
   summary?: string;
   done: boolean;
   isError?: boolean;
+  denied?: boolean;
+}
+/** Token usage reported on a completed turn, when available. */
+export interface TurnUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
 }
 /** One turn: what the user said and how the assistant answered. */
 export interface TurnView {
@@ -17,6 +24,7 @@ export interface TurnView {
   /** Failure code when status is "failed", for example "quota_exceeded". */
   failure?: string;
   retryAfterSeconds?: number;
+  usage?: TurnUsage;
 }
 /**
  * Appends an event to an ordered list. An event whose seq is not above the last one is a

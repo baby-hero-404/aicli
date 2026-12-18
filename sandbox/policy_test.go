@@ -80,7 +80,15 @@ func TestValidateMounts_RejectsHostHome(t *testing.T) {
 		{"read-only mount of HOME", CommandRequest{ReadOnlyMounts: map[string]string{"/opt/x": home}}, true},
 		{"cache mount of HOME", CommandRequest{ExtraCacheMounts: map[string]string{"/cache": home}}, true},
 		{"logs dir is HOME", CommandRequest{LogsHostDir: home}, true},
-		{"directory inside HOME is fine", CommandRequest{Workspace: inside, SessionMounts: map[string]string{"/home/agent/.x": inside}}, false},
+		{"workspace inside HOME is fine", CommandRequest{Workspace: inside}, false},
+		{"session mount inside HOME", CommandRequest{SessionMounts: map[string]string{"/home/agent/.x": inside}}, true},
+		{"session mount inside HOME through a symlink", CommandRequest{SessionMounts: map[string]string{"/home/agent/.x": filepath.Join(link, "sub")}}, true},
+		{"read-only mount inside HOME", CommandRequest{ReadOnlyMounts: map[string]string{"/opt/x": inside}}, true},
+		{"cache mount inside HOME", CommandRequest{ExtraCacheMounts: map[string]string{"/cache": inside}}, true},
+		{"logs dir inside HOME", CommandRequest{LogsHostDir: inside}, true},
+		{"state dir inside HOME", CommandRequest{StateDir: inside}, true},
+		{"toolchain read-only mount inside HOME is fine (its default root is there)", CommandRequest{ReadOnlyMounts: map[string]string{"/opt/aicli/tools/codex": filepath.Join(home, ".aicli", "tools", "codex", "0.177.0")}}, false},
+		{"toolchain mount may not be HOME itself", CommandRequest{ReadOnlyMounts: map[string]string{"/opt/aicli/tools/codex": home}}, true},
 		{"unrelated directory is fine", CommandRequest{SessionMounts: map[string]string{"/home/agent/.x": "/var/lib/sessions/a"}}, false},
 	}
 	for _, tt := range tests {
@@ -88,6 +96,7 @@ func TestValidateMounts_RejectsHostHome(t *testing.T) {
 			err := ValidateRequest(CommandRequest{
 				Command: []string{"true"}, Workspace: tt.req.Workspace, LogsHostDir: tt.req.LogsHostDir,
 				SessionMounts: tt.req.SessionMounts, ReadOnlyMounts: tt.req.ReadOnlyMounts, ExtraCacheMounts: tt.req.ExtraCacheMounts,
+				StateDir: tt.req.StateDir,
 			}, NetworkModeNone)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("err = %v, wantErr %v", err, tt.wantErr)

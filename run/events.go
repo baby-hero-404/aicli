@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/run/stream"
-	"github.com/baby-hero-404/aicli/run/stream/agy"
 )
 
 const (
@@ -21,15 +20,6 @@ func errNoStreaming(ref string) error {
 	return fmt.Errorf("%w: profile %q cannot stream events", ErrInvalidRequest, ref)
 }
 
-// decoderFor returns the stream decoder for a profile ref, or false when there is none.
-func decoderFor(ref string) (stream.Decoder, bool) {
-	switch ref {
-	case "antigravity", "antigravity_notools":
-		return &agy.Decoder{}, true
-	}
-	return nil, false
-}
-
 // eventSink turns the CLI's stdout lines into redacted stream events for Request.OnEvent.
 //
 // Assistant text arrives in small deltas that can cut a secret in two, so text is held until a
@@ -38,6 +28,7 @@ func decoderFor(ref string) (stream.Decoder, bool) {
 // forwarded events.
 type eventSink struct {
 	decoder   stream.Decoder
+	redactor  *valueRedactor
 	onEvent   func(stream.Event)
 	text      strings.Builder
 	skipped   int
@@ -45,6 +36,12 @@ type eventSink struct {
 	// completed is true once the CLI itself reported a successful turn. The transcript then
 	// holds the assistant's own words, which must not be mistaken for a failure message.
 	completed bool
+	// failed is true once the CLI itself reported a failed turn.
+	failed bool
+	// final is the assistant text since the last tool event: the closing message of the turn.
+	final strings.Builder
+	// denied counts tool calls the CLI refused.
+	denied int
 
 	// expected is the session the run was asked to resume ("" for a new one). If the CLI
 	// reports a different one, mismatch is set, onMismatch is called once, and every later
@@ -55,15 +52,16 @@ type eventSink struct {
 	onMismatch func()
 }
 
-func newEventSink(ref, expected string, onEvent func(stream.Event)) (*eventSink, error) {
-	if _, ok := profile.Lookup(ref); !ok {
-		return nil, errNoStreaming(ref)
-	}
-	dec, ok := decoderFor(ref)
+func newEventSink(reg *cli.Registry, ref, expected string, redactor *valueRedactor, onEvent func(stream.Event)) (*eventSink, error) {
+	_, adapter, ok := reg.Lookup(ref)
 	if !ok {
 		return nil, errNoStreaming(ref)
 	}
-	return &eventSink{decoder: dec, onEvent: onEvent, expected: expected}, nil
+	dec, ok := adapter.Decoder(cli.FormatJSONL)
+	if !ok {
+		return nil, errNoStreaming(ref)
+	}
+	return &eventSink{decoder: dec, onEvent: onEvent, expected: expected, redactor: redactor}, nil
 }
 
 // line decodes one complete stdout line.
@@ -98,10 +96,19 @@ func (s *eventSink) push(ev stream.Event) {
 		s.sessionID = ev.SessionID
 	}
 	ev.SessionID = ""
-	if ev.Kind == stream.KindTurnCompleted {
+	switch ev.Kind {
+	case stream.KindTurnCompleted:
 		s.completed = true
+	case stream.KindTurnFailed:
+		s.failed = true
+	case stream.KindToolUse, stream.KindToolResult:
+		s.final.Reset()
+		if ev.Tool != nil && ev.Tool.Denied {
+			s.denied++
+		}
 	}
 	if ev.Kind == stream.KindAssistantText {
+		s.final.WriteString(ev.Text)
 		s.text.WriteString(ev.Text)
 		s.sendCompleteLines()
 		return
@@ -109,7 +116,7 @@ func (s *eventSink) push(ev stream.Event) {
 	s.flushText()
 	if ev.Tool != nil {
 		t := *ev.Tool
-		t.Summary = RedactSecrets(t.Summary)
+		t.Summary = s.redactor.redact(t.Summary)
 		ev.Tool = &t
 	}
 	s.onEvent(ev)
@@ -149,7 +156,7 @@ func (s *eventSink) sendText(chunk string) {
 	// Redact line by line: the patterns are meant for single lines.
 	lines := strings.SplitAfter(chunk, "\n")
 	for i, l := range lines {
-		lines[i] = RedactSecrets(l)
+		lines[i] = s.redactor.redact(l)
 	}
 	s.onEvent(stream.Event{Kind: stream.KindAssistantText, Text: strings.Join(lines, "")})
 }

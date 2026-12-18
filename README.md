@@ -28,7 +28,7 @@ res, _ := (&run.Runner{Runtime: docker}).Run(ctx, run.Request{
 | `rules` | Classify CLI output: quota exhausted (with cooldown hint), authentication invalid (confirmed vs suspected), blocked waiting for input |
 | `run` | Run a CLI headlessly: credentials injected, per-account state mounted from `SessionDir`, prompt file, resume, capture files, outcome classification (quota, auth, loop, stall, waiting for input), telemetry, secret redaction, refreshed-credential write-back |
 | `sandbox` | `Runtime` interface and request/result types, execution policy and mount validation, `SessionDir` for per-account state, optional `Manager` for runtime detection and caches. No container dependency |
-| `sandbox/docker` | Docker implementation of `Runtime`: containers, PTY sessions, credential write-back, idle/loop/OOM detection; optional hardening (`Config.CapDrop`, `SecurityOpt`, `PidsLimit`, off by default) |
+| `sandbox/docker` | Docker implementation of `Runtime`: containers, PTY sessions, credential write-back, idle/loop/OOM detection; hardened by default (all capabilities dropped, `no-new-privileges`, 512 processes; relax with an empty `CapDrop`/`SecurityOpt` or a negative `PidsLimit`), graceful stop (SIGTERM, then SIGKILL) |
 | `sandbox/host` | `Runtime` that runs the CLI as a plain child process (Linux/macOS, no Docker, milliseconds per run) with a private HOME, clean environment, process-group kill and PTY logins. Not a sandbox: only tool-less profiles and allowlisted logins by default. See [docs/host-runtime.md](docs/host-runtime.md) |
 | `sandbox/sandboxmock` | In-memory `Runtime` for tests of code that uses aicli; no Docker needed |
 | `capture` | Interactive CLI login in a sandbox; returns the credential files the CLI wrote. `RunOptions.Files` puts files in HOME first, to test a stored login |
@@ -40,6 +40,10 @@ res, _ := (&run.Runner{Runtime: docker}).Run(ctx, run.Request{
 | `transport/httpapi` | Mountable `net/http` handler: REST + Server-Sent Events for `conversation` |
 | `toolchain`, `cmd/aicli-tools` | Install CLI versions once on the host and mount them read-only into every sandbox; switch or roll back without rebuilding images |
 | `cmd/aicli-run` | Run one headless turn of a profile in a hardened container with the host's login for that CLI injected; leaves `trace.log` and `run.json`; `--session-dir` lets a later run resume an earlier session. See [docs/aicli-run.md](docs/aicli-run.md) |
+| `cli`, `cli/builtin`, `cli/codex`, `cli/claude`, `cli/agy` | The `Adapter` interface (everything that differs between CLIs: streaming, model, resume, signatures, version) and the built-in adapters. See [docs/cli/adapters.md](docs/cli/adapters.md) |
+| `account`, `account/filestore`, `account/accountmock`, `account/storetest` | Several logins per provider: `Store` with leases, `Pool` that rotates, renews, keeps a refreshed login and records cooldowns, a local `0700`/`0600` directory store, an in-memory store and the scenarios every store must pass. See [docs/accounts.md](docs/accounts.md) |
+| `cmd/aicli-auth` | Log in in a private temporary HOME, add API keys, list, check, enable/disable and remove accounts |
+| `run/notoolstest` | The canary checks behind `aicli-tools verify-notools` |
 | `web/` (`@aicli/ui`) | npm package: framework-free API client (`@aicli/ui/client`) and React components (`@aicli/ui/react`) |
 
 ## Design rules
@@ -57,6 +61,8 @@ res, _ := (&run.Runner{Runtime: docker}).Run(ctx, run.Request{
 Security model in one paragraph: the browser sends intent, never execution. A request carries a profile name from an allowlist, a message and an idempotency key; workspace, image, credentials and session directory come from the host's `Resolver`, and unknown JSON fields are rejected. Every read, send, cancel, export and stream goes through the host's `Authorizer` (default: deny), conversation IDs are random and the CLI's own session ID never leaves the server, output is redacted before it is stored or sent, and the UI renders it as text only.
 
 ## Multiple accounts
+
+To keep several logins and rotate between them, use `account` (see [docs/accounts.md](docs/accounts.md)): a `Store` lends one login at a time, and `account.Pool` handles quota cooldowns, dead logins and refreshed tokens. The paragraph below is the per-account state layout that runs on top of it.
 
 Give each account its own state directory with `sandbox.SessionDir(root, profile, accountID)` and pass it as `run.Request.SessionDir`. `run` mounts the profile's `StateDirs` from it and sets the profile's state environment (e.g. `CLAUDE_CONFIG_DIR`), so a login persists across that account's runs and is never visible to another account. For login sessions, set `capture.Session.Profile` so captured files use the same layout.
 
@@ -138,5 +144,5 @@ They need a Docker daemon and an image with `bash` and an `agent` user; they are
 make test   # go test ./... -race -cover
 make lint   # gofmt + go vet
 make tidy
-make tools  # build bin/aicli-tools and bin/aicli-run
+make tools  # build bin/aicli-tools, bin/aicli-run and bin/aicli-auth
 ```

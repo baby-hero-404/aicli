@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/baby-hero-404/aicli/cli/builtin"
 	"github.com/baby-hero-404/aicli/sandbox"
 	"github.com/baby-hero-404/aicli/toolchain"
 )
@@ -233,7 +234,11 @@ func TestToolchainTaskHasItsOwnTimeout(t *testing.T) {
 
 func mustStore(t *testing.T) *toolchain.Store {
 	t.Helper()
-	s, err := toolchain.Open(t.TempDir())
+	reg, err := builtin.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := toolchain.Open(t.TempDir(), reg.Tools()...)
 	if err != nil {
 		t.Fatal(err)
 	}

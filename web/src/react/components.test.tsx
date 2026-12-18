@@ -213,6 +213,24 @@ describe("<Conversation>", () => {
     const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
     expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
   });
+
+  it("displays denied tool calls and token usage on completed turns", async () => {
+    const { container } = mount({
+      history: [
+        ev(1, "user.message", { text: "run rm" }),
+        ev(2, "turn.started"),
+        ev(3, "tool.use", { tool: { name: "Bash", summary: "rm -rf /" } }),
+        ev(4, "tool.result", { tool: { name: "Bash", summary: "Permission denied", isError: true, denied: true } }),
+        ev(5, "assistant.text", { text: "Blocked." }),
+        ev(6, "turn.completed", { meta: { input_tokens: "100", output_tokens: "25", total_tokens: "125" } }),
+      ],
+    });
+    await screen.findByText("Blocked.");
+    const toolItem = container.querySelector('.aicli-tool[data-denied="true"]');
+    expect(toolItem).toBeTruthy();
+    expect(toolItem?.textContent).toMatch(/Bash.*\(denied\)/);
+    expect(container.querySelector(".aicli-usage")?.textContent).toBe("Tokens: 100 in · 25 out · 125 total");
+  });
 });
 
 describe("<ConversationList>", () => {
@@ -242,6 +260,22 @@ describe("<ConversationList>", () => {
   it("has no accessibility violations", async () => {
     const { container } = mount({}, () => <ConversationList profile="antigravity" onSelect={() => {}} />);
     await screen.findByText("My chat");
+    const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
+    expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+  });
+
+  it("lets the user pick a profile when multiple profiles are configured", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const { server, container } = mount({}, () => (
+      <ConversationList profiles={["antigravity", "claude_code", "openai_codex"]} onSelect={onSelect} />
+    ));
+    await screen.findByText("My chat");
+    const select = screen.getByRole("combobox", { name: "Profile" });
+    await user.selectOptions(select, "claude_code");
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await waitFor(() => expect(onSelect).toHaveBeenLastCalledWith("c-new"));
+    expect(server.callsTo("/conversations").find((c) => c.method === "POST")?.body).toEqual({ profile: "claude_code" });
     const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
     expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
   });

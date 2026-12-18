@@ -34,9 +34,9 @@ func TestLayoutFor(t *testing.T) {
 		wantErr string
 	}{
 		{"explicit workspace", cfg, sandbox.CommandRequest{TaskID: "t1", Workspace: ws},
-			sandbox.Layout{Workspace: ws, Home: filepath.Join(cfg.RunRoot, "t1", "home")}, ""},
+			sandbox.Layout{Workspace: ws, Home: filepath.Join(cfg.RunRoot, "t1", "home"), State: filepath.Join(cfg.RunRoot, "t1", "state")}, ""},
 		{"workspace from root", Config{RunRoot: cfg.RunRoot, WorkspaceRoot: ws}, sandbox.CommandRequest{TaskID: "t1"},
-			sandbox.Layout{Workspace: filepath.Join(ws, "t1"), Home: filepath.Join(cfg.RunRoot, "t1", "home")}, ""},
+			sandbox.Layout{Workspace: filepath.Join(ws, "t1"), Home: filepath.Join(cfg.RunRoot, "t1", "home"), State: filepath.Join(cfg.RunRoot, "t1", "state")}, ""},
 		{"no workspace and no root", cfg, sandbox.CommandRequest{TaskID: "t1"}, sandbox.Layout{}, "no workspace"},
 		{"empty task id", cfg, sandbox.CommandRequest{Workspace: ws}, sandbox.Layout{}, "invalid task id"},
 		{"traversing task id", cfg, sandbox.CommandRequest{TaskID: "../x", Workspace: ws}, sandbox.Layout{}, "invalid task id"},

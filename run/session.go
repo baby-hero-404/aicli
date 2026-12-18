@@ -4,13 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
@@ -30,9 +30,9 @@ var ErrSessionUsed = errors.New("run: session already served a turn")
 // no CaptureFiles, Setup/Cleanup or OnEvent: those are one-shot-run concerns a session has no use
 // for.
 type SessionRequest struct {
-	// Profile selects the turn encoding (profile.Profile.SessionInput) and the session/env
-	// plumbing (StateEnv, SessionDir mounts). It must name a known profile with SessionInput
-	// set, or StartSession returns profile.ErrStreamingUnsupported.
+	// Profile selects the turn encoding (its cli.Adapter) and the session/env plumbing
+	// (StateEnv, SessionDir mounts). It must name a known profile with SessionArgs, or
+	// StartSession returns cli.ErrUnsupported.
 	Profile string
 	// Command and Args are the exact invocation to start.
 	Command string
@@ -63,7 +63,7 @@ const readyTimeout = 30 * time.Second
 type Session struct {
 	proc  sandbox.Process
 	lines *lineReader
-	kind  string // profile.Profile.SessionInput: "agy" | "claude"
+	cli   cli.Adapter
 	ref   string // profile ref, for error messages
 
 	mu   sync.Mutex
@@ -101,9 +101,16 @@ func (r *Runner) StartSession(ctx context.Context, req SessionRequest) (*Session
 	if strings.TrimSpace(req.Command) == "" {
 		return nil, fmt.Errorf("%w: command is required", ErrInvalidRequest)
 	}
-	p, ok := profile.Lookup(req.Profile)
-	if !ok || p.SessionInput == "" {
-		return nil, fmt.Errorf("%w: %q", profile.ErrStreamingUnsupported, req.Profile)
+	reg, err := r.registry()
+	if err != nil {
+		return nil, err
+	}
+	p, adapter, ok := reg.Lookup(req.Profile)
+	if !ok || len(p.SessionArgs) == 0 {
+		return nil, fmt.Errorf("%w: warm session for %q", cli.ErrUnsupported, req.Profile)
+	}
+	if _, err := adapter.EncodeTurn(""); err != nil {
+		return nil, fmt.Errorf("%w: warm session for %q", cli.ErrUnsupported, req.Profile)
 	}
 	sr, ok := r.Runtime.(sandbox.SessionRuntime)
 	if !ok {
@@ -115,7 +122,7 @@ func (r *Runner) StartSession(ctx context.Context, req SessionRequest) (*Session
 	}
 	mounts, env, err := sessionLayout(Request{
 		Profile: req.Profile, SessionDir: req.SessionDir, SessionMounts: req.SessionMounts, Env: req.Env,
-	}, layout)
+	}, layout, reg)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +136,7 @@ func (r *Runner) StartSession(ctx context.Context, req SessionRequest) (*Session
 	if err != nil {
 		return nil, fmt.Errorf("run: start session: %w", err)
 	}
-	return &Session{proc: proc, lines: newLineReader(proc.Stdout()), kind: p.SessionInput, ref: req.Profile}, nil
+	return &Session{proc: proc, lines: newLineReader(proc.Stdout()), cli: adapter, ref: req.Profile}, nil
 }
 
 // Ready waits until the process can be given its first turn. For a profile with a live
@@ -140,7 +147,7 @@ func (r *Runner) StartSession(ctx context.Context, req SessionRequest) (*Session
 // to wait for. Call it at most once; calling it again after Turn has read the init line would
 // hang waiting for a line that will not come again.
 func (s *Session) Ready(ctx context.Context) error {
-	if s.kind != "agy" {
+	if !s.cli.WaitsForReady() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
@@ -149,11 +156,8 @@ func (s *Session) Ready(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("run: session %q not ready: %w", s.ref, err)
 	}
-	var top struct {
-		Event string `json:"event"`
-	}
-	if json.Unmarshal(line, &top) != nil || top.Event != "init" {
-		return fmt.Errorf("run: session %q's first line was not an init event: %s", s.ref, RedactSecrets(string(line)))
+	if !s.cli.IsReadyLine(line) {
+		return fmt.Errorf("run: session %q's first line was not a ready event: %s", s.ref, RedactSecrets(string(line)))
 	}
 	return nil
 }
@@ -184,7 +188,7 @@ func (s *Session) Turn(ctx context.Context, prompt string) (*TurnResult, error) 
 	s.mu.Unlock()
 
 	start := time.Now()
-	line, err := encodeTurn(s.kind, prompt)
+	line, err := s.cli.EncodeTurn(prompt)
 	if err != nil {
 		return nil, err
 	}
@@ -196,11 +200,10 @@ func (s *Session) Turn(ctx context.Context, prompt string) (*TurnResult, error) 
 		if err != nil {
 			return nil, fmt.Errorf("run: session %q ended before a result: %w", s.ref, err)
 		}
-		raw, isResult := matchResult(s.kind, l)
-		if !isResult {
+		if !s.cli.ResultLine(l) {
 			continue // a progress line (agy step_update, claude assistant/system/rate_limit_event…): not the turn's own result, keep reading
 		}
-		return &TurnResult{Output: raw, Latency: time.Since(start)}, nil
+		return &TurnResult{Output: l, Latency: time.Since(start)}, nil
 	}
 }
 
@@ -234,48 +237,6 @@ func (s *Session) Close() (*sandbox.CommandResult, error) {
 		o := <-done
 		return o.res, o.err
 	}
-}
-
-// encodeTurn builds the one NDJSON line a profile's SessionInput kind expects for prompt. Pinned
-// by the contract test; re-check it after a CLI upgrade before trusting a change here.
-func encodeTurn(kind, prompt string) ([]byte, error) {
-	switch kind {
-	case "agy":
-		return json.Marshal(map[string]any{"event": "user", "message": map[string]any{"content": prompt}})
-	case "claude":
-		return json.Marshal(map[string]any{
-			"type": "user",
-			"message": map[string]any{
-				"role":    "user",
-				"content": []map[string]any{{"type": "text", "text": prompt}},
-			},
-		})
-	}
-	return nil, fmt.Errorf("run: unknown session input kind %q", kind)
-}
-
-// matchResult reports whether line is the terminal line of a turn for kind, returning it
-// unmodified: the caller's own envelope parser (the one it already has for the one-shot path's
-// output) reads it from here. A line that does not parse, or parses but is not the terminal kind,
-// is not an error — it is simply not the result yet, and Turn keeps reading.
-func matchResult(kind string, line []byte) (raw []byte, isResult bool) {
-	switch kind {
-	case "agy":
-		var top struct {
-			Event string `json:"event"`
-		}
-		if json.Unmarshal(line, &top) == nil && top.Event == "result" {
-			return line, true
-		}
-	case "claude":
-		var top struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(line, &top) == nil && top.Type == "result" {
-			return line, true
-		}
-	}
-	return nil, false
 }
 
 // lineReader reads complete, non-blank lines from r on a single long-lived goroutine, delivering
