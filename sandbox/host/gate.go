@@ -29,7 +29,8 @@ var versionToken = regexp.MustCompile(`\d+\.\d+\.\d+`)
 // unpinned or different binary may expose tools the flags no longer remove.
 //
 // The check runs the binary's own --version, cached by the file's identity, so an upgrade in
-// place is noticed. A run aicli starts for that very check (InternalProbe) is let through.
+// place is noticed. It is not a defence against another process of the same user replacing the
+// file between this check and the run: the path is looked up again when the run starts. A run aicli starts for that very check (InternalProbe) is let through.
 func (r *Runtime) gateBinary(ctx context.Context, req sandbox.CommandRequest) error {
 	if r.cfg.AllowTools {
 		return nil
@@ -115,7 +116,9 @@ func (r *Runtime) binaryVersion(ctx context.Context, path string) (string, error
 		return "", err
 	}
 	out, _ := io.ReadAll(io.LimitReader(pipe, 64<<10))
-	_ = cmd.Wait()
+	if err := cmd.Wait(); err != nil {
+		return "", fmt.Errorf("%s --version failed: %w", path, err)
+	}
 	m := versionToken.Find(out)
 	if m == nil {
 		return "", fmt.Errorf("no version in the --version output")

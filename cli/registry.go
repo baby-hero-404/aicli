@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/baby-hero-404/aicli/profile"
@@ -130,7 +131,7 @@ func (r *Registry) ResumeInvocation(ref, sessionID string, args []string) ([]str
 	if !ok {
 		return nil, fmt.Errorf("%w: unknown profile %q", ErrResumeUnsupported, ref)
 	}
-	if p.NoTools {
+	if p.NoTools || strings.HasSuffix(ref, "_notools") {
 		return nil, fmt.Errorf("%w: %q is a stateless profile", ErrResumeUnsupported, ref)
 	}
 	if sessionID == "" || sessionID[0] == '-' {

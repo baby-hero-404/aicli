@@ -247,10 +247,10 @@ func TestProfiles_CredentialFiles(t *testing.T) {
 	}{
 		{"openai_codex", []string{".codex/auth.json"}},
 		{"openai_codex_notools", []string{".codex/auth.json"}},
-		{"claude_code", nil},
-		{"claude_code_notools", nil},
-		{"antigravity", nil},
-		{"antigravity_notools", nil},
+		{"claude_code", []string{".claude/.credentials.json"}},
+		{"claude_code_notools", []string{".claude/.credentials.json"}},
+		{"antigravity", []string{".gemini/antigravity-cli/antigravity-oauth-token"}},
+		{"antigravity_notools", []string{".gemini/antigravity-cli/antigravity-oauth-token"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.ref, func(t *testing.T) {

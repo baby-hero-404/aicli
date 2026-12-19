@@ -95,7 +95,7 @@ func TestServeTerminal_FullSession(t *testing.T) {
 	var completed ticket.Ticket
 	srv, _, store, rt := newServer(t, func(h *Handler) {
 		h.Banner = func(tk ticket.Ticket) string { return "hello " + tk.Value + "\r\n" }
-		h.OnComplete = func(tk ticket.Ticket, _ capture.Result) { completed = tk }
+		h.OnComplete = func(tk ticket.Ticket, _ capture.Result) error { completed = tk; return nil }
 	})
 	token, _ := store.Mint(context.Background(), ticket.Ticket{Subject: "u1", Scope: "org-1", Value: "claude"})
 
@@ -299,7 +299,7 @@ func TestServeTerminal_SeedGoesInAndIsNotReturned(t *testing.T) {
 			return map[string]string{".claude/.credentials.json": "SECRET-TOKEN"}, nil
 		}
 		h.DiscardFiles = true
-		h.OnComplete = func(_ ticket.Ticket, res capture.Result) { completed = res }
+		h.OnComplete = func(_ ticket.Ticket, res capture.Result) error { completed = res; return nil }
 	})
 	token, _ := store.Mint(context.Background(), ticket.Ticket{Subject: "u1", Scope: "org-1", Value: "cred-9"})
 	conn, _, err := dial(t, srv, token, nil)
@@ -354,5 +354,37 @@ func TestServeTerminal_SeedErrorEndsTheSession(t *testing.T) {
 	}
 	if frame["type"] != "error" || !strings.Contains(frame["message"].(string), "credential not found") {
 		t.Errorf("frame = %v", frame)
+	}
+}
+
+// A session whose files could not be saved ends with an error frame, never an exit frame, so a
+// client cannot mistake it for a saved login. The server's error text stays off the wire.
+func TestServeTerminal_UnsavedLoginIsAnErrorFrame(t *testing.T) {
+	srv, _, store, _ := newServer(t, func(h *Handler) {
+		h.OnComplete = func(ticket.Ticket, capture.Result) error { return errors.New("write /secret/path: disk full") }
+	})
+	token, _ := store.Mint(context.Background(), ticket.Ticket{Subject: "u1", Scope: "org-1", Value: "claude"})
+	conn, _, err := dial(t, srv, token, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.WriteMessage(websocket.TextMessage, []byte("login\n"))
+	for {
+		var frame map[string]any
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("the stream ended without an error frame: %v", err)
+		}
+		switch frame["type"] {
+		case "exit":
+			t.Fatalf("got an exit frame for a login that was not saved: %v", frame)
+		case "error":
+			msg, _ := frame["message"].(string)
+			if !strings.Contains(msg, "Nothing was saved") || strings.Contains(msg, "/secret/path") {
+				t.Errorf("error message = %q", msg)
+			}
+			return
+		}
 	}
 }

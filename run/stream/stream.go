@@ -59,6 +59,9 @@ type Event struct {
 	// SessionID is the CLI's own conversation/session ID when the line carried one. It never
 	// leaves the server.
 	SessionID string `json:"-"`
+	// Final marks an assistant.text whose Text is the whole final answer: it replaces any reply
+	// text before it (a structured answer that follows preamble text). Never serialized.
+	Final bool `json:"-"`
 }
 
 // Decoder turns one complete line of CLI output into events.

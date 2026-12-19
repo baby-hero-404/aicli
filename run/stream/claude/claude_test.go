@@ -93,3 +93,42 @@ func TestDecode_InvalidAndUnknown(t *testing.T) {
 		}
 	}
 }
+
+// The --json-schema answer arrives as a StructuredOutput tool call (recorded on claude 2.1.353).
+// It is the answer channel, so it must not look like a tool run, and the answer is the final text.
+func TestDecode_StructuredOutputIsNotAToolCall(t *testing.T) {
+	evs := decodeFile(t, "synthetic-structured.jsonl")
+	for _, e := range evs {
+		if e.Kind == stream.KindToolUse || e.Kind == stream.KindToolResult {
+			t.Fatalf("event %+v: StructuredOutput must not produce a tool event (%s)", e, kinds(evs))
+		}
+	}
+	if got := kinds(evs); !strings.Contains(got, string(stream.KindTurnCompleted)) {
+		t.Errorf("kinds = %s, want a completed turn", got)
+	}
+	var text string
+	for _, e := range evs {
+		text += e.Text
+	}
+	if !strings.Contains(text, `"answer":"pong"`) {
+		t.Errorf("answer text = %q, want the structured answer", text)
+	}
+}
+
+// Preamble text before the StructuredOutput call must not hide the structured answer, and the
+// answer replaces the preamble as the final text.
+func TestDecode_StructuredOutputAfterPreambleText(t *testing.T) {
+	evs := decodeFile(t, "synthetic-structured-preamble.jsonl")
+	var final *stream.Event
+	for i, e := range evs {
+		if e.Kind == stream.KindToolUse || e.Kind == stream.KindToolResult {
+			t.Fatalf("unexpected tool event %+v", e)
+		}
+		if e.Kind == stream.KindAssistantText && e.Final {
+			final = &evs[i]
+		}
+	}
+	if final == nil || final.Text != `{"answer":"pong"}` {
+		t.Fatalf("no final structured answer in %s: %+v", kinds(evs), final)
+	}
+}

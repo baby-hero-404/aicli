@@ -3,4 +3,3 @@
 package main
 
 func makeStdinRaw() func() { return func() {} }
-

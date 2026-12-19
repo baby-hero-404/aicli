@@ -1,5 +1,6 @@
 "use client";
 import { failureMessage } from "./model.js";
+import { useLayoutEffect, useRef } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 // src/react/MessageList.tsx
 const pre = {
@@ -11,12 +12,22 @@ const pre = {
 * never interpreted as HTML or markdown.
 */
 function MessageList({ turns, className }) {
+	const log = useRef(null);
+	const follow = useRef(true);
+	useLayoutEffect(() => {
+		const el = log.current;
+		if (el && follow.current) el.scrollTop = el.scrollHeight - el.clientHeight;
+	}, [turns]);
 	return /* @__PURE__ */ jsx("div", {
+		ref: log,
 		role: "log",
 		"aria-live": "polite",
 		"aria-relevant": "additions text",
 		"aria-label": "Conversation",
 		className: cls("aicli-messages", className),
+		onScroll: ({ currentTarget: el }) => {
+			follow.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+		},
 		children: turns.map((t) => /* @__PURE__ */ jsxs("article", {
 			className: "aicli-turn",
 			"data-status": t.status,

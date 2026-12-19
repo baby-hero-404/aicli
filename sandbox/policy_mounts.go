@@ -196,9 +196,13 @@ func validateCredentialEnv(req CommandRequest) error {
 	if len(req.CredentialEnv) == 0 {
 		return nil
 	}
-	p, ok := profile.Lookup(req.Profile)
+	ref := req.Profile
+	if ref == "" {
+		ref = req.CredentialProfile
+	}
+	p, ok := profile.Lookup(ref)
 	if !ok {
-		return fmt.Errorf("sandbox: CredentialEnv needs a known profile, got %q", req.Profile)
+		return fmt.Errorf("sandbox: CredentialEnv needs a known profile, got %q", ref)
 	}
 	for name, value := range req.CredentialEnv {
 		switch {
@@ -207,7 +211,7 @@ func validateCredentialEnv(req CommandRequest) error {
 		case value == "":
 			return fmt.Errorf("sandbox: CredentialEnv %q has an empty value", name)
 		case !slices.Contains(p.CredentialEnv, name):
-			return fmt.Errorf("sandbox: CredentialEnv %q is not a credential variable of profile %q", name, req.Profile)
+			return fmt.Errorf("sandbox: CredentialEnv %q is not a credential variable of profile %q", name, ref)
 		case ProtectedEnvName(name, p.StateEnv):
 			return fmt.Errorf("sandbox: CredentialEnv %q is a protected name", name)
 		}

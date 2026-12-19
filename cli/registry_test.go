@@ -126,6 +126,7 @@ func TestRegistry_ResumeInvocation(t *testing.T) {
 		{"empty id", "claude_code", "", []string{"-p", prompt}, nil, cli.ErrInvalidArgs},
 		{"id that looks like a flag", "claude_code", "--evil", []string{"-p", prompt}, nil, cli.ErrInvalidArgs},
 		{"no-tools profile is stateless", "claude_code_notools", "s1", []string{"-p", prompt}, nil, cli.ErrResumeUnsupported},
+		{"unverified no-tools profile is stateless", "antigravity_notools", "s1", []string{"-p", prompt}, nil, cli.ErrResumeUnsupported},
 		{"codex no-tools profile is stateless", "openai_codex_notools", "s1", []string{"exec", "-"}, nil, cli.ErrResumeUnsupported},
 		{"unknown ref", "custom", "s1", []string{"-p", prompt}, nil, cli.ErrResumeUnsupported},
 	}
@@ -338,7 +339,7 @@ func TestAdapter_CodexModelAndSchemaAndState(t *testing.T) {
 
 func TestFirstVersion(t *testing.T) {
 	cases := map[string]string{
-		"codex-cli 0.177.0\n": "0.177.0", "2.1.312 (Claude Code)": "2.1.312", "agy version 1.4.10": "1.4.10",
+		"codex-cli 0.179.0\n": "0.179.0", "2.1.312 (Claude Code)": "2.1.312", "agy version 1.4.10": "1.4.10",
 	}
 	for in, want := range cases {
 		if got, ok := cli.FirstVersion([]byte(in)); !ok || got != want {

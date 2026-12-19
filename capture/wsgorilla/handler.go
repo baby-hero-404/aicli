@@ -34,8 +34,9 @@ type Handler struct {
 	// succeeded).
 	Banner func(t ticket.Ticket) string
 	// OnComplete is called after a session ends, before the exit frame is sent. Use it to
-	// persist the collected files server-side.
-	OnComplete func(t ticket.Ticket, res capture.Result)
+	// persist the collected files server-side. A non-nil error means they were not persisted: the
+	// client then gets an error frame instead of the exit frame.
+	OnComplete func(t ticket.Ticket, res capture.Result) error
 	// Seed, if set, returns files to place in the session HOME before the shell starts (paths
 	// relative to HOME), decided from the ticket: a session that tests a stored login. An error
 	// ends the session; its text is sent to the client, so keep it free of secrets.
@@ -43,6 +44,8 @@ type Handler struct {
 	// DiscardFiles drops the collected files: the exit frame carries none and OnComplete gets
 	// none. Set it with Seed, whose files are secrets that must not travel back to the browser.
 	DiscardFiles bool
+	// ServerOnly keeps captured files available to OnComplete and omits the exit payload.
+	ServerOnly bool
 }
 
 // ServeTerminal consumes the request's ticket for scope, upgrades to WebSocket and runs one
@@ -106,7 +109,16 @@ func (h *Handler) ServeTerminal(w http.ResponseWriter, r *http.Request, scope st
 		res.Files = nil
 	}
 	if h.OnComplete != nil {
-		h.OnComplete(t, res)
+		if err := h.OnComplete(t, res); err != nil {
+			// No exit frame: the client must not treat the session as saved. The error text stays
+			// on the server (it may name paths), the client gets a fixed sentence.
+			conn.SendError("The login could not be saved. Nothing was saved.")
+			return
+		}
+	}
+	if h.ServerOnly {
+		_ = conn.SendExit(nil)
+		return
 	}
 	conn.SendStdout("\r\nSession ended. Packaging credential...\r\n")
 	_ = conn.SendExit(res.Files)

@@ -34,8 +34,8 @@ func TestRun_SeparateStreamsEventsAndResultV2(t *testing.T) {
 		_, _ = req.LogWriter.Write([]byte("combined\n"))
 	}
 	e.rt.Results = []*sandbox.CommandResult{{
-		Stdout: started + "\n" + done + "\n", ToolVersions: map[string]string{"codex": "0.177.0"},
-		Image: "sha256:img", NetworkMode: "bridge",
+		Stdout: started + "\n" + done + "\n", ToolVersions: map[string]string{"codex": "0.179.0"},
+		Image: "sha256:img", ImageInfo: sandbox.ImageInfo{Ref: "example:test", ID: "sha256:img", RepoDigest: "example@sha256:abc"}, NetworkMode: "bridge",
 	}}
 	if code := e.run(context.Background(), "--model", "gpt-x", "--env", "LANG=C", "--env", "TZ=UTC", "--", "exec", "--json", "-"); code != exitOK {
 		t.Fatalf("exit = %d: %s", code, e.stderr.String())
@@ -63,13 +63,13 @@ func TestRun_SeparateStreamsEventsAndResultV2(t *testing.T) {
 	}
 
 	r := e.result(t)
-	if r.SchemaVersion != 2 || !r.TurnCompleted || r.SessionID != "thread-secret-id" || r.Model != "gpt-x" || r.Image != "sha256:img" ||
-		r.NetworkMode != "bridge" || r.ExecutedToolVersions["codex"] != "0.177.0" || !slices.Equal(r.EnvNames, []string{"LANG", "TZ"}) ||
+	if r.SchemaVersion != 2 || !r.TurnCompleted || r.SessionID != "thread-secret-id" || r.Model != "gpt-x" || r.Image.ID != "sha256:img" || r.Image.Ref != "example:test" || r.Image.RepoDigest != "example@sha256:abc" ||
+		r.NetworkMode != "bridge" || r.ExecutedToolVersions["codex"] != "0.179.0" || !slices.Equal(r.EnvNames, []string{"LANG", "TZ"}) ||
 		!slices.Equal(r.Argv, []string{"exec", "--json", "-"}) || r.SkippedLines != 0 {
 		t.Errorf("run.json = %+v", r)
 	}
 	raw := e.read(t, resultName)
-	for _, key := range []string{`"schema_version"`, `"turn_completed"`, `"tools_denied"`, `"skipped_lines"`, `"success"`, `"exit_code"`, `"aicli_commit"`} {
+	for _, key := range []string{`"schema_version"`, `"error_kind"`, `"account_id"`, `"credential_env"`, `"image"`, `"repo_digest"`, `"read_only_mounts"`, `"turn_completed"`, `"tools_denied"`, `"skipped_lines"`, `"success"`, `"exit_code"`, `"aicli_commit"`} {
 		if !strings.Contains(raw, key) {
 			t.Errorf("run.json lacks %s", key)
 		}
@@ -82,6 +82,14 @@ func TestRun_SeparateStreamsEventsAndResultV2(t *testing.T) {
 	}
 	if reqs := e.rt.Requests(); reqs[0].Env["LANG"] != "C" {
 		t.Errorf("--env did not reach the request: %v", reqs[0].Env)
+	}
+}
+
+func TestResultReadsLegacyRun(t *testing.T) {
+	const legacy = `{"profile":"openai_codex","success":true,"exit_code":0,"tool_versions":{"codex":"0.165.0"},"credential_files":[".codex/auth.json"],"wrote_back":"disabled","duration_ms":25}`
+	var result resultFile
+	if err := json.Unmarshal([]byte(legacy), &result); err != nil || result.SchemaVersion != 0 || !result.Success || result.DurationMS != 25 || result.ToolVersions["codex"] != "0.165.0" {
+		t.Fatalf("legacy result %+v, error %v", result, err)
 	}
 }
 
@@ -112,6 +120,9 @@ func TestRun_PassEnvIsACredentialNotAFile(t *testing.T) {
 	req := e.rt.Requests()[0]
 	if req.CredentialEnv["CODEX_API_KEY"] != apiKey || len(req.CredentialFiles) != 0 {
 		t.Errorf("request = %+v", req)
+	}
+	if err := sandbox.ValidateRequest(req, sandbox.NetworkModeBridge); err != nil || req.Profile != "" {
+		t.Errorf("custom arguments should pass policy without host trust, profile %q, error %v", req.Profile, err)
 	}
 	r := e.result(t)
 	if !slices.Equal(r.CredentialEnv, []string{"CODEX_API_KEY"}) || len(r.CredentialFiles) != 0 {
@@ -186,7 +197,7 @@ func TestRun_NetworkAndResumeReachTheRequest(t *testing.T) {
 	if req.NetworkMode != sandbox.NetworkModeNone {
 		t.Errorf("NetworkMode = %q", req.NetworkMode)
 	}
-	if want := []string{"codex", "exec", "resume", "t-1", "-"}; !slices.Equal(req.Command, want) {
+	if want := []string{"codex", "exec", "resume", "--json", "t-1", "-"}; !slices.Equal(req.Command, want) {
 		t.Errorf("Command = %q, want %q", req.Command, want)
 	}
 	if r := e.result(t); !r.Success || r.NetworkMode != "none" {
@@ -204,5 +215,24 @@ func TestRun_ResumeWithoutASessionIDFails(t *testing.T) {
 	}
 	if r := e.result(t); r.Success || r.ErrorKind != "session_mismatch" {
 		t.Errorf("run.json = %+v", r)
+	}
+}
+
+func TestRun_ResumeDefaultsAndValidation(t *testing.T) {
+	e := newEnv(t)
+	session := t.TempDir()
+	for _, args := range [][]string{
+		{"--resume=", "--", "exec", "-"},
+		{"--resume=-bad", "--", "exec", "-"},
+		{"--resume", "x", "--", "exec", "resume", "other", "-"},
+		{"--resume", "x", "--", "other", "-"},
+	} {
+		if code := e.run(t.Context(), append([]string{"--session-dir", session}, args...)...); code != exitUsageErr || len(e.rt.Requests()) != 0 {
+			t.Errorf("args %v, exit %d, launches %d", args, code, len(e.rt.Requests()))
+		}
+	}
+	e.rt.Results = []*sandbox.CommandResult{{Stdout: "{\"type\":\"thread.started\",\"thread_id\":\"x\"}\n{\"type\":\"turn.completed\"}\n"}}
+	if code := e.run(t.Context(), "--session-dir", session, "--resume", "x"); code != exitOK || e.result(t).SessionID != "x" {
+		t.Fatalf("default resume exit %d, %s", code, e.stderr.String())
 	}
 }

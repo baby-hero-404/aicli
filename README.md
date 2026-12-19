@@ -22,6 +22,8 @@ res, _ := (&run.Runner{Runtime: docker}).Run(ctx, run.Request{
 
 ## Packages
 
+> **Agents:** start with [docs/agents.md](docs/agents.md) (which entry point, exact commands, how to read results, rules and pitfalls) or [llms.txt](llms.txt).
+
 | Package | Purpose |
 |---|---|
 | `profile` | Built-in CLI profiles (claude, codex, agy): command, args, auth check, timeout, and where each CLI keeps its state (`StateDirs`, `Env`) |
@@ -56,7 +58,9 @@ res, _ := (&run.Runner{Runtime: docker}).Run(ctx, run.Request{
 
 ## Conversations and the UI
 
-`conversation` + `transport/httpapi` + `@aicli/ui` give a host a chat UI over a headless CLI (currently Antigravity/agy): create a conversation, reopen an old one, send messages, watch the answer stream in, cancel, resume the CLI session and export the history. The host writes only authentication, authorization and a `Store`; see **[docs/conversation.md](docs/conversation.md)**, `examples/go-server` (a runnable host) and `examples/web` (a standalone Vite + React app that uses `@aicli/ui` against it).
+Run `make run` and open [the local UI](http://127.0.0.1:8799) to try simulated Antigravity, Claude Code and Codex conversations without accounts or Docker. The [example walkthrough](examples/web/README.md) covers streaming, resume, cancel, tool events, exports, error handling and a panel of automated checks.
+
+Hosts can combine `conversation`, `transport/httpapi` and `@aicli/ui` with their own authentication, authorization and storage. See [the conversation API](docs/conversation.md) and [the Go host](examples/go-server).
 
 Security model in one paragraph: the browser sends intent, never execution. A request carries a profile name from an allowlist, a message and an idempotency key; workspace, image, credentials and session directory come from the host's `Resolver`, and unknown JSON fields are rejected. Every read, send, cancel, export and stream goes through the host's `Authorizer` (default: deny), conversation IDs are random and the CLI's own session ID never leaves the server, output is redacted before it is stored or sent, and the UI renders it as text only.
 

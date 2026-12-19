@@ -19,11 +19,14 @@
 //	                              runs the profile's auth check with the account's login
 //	enable --id ID | disable --id ID | clear-cooldown --id ID
 //	remove --id ID [--force]
+//	encrypt                       rewrites every plaintext record encrypted (needs
+//	                              AICLI_ACCOUNT_PASSPHRASE_FILE; records already encrypted stay)
 //
 // Account flags: --priority N (lower first), --models a,b (empty: any), --max-concurrent N.
 //
 // The store is a directory (default $HOME/.aicli/accounts, or AICLI_ACCOUNT_STORE, or --store),
-// readable by this user only; its files are not encrypted.
+// readable by this user only. Its files are encrypted when AICLI_ACCOUNT_PASSPHRASE_FILE names a
+// passphrase file (see "encrypt"); without it they are protected by permissions only.
 //
 // Exit status: 0 success; 1 the command ran and failed (including a login that does not work);
 // 2 usage error or an unknown account, before anything was changed.
@@ -88,7 +91,11 @@ func defaultDeps() deps {
 		home:   os.UserHomeDir,
 		getenv: os.Getenv,
 		openStore: func(dir string) (account.Store, error) {
-			return filestore.New(dir, nil)
+			opts, err := filestore.OptionsFromEnv(os.LookupEnv)
+			if err != nil {
+				return nil, err
+			}
+			return filestore.New(dir, nil, opts...)
 		},
 		newRuntime: func() (sandbox.Runtime, error) {
 			docker, err := dockerrt.New(dockerrt.Config{})
@@ -131,7 +138,7 @@ func dispatch(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		return usagef("missing command (login, add-key, import-dir, list, check, enable, disable, clear-cooldown, remove)")
+		return usagef("missing command (login, add-key, import-dir, list, check, enable, disable, clear-cooldown, remove, encrypt)")
 	}
 	cmd, cmdArgs := rest[0], rest[1:]
 
@@ -170,6 +177,8 @@ func dispatch(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 		return c.clearCooldown(cmdArgs)
 	case "remove":
 		return c.remove(cmdArgs)
+	case "encrypt":
+		return c.encrypt(cmdArgs)
 	}
 	return usagef("unknown command %q", cmd)
 }

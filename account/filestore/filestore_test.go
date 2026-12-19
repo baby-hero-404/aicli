@@ -179,3 +179,15 @@ func TestLockWaitHonoursContext(t *testing.T) {
 		t.Errorf("err = %v, want the context's deadline", err)
 	}
 }
+
+func TestRemoveLeavesNoLockFile(t *testing.T) {
+	s, dir := newStore(t)
+	put(t, s, "a", account.Credentials{Env: map[string]string{"K": "k"}})
+	if err := s.Remove(context.Background(), "a", false); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
+		t.Errorf("files left after Remove: %v", entries)
+	}
+}

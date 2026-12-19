@@ -554,6 +554,11 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 		}
 	}
 
+	image := r.imageInfo(ctx, containerID, req.Image)
+	imageName := image.ID
+	if imageName == "" {
+		imageName = image.Ref
+	}
 	return &sandbox.CommandResult{
 		ExitCode:               int(statusCode),
 		Stdout:                 strings.TrimSpace(stdout.String()),
@@ -563,18 +568,27 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 		KillReason:             killReason,
 		OutputLimitExceeded:    stdout.Exceeded() || stderr.Exceeded(),
 		OutputTruncated:        stdout.Truncated() || stderr.Truncated(),
-		Image:                  r.imageID(ctx, req.Image),
-		NetworkMode:            resolvedNetworkMode,
+		Image:                  imageName, ImageInfo: image,
+		NetworkMode: resolvedNetworkMode,
 	}, nil
 }
 
-// imageID returns the ID of the image a request ran in, or its name when it cannot be inspected.
-func (r *Runtime) imageID(ctx context.Context, requested string) string {
-	image := r.resolveImage(requested)
-	if res, err := r.client.ImageInspect(context.WithoutCancel(ctx), image); err == nil && res.ID != "" {
-		return res.ID
+// Resolve the ID from the container, since the tag may have moved during the run.
+func (r *Runtime) imageInfo(ctx context.Context, containerID, requested string) sandbox.ImageInfo {
+	info := sandbox.ImageInfo{Ref: r.resolveImage(requested)}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	inspect, err := r.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+	if err != nil {
+		return info
 	}
-	return image
+	info.ID = inspect.Container.Image
+	if info.ID != "" {
+		if res, err := r.client.ImageInspect(ctx, info.ID); err == nil && len(res.RepoDigests) > 0 {
+			info.RepoDigest = res.RepoDigests[0]
+		}
+	}
+	return info
 }
 
 // stopContainer asks the container to stop, waits up to grace (rounded up to whole seconds, the

@@ -76,7 +76,7 @@ func run(ctx context.Context, args []string, out io.Writer, newRuntime func() (s
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		return errors.New("missing command\n" + usage)
+		return fmt.Errorf("%w: missing command\n%s", errUsage, usage)
 	}
 	reg, err := builtin.New()
 	if err != nil {

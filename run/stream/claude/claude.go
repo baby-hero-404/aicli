@@ -25,23 +25,37 @@ import (
 
 // Decoder implements stream.Decoder for claude. The zero value is ready to use.
 type Decoder struct {
+	// Summary extracts text from a single JSON result. In stream mode the
+	// assistant events have already delivered it.
+	Summary bool
+	failure string
 	// MaxSummary caps Tool.Summary in bytes; zero means stream.DefaultMaxSummary.
 	MaxSummary int
 	// names maps a tool_use ID to its tool name so a tool_result can be labelled.
 	names map[string]string
+	// answer holds the IDs of StructuredOutput calls, which are skipped (see structuredOutputTool).
+	answer map[string]bool
+	// text is set once an assistant text event was delivered.
+	text bool
 }
+
+// structuredOutputTool is the name of the pseudo-tool claude calls to return a --json-schema
+// answer (recorded live on claude 2.1.353). It is the answer channel, not something the agent
+// runs, so it produces no tool event: a no-tools run must not count it as a tool call.
+const structuredOutputTool = "StructuredOutput"
 
 var _ stream.Decoder = (*Decoder)(nil)
 
 type line struct {
-	Type              string   `json:"type"`
-	Subtype           string   `json:"subtype"`
-	SessionID         string   `json:"session_id"`
-	Message           *message `json:"message"`
-	IsError           bool     `json:"is_error"`
-	Result            string   `json:"result"`
-	Usage             *usage   `json:"usage"`
-	PermissionDenials []denial `json:"permission_denials"`
+	StructuredOutput  json.RawMessage `json:"structured_output"`
+	Type              string          `json:"type"`
+	Subtype           string          `json:"subtype"`
+	SessionID         string          `json:"session_id"`
+	Message           *message        `json:"message"`
+	IsError           bool            `json:"is_error"`
+	Result            string          `json:"result"`
+	Usage             *usage          `json:"usage"`
+	PermissionDenials []denial        `json:"permission_denials"`
 }
 
 type message struct {
@@ -100,7 +114,14 @@ func (d *Decoder) blocks(l line) []stream.Event {
 	for _, b := range blocks {
 		switch {
 		case b.Type == "text" && l.Type == "assistant" && b.Text != "":
+			d.text = true
 			out = append(out, stream.Event{Kind: stream.KindAssistantText, Text: b.Text})
+		case b.Type == "tool_use" && b.Name == structuredOutputTool:
+			if d.answer == nil {
+				d.answer = map[string]bool{}
+			}
+			d.answer[b.ID] = true
+		case b.Type == "tool_result" && d.answer[b.ToolUseID]:
 		case b.Type == "tool_use":
 			if d.names == nil {
 				d.names = map[string]string{}
@@ -118,6 +139,9 @@ func (d *Decoder) blocks(l line) []stream.Event {
 	return out
 }
 
+// FailureDetail returns the vendor diagnostic for classification only.
+func (d *Decoder) FailureDetail() string { return d.failure }
+
 func (d *Decoder) result(l line) []stream.Event {
 	var out []stream.Event
 	for _, p := range l.PermissionDenials {
@@ -127,10 +151,22 @@ func (d *Decoder) result(l line) []stream.Event {
 	}
 	ev := stream.Event{Kind: stream.KindTurnCompleted, SessionID: l.SessionID, Meta: map[string]string{}}
 	if l.IsError || (l.Subtype != "" && l.Subtype != "success") {
+		d.failure = l.Subtype + "\n" + l.Result
 		ev.Kind = stream.KindTurnFailed
 		ev.Meta["status"] = l.Subtype
 		if ev.Meta["status"] == "" {
 			ev.Meta["status"] = "error"
+		}
+	} else if structured := len(l.StructuredOutput) > 0 && string(l.StructuredOutput) != "null"; d.Summary || (structured && (len(d.answer) > 0 || !d.text)) {
+		// Summary mode has only this line. In stream mode the assistant events already carried
+		// the text, except for a --json-schema answer, which arrives only in structured_output
+		// (after a StructuredOutput call, possibly after preamble text).
+		text := l.Result
+		if structured {
+			text = string(compactJSON(l.StructuredOutput))
+		}
+		if text != "" {
+			out = append(out, stream.Event{Kind: stream.KindAssistantText, Text: text, Final: structured})
 		}
 	}
 	if l.Usage != nil {

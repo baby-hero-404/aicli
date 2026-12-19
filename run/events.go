@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/run/stream"
 )
 
@@ -41,7 +40,9 @@ type eventSink struct {
 	// final is the assistant text since the last tool event: the closing message of the turn.
 	final strings.Builder
 	// denied counts tool calls the CLI refused.
-	denied int
+	denied   int
+	toolSeen bool
+	failure  string
 
 	// expected is the session the run was asked to resume ("" for a new one). If the CLI
 	// reports a different one, mismatch is set, onMismatch is called once, and every later
@@ -52,16 +53,13 @@ type eventSink struct {
 	onMismatch func()
 }
 
-func newEventSink(reg *cli.Registry, ref, expected string, redactor *valueRedactor, onEvent func(stream.Event)) (*eventSink, error) {
-	_, adapter, ok := reg.Lookup(ref)
-	if !ok {
-		return nil, errNoStreaming(ref)
+// Only vendor error events can supplement stderr. Never scan assistant or tool
+// output for auth failures that could quarantine an account.
+func (s *eventSink) failureDetail() string {
+	if d, ok := s.decoder.(interface{ FailureDetail() string }); ok {
+		return d.FailureDetail()
 	}
-	dec, ok := adapter.Decoder(cli.FormatJSONL)
-	if !ok {
-		return nil, errNoStreaming(ref)
-	}
-	return &eventSink{decoder: dec, onEvent: onEvent, expected: expected, redactor: redactor}, nil
+	return s.failure
 }
 
 // line decodes one complete stdout line.
@@ -101,23 +99,38 @@ func (s *eventSink) push(ev stream.Event) {
 		s.completed = true
 	case stream.KindTurnFailed:
 		s.failed = true
+		s.failure = ev.Meta["status"]
 	case stream.KindToolUse, stream.KindToolResult:
+		s.toolSeen = true
 		s.final.Reset()
 		if ev.Tool != nil && ev.Tool.Denied {
 			s.denied++
 		}
 	}
 	if ev.Kind == stream.KindAssistantText {
+		if ev.Final {
+			s.final.Reset()
+		}
 		s.final.WriteString(ev.Text)
+		if s.onEvent == nil {
+			return
+		}
 		s.text.WriteString(ev.Text)
 		s.sendCompleteLines()
+		return
+	}
+	if s.onEvent == nil {
 		return
 	}
 	s.flushText()
 	if ev.Tool != nil {
 		t := *ev.Tool
+		t.Name = s.redactor.redact(t.Name)
 		t.Summary = s.redactor.redact(t.Summary)
 		ev.Tool = &t
+	}
+	for k, v := range ev.Meta {
+		ev.Meta[k] = s.redactor.redact(v)
 	}
 	s.onEvent(ev)
 }
@@ -130,10 +143,16 @@ func (s *eventSink) sendCompleteLines() {
 		s.reset(held[i+1:])
 		held = s.text.String()
 	}
-	if len(held) > textHoldMax {
-		cut := len(held) - textHoldTail
-		for cut < len(held) && held[cut]&0xC0 == 0x80 { // do not split a UTF-8 sequence
-			cut++
+	tail := textHoldTail
+	if s.redactor != nil && len(s.redactor.secrets) > 0 {
+		tail = max(tail, len(s.redactor.secrets[0]))
+	}
+	if len(held) > max(textHoldMax, 2*tail) {
+		// Redact a credential spanning the cut before forwarding either part.
+		held = s.redactor.redact(held)
+		cut := max(0, len(held)-tail)
+		for cut > 0 && held[cut]&0xC0 == 0x80 {
+			cut--
 		}
 		s.sendText(held[:cut])
 		s.reset(held[cut:])

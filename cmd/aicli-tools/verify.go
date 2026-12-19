@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/baby-hero-404/aicli/profile"
@@ -72,6 +73,9 @@ func verifyNoTools(ctx context.Context, args []string, out io.Writer, newRuntime
 	if len(passEnv) > 0 {
 		opts.CredentialEnv = map[string]string{}
 		for _, name := range passEnv {
+			if !slices.Contains(p.CredentialEnv, name) {
+				return fmt.Errorf("%w: %s is not a credential variable of profile %s", errUsage, name, *ref)
+			}
 			v, set := os.LookupEnv(name)
 			if !set || v == "" {
 				return fmt.Errorf("%w: environment variable %s is not set", errUsage, name)

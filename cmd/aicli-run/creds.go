@@ -63,6 +63,9 @@ func readCredentials(home string, rels []string) ([]credFile, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read login file %s: %w", path, err)
 		}
+		if strings.TrimSpace(string(b)) == "" {
+			return nil, fmt.Errorf("login file %s is empty", path)
+		}
 		out = append(out, credFile{rel: rel, path: path, content: string(b), sum: sha256.Sum256(b), mode: st.Mode().Perm()})
 	}
 	return out, nil

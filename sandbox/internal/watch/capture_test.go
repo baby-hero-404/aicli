@@ -56,5 +56,8 @@ func TestCapture(t *testing.T) {
 		if !c.Exceeded() || fired.Load() != 1 {
 			t.Errorf("exceeded=%v fired=%d", c.Exceeded(), fired.Load())
 		}
+		if got := c.String(); got != "0123456789" || !c.Truncated() {
+			t.Errorf("hard cap retained %q, truncated=%v", got, c.Truncated())
+		}
 	})
 }

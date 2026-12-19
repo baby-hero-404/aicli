@@ -4,21 +4,25 @@
 // record holds a lock on <id>.lock (flock) for the length of that change only, never across a
 // run and never one lock for the whole store, so several processes can share the directory.
 //
-// The directory (mode 0700) and the files are protected by the operating system's permissions
-// only: the credentials are not encrypted. Another process of the same user, a backup or a disk
-// snapshot reads them as it would read ~/.codex.
+// The directory (mode 0700) and the files are protected by the operating system's permissions.
+// Without a passphrase (WithPassphrase, OptionsFromEnv) the credentials are not encrypted: another
+// process of the same user, a backup or a disk snapshot reads them as it would read ~/.codex. With
+// one, every record written is AES-256-GCM encrypted (docs/openspecs/account-encryption).
 package filestore
 
 import (
 	"context"
+	"crypto/cipher"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/baby-hero-404/aicli/account"
@@ -40,13 +44,21 @@ var errCorrupt = errors.New("account/filestore: record is corrupt")
 type Store struct {
 	dir string
 	now func() time.Time
+
+	pass  []byte
+	keyMu sync.Mutex
+	gcm   cipher.AEAD
+	// verified is set when the key check of .aicli-store passed.
+	verified bool
+	// iterations overrides the PBKDF2 cost of a new key file (tests only, see WithKDFIterations).
+	iterations int
 }
 
 var _ account.Store = (*Store)(nil)
 
 // New returns a store in dir, creating it with mode 0700. dir must be a real directory (not a
 // symbolic link) that is not accessible to other users. now may be nil (time.Now).
-func New(dir string, now func() time.Time) (*Store, error) {
+func New(dir string, now func() time.Time, opts ...Option) (*Store, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, errors.New("account/filestore: the directory must be an absolute path")
 	}
@@ -65,7 +77,11 @@ func New(dir string, now func() time.Time) (*Store, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Store{dir: dir, now: now}, nil
+	s := &Store{dir: dir, now: now}
+	for _, o := range opts {
+		o(s)
+	}
+	return s, nil
 }
 
 func (s *Store) path(id, ext string) string { return filepath.Join(s.dir, id+ext) }
@@ -84,8 +100,17 @@ func (s *Store) read(id string) (*ledger.Record, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxRecordBytes {
 		return nil, fmt.Errorf("%w: %s", errCorrupt, id)
 	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("account/filestore: %w", err)
+	}
+	if isSealed(data) {
+		if data, err = s.open(id, data); err != nil {
+			return nil, err
+		}
+	}
 	var rec ledger.Record
-	if err := json.NewDecoder(f).Decode(&rec); err != nil || rec.Account.ID != id {
+	if err := json.Unmarshal(data, &rec); err != nil || rec.Account.ID != id {
 		return nil, fmt.Errorf("%w: %s", errCorrupt, id)
 	}
 	return &rec, nil
@@ -96,6 +121,15 @@ func (s *Store) write(rec *ledger.Record) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("account/filestore: %w", err)
+	}
+	if len(s.pass) > 0 {
+		if b, err = s.seal(rec.Account.ID, b); err != nil {
+			return err
+		}
+	}
+	// read refuses a larger file, so a record that big must never replace a readable one.
+	if len(b) > maxRecordBytes {
+		return fmt.Errorf("%w: the record of %s is %d bytes (limit %d)", account.ErrInvalidAccount, rec.Account.ID, len(b), maxRecordBytes)
 	}
 	tmp := s.path(rec.Account.ID, tmpExt)
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -339,6 +373,7 @@ func (s *Store) Remove(ctx context.Context, id string, force bool) error {
 			if rmErr := os.Remove(s.path(id, recordExt)); rmErr != nil {
 				return fmt.Errorf("account/filestore: %w", rmErr)
 			}
+			_ = os.Remove(s.path(id, lockExt))
 			return nil
 		}
 		if err != nil {
@@ -353,6 +388,7 @@ func (s *Store) Remove(ctx context.Context, id string, force bool) error {
 		if err := os.Remove(s.path(id, recordExt)); err != nil {
 			return fmt.Errorf("account/filestore: %w", err)
 		}
+		_ = os.Remove(s.path(id, lockExt)) // best effort: a waiter then finds no record
 		return nil
 	})
 }

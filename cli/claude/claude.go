@@ -35,11 +35,10 @@ func (Adapter) OutputFormat(args []string) cli.Format {
 	return cli.FormatText
 }
 
-// Decoder implements cli.Adapter: stream-json has a decoder; the single-object json summary does
-// not.
+// Decoder accepts both the single result object and the event stream.
 func (Adapter) Decoder(f cli.Format) (stream.Decoder, bool) {
-	if f == cli.FormatJSONL {
-		return &claudedec.Decoder{}, true
+	if f == cli.FormatJSONL || f == cli.FormatJSON {
+		return &claudedec.Decoder{Summary: f == cli.FormatJSON}, true
 	}
 	return nil, false
 }

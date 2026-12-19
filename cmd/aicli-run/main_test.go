@@ -102,7 +102,7 @@ func (e *env) outputs(t *testing.T) string {
 func TestRun_Success(t *testing.T) {
 	e := newEnv(t)
 	e.rt.Results = []*sandbox.CommandResult{{
-		Stdout: `{"type":"thread.started","thread_id":"t-1"}` + "\n" + `{"echo":"` + refreshValue + `"}` + "\n",
+		Stdout: `{"type":"thread.started","thread_id":"t-1"}` + "\n" + `{"echo":"` + refreshValue + `"}` + "\n" + `{"type":"turn.completed"}` + "\n",
 	}}
 	if code := e.run(context.Background(), "--tool-version", "codex=0.175.0", "--", "exec", "--json", "-m", "m", "-"); code != exitOK {
 		t.Fatalf("exit = %d, stderr: %s", code, e.stderr.String())
@@ -226,7 +226,7 @@ func TestRun_PreflightFailuresCreateNoContainer(t *testing.T) {
 			t.Error("message leaks content")
 		}
 	})
-	t.Run("profile without a login file", func(t *testing.T) {
+	t.Run("missing login file on the host", func(t *testing.T) {
 		e := newEnv(t)
 		args := []string{"--profile", "antigravity", "--workspace", e.workspace, "--prompt-file", e.prompt, "--out", e.out, "--", "x"}
 		code := runCommand(context.Background(), args, &e.stdout, &e.stderr, deps{
@@ -234,7 +234,7 @@ func TestRun_PreflightFailuresCreateNoContainer(t *testing.T) {
 			home:       func() (string, error) { return e.home, nil },
 			commit:     func() commitInfo { return commitInfo{} },
 		})
-		if code != exitUsageErr || !strings.Contains(e.stderr.String(), "no known login file") {
+		if code != exitUsageErr || !strings.Contains(e.stderr.String(), "is missing") {
 			t.Errorf("exit = %d, stderr = %s", code, e.stderr.String())
 		}
 	})
@@ -405,7 +405,7 @@ func TestRun_ReadOnlyMounts(t *testing.T) {
 	if got := e.rt.Requests()[0].ReadOnlyMounts["/refs/docs"]; got != ref {
 		t.Errorf("ReadOnlyMounts = %v", e.rt.Requests()[0].ReadOnlyMounts)
 	}
-	if got := e.result(t).ReadOnlyMounts["/refs/docs"]; got != ref {
+	if got := e.result(t).ReadOnlyMounts; len(got) != 1 || got[0].Host != ref || got[0].Container != "/refs/docs" {
 		t.Errorf("run.json read_only_mounts = %v", e.result(t).ReadOnlyMounts)
 	}
 }
@@ -432,6 +432,9 @@ func TestRun_RejectsBadReadOnlyMounts(t *testing.T) {
 		"toolchain root":   {ref + ":/opt/aicli/tools/codex"},
 		"container root":   {ref + ":/"},
 		"duplicate target": {ref + ":/refs", ref + ":/refs"},
+		"nested targets":   {ref + ":/refs", ref + ":/refs/sub"},
+		"covering target":  {ref + ":/refs/sub", ref + ":/refs"},
+		"inside HOME":      {ref + ":/home/agent/extra"},
 		"colon in source":  {ref + ":x:/refs"},
 	}
 	for name, vals := range cases {
@@ -450,6 +453,20 @@ func TestRun_RejectsBadReadOnlyMounts(t *testing.T) {
 				t.Error("the runtime was called")
 			}
 		})
+	}
+}
+
+func TestRun_InvalidResourceLimitsAndEmptyLogin(t *testing.T) {
+	for _, cpu := range []string{"NaN", "+Inf", "1e15", "1e-12"} {
+		e := newEnv(t)
+		if code := e.run(t.Context(), "--cpus", cpu, "--", "exec", "-"); code != exitUsageErr || len(e.rt.Requests()) != 0 {
+			t.Errorf("cpu %q exit %d", cpu, code)
+		}
+	}
+	e := newEnv(t)
+	e.writeLogin(t, "  \n")
+	if code := e.run(t.Context(), "--", "exec", "-"); code != exitUsageErr || len(e.rt.Requests()) != 0 {
+		t.Errorf("empty login exit %d", code)
 	}
 }
 
@@ -538,6 +555,7 @@ func TestTraceWriter_LongLineWithoutBreakIsCutWithOverlap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer w.Close()
 	filler := strings.Repeat("x", traceHoldMax-traceHoldTail/2)
 	_, _ = w.Write([]byte(filler + "overlap-secret-"))
 	_, _ = w.Write([]byte("value tail"))
@@ -547,6 +565,24 @@ func TestTraceWriter_LongLineWithoutBreakIsCutWithOverlap(t *testing.T) {
 	b, _ := os.ReadFile(path)
 	if strings.Contains(string(b), "overlap-secret") || !strings.HasSuffix(string(b), "tail") {
 		t.Errorf("secret across the hold limit leaked or text lost: ...%q", b[max(0, len(b)-80):])
+	}
+}
+
+func TestTraceWriter_SecretAcrossForcedCut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trace.log")
+	w, err := openTrace(path, newScrubber(nil, refreshValue))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	input := strings.Repeat("x", traceHoldMax) + refreshValue + strings.Repeat("y", traceHoldTail-len(refreshValue)/2)
+	_, _ = w.Write([]byte(input))
+	if err := w.Finish(""); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || string(b) != strings.ReplaceAll(input, refreshValue, redacted) {
+		t.Errorf("credential crossing the forced cut was not redacted: %v", err)
 	}
 }
 

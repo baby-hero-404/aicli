@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/account"
+	"github.com/baby-hero-404/aicli/account/filestore"
 )
 
 // state is the one-word state of an account for list.
@@ -149,5 +151,33 @@ func (c *cmdEnv) remove(args []string) error {
 		return fmt.Errorf("remove the account: %w", err)
 	}
 	fmt.Fprintf(c.out, "removed %s\n", *id)
+	return nil
+}
+
+// encrypt rewrites every plaintext record encrypted. It needs a passphrase file, so a store
+// that is not meant to be encrypted is never touched by mistake.
+func (c *cmdEnv) encrypt(args []string) error {
+	fs := newFlags("encrypt")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if c.d.getenv(filestore.PassphraseFileEnv) == "" {
+		return usagef("encrypt: set %s to a file holding the passphrase (mode 0600)", filestore.PassphraseFileEnv)
+	}
+	s, err := c.open()
+	if err != nil {
+		return err
+	}
+	sealer, ok := s.(interface {
+		Seal(context.Context) (int, error)
+	})
+	if !ok {
+		return errors.New("encrypt: this store cannot encrypt")
+	}
+	n, err := sealer.Seal(c.ctx)
+	if err != nil {
+		return fmt.Errorf("encrypt: %w", err)
+	}
+	fmt.Fprintf(c.out, "encrypted %d record(s)\n", n)
 	return nil
 }

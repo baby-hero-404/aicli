@@ -29,6 +29,7 @@ import (
 type Decoder struct {
 	// MaxSummary caps Tool.Summary in bytes; zero means stream.DefaultMaxSummary.
 	MaxSummary int
+	failure    string
 }
 
 var _ stream.Decoder = (*Decoder)(nil)
@@ -64,6 +65,9 @@ type usage struct {
 	OutputTokens      int64 `json:"output_tokens"`
 }
 
+// FailureDetail returns the vendor diagnostic for classification only.
+func (d *Decoder) FailureDetail() string { return d.failure }
+
 // Decode implements stream.Decoder.
 func (d *Decoder) Decode(raw []byte) ([]stream.Event, error) {
 	var l line
@@ -87,8 +91,14 @@ func (d *Decoder) Decode(raw []byte) ([]stream.Event, error) {
 		}
 		return []stream.Event{ev}, nil
 	case "turn.failed":
+		if len(l.Error) > 0 && string(l.Error) != "null" {
+			d.failure = string(l.Error)
+		} else if l.Message != "" {
+			d.failure = l.Message
+		}
 		return []stream.Event{{Kind: stream.KindTurnFailed, Meta: map[string]string{"status": "failed"}}}, nil
 	case "error":
+		d.failure = l.Message
 		// A stream-level error precedes turn.failed; it is not a turn outcome on its own.
 		return nil, nil
 	}

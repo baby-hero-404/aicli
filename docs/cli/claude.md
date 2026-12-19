@@ -7,7 +7,7 @@ profile behavior and lockdown caveats.
 ## Install and authenticate
 
 Anthropic recommends the native installer for Linux (the aicli base image pins
-`@anthropic-ai/claude-code@2.1.312`):
+`@anthropic-ai/claude-code@2.1.353`):
 
 ```bash
 curl -fsSL https://claude.ai/install.sh | bash
@@ -22,8 +22,6 @@ claude auth status
 - **State relocation:** setting `CLAUDE_CONFIG_DIR` (for example to
   `$HOME/.claude`) keeps `.claude.json` and session files inside that directory
   instead of scattering state across `$HOME`.
-- **API-billed automation:** inject `ANTHROPIC_API_KEY` from a secret store into
-  the invocation environment only.
 
 ## Run headless
 
@@ -96,7 +94,7 @@ on stateless one-shot runs.
 
 - [`claude_code`](../../profile/profile.go) runs with `--allowedTools Read,Edit,Write,Bash`,
   `--output-format json`, `CLAUDE_CONFIG_DIR` under `.claude`, and supports
-  `ResumeSessionID` (`--resume`). It does not yet wire `Request.OnEvent`.
+  `ResumeSessionID` (`--resume`). `Request.OnEvent` switches to `stream-json` while the default JSON decoder reads the final result.
 - [`claude_code_notools`](../host-runtime.md#one-shot-text-input) supports plain
   text on `stdin` with `PromptViaStdin: true` (omitting the file-prompt argument)
   and also defines `SessionArgs` for warm `stream-json` processes. Unlike `agy`,
@@ -104,9 +102,8 @@ on stateless one-shot runs.
   first turn's bytes arrive on `stdin`. Before running `claude_code_notools`
   without container isolation, verify on the exact pinned binary in a decoy
   workspace that project `.claude/` hooks, skills and `.mcp.json` cannot load.
-- Neither profile declares plain host `CredentialFiles` in `v0.3.3`, so
-  `aicli-run` currently refuses `claude_code` until environment/account-store
-  authentication lands in [v0.4.0](../openspecs/aicli-v0.4/proposal.md).
+- Both profiles read the subscription login file `.claude/.credentials.json` (recorded live on
+  2.1.353). aicli does not support or verify API-key login for Claude in v0.4.
 
 Upstream: [setup](https://code.claude.com/docs/en/setup),
 [headless usage](https://code.claude.com/docs/en/headless),

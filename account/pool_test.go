@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -387,21 +388,32 @@ func TestLeaseLostMidRunStopsTheCLIAndDoesNotFailOver(t *testing.T) {
 
 func TestTheLeaseIsRenewedWhileTheCLIRuns(t *testing.T) {
 	r := newRig(t)
-	r.pool.LeaseTTL = 80 * time.Millisecond
+	cs := &countingStore{Store: r.store}
+	r.pool.Store, r.pool.LeaseTTL = cs, 80*time.Millisecond
 	r.addFile("oauth", "login")
-	var busy bool
 	r.run.block = func(ctx context.Context) {
-		time.Sleep(250 * time.Millisecond) // three lease lifetimes
-		_, err := r.store.Acquire(r.ctx, account.AcquireRequest{Provider: "cli:codex"})
-		var na *account.NoAccountError
-		busy = errors.As(err, &na) && na.Busy
+		// Wait for renewals themselves, not for wall-clock time.
+		deadline := time.Now().Add(5 * time.Second)
+		for cs.renews.Load() < 3 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 	if res, err := r.oneShot(); err != nil || !res.Success {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
-	if !busy {
-		t.Error("the lease expired while the CLI was still running")
+	if n := cs.renews.Load(); n < 3 {
+		t.Errorf("%d renewals, want at least 3", n)
 	}
+}
+
+type countingStore struct {
+	*accountmock.Store
+	renews atomic.Int32
+}
+
+func (s *countingStore) Renew(ctx context.Context, id, lease string, ttl time.Duration) (time.Time, error) {
+	s.renews.Add(1)
+	return s.Store.Renew(ctx, id, lease, ttl)
 }
 
 func TestRefreshedLoginIsSaved(t *testing.T) {

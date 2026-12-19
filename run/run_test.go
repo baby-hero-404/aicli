@@ -577,3 +577,47 @@ func TestClassify_OutputLimitsAndStructuredLoops(t *testing.T) {
 		t.Errorf("a stderr repeat must stay a loop: %+v", res)
 	}
 }
+
+// The runtime stages a login into the session mount; the Runner removes it whatever the outcome,
+// so a plaintext token never stays in the directory a caller keeps between turns.
+func TestRun_StagedLoginsAreRemovedFromTheSessionDir(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fail   bool
+		cancel bool
+	}{"success": {}, "runtime error": {fail: true}, "cancelled": {cancel: true}} {
+		t.Run(name, func(t *testing.T) {
+			sessionDir := filepath.Join(t.TempDir(), "claude_code", "c1")
+			login := filepath.Join(sessionDir, ".claude", ".credentials.json")
+			other := filepath.Join(sessionDir, ".claude", "projects", "keep.jsonl")
+			req := baseReq(t)
+			req.SessionDir = sessionDir
+			req.CredentialFiles = map[string]string{".claude/.credentials.json": "TOKEN"}
+			runner, rt := newRunner()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			rt.onRun = func(sandbox.CommandRequest) {
+				for _, p := range []string{login, other} {
+					if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+						t.Error(err)
+					}
+					if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+						t.Error(err)
+					}
+				}
+				if tc.cancel {
+					cancel()
+				}
+			}
+			if tc.fail {
+				rt.err = errors.New("boom")
+			}
+			_, _ = runner.Run(ctx, req)
+			if _, err := os.Stat(login); !os.IsNotExist(err) {
+				t.Errorf("the staged login is still in the session directory (err = %v)", err)
+			}
+			if _, err := os.Stat(other); err != nil {
+				t.Errorf("the CLI's own session state was removed: %v", err)
+			}
+		})
+	}
+}

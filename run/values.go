@@ -26,7 +26,9 @@ func newValueRedactor(credentialEnv, credentialFiles map[string]string) *valueRe
 		}
 	}
 	for _, v := range credentialEnv {
-		add(v)
+		if v != "" {
+			seen[v] = true
+		}
 	}
 	for _, c := range credentialFiles {
 		add(strings.TrimSpace(c))

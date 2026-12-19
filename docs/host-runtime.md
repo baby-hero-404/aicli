@@ -38,7 +38,7 @@ environment variables, CLI arguments, session paths or shell snippets from clien
 | `claude_code_notools` | Text on stdin with `-p` and no file prompt; JSON result. |
 | `antigravity_notools` | Not host-eligible: `NoTools` is `false` because no probe proves it tool-free, so `AllowTools: false` refuses it. It is a regular Docker-sandbox profile. |
 
-The Codex profile requires **codex-cli 0.177.0** and uses `gpt-6.2-astra` in a private
+The Codex profile requires **codex-cli 0.179.0** and uses `gpt-6.2-astra` in a private
 text-only model catalog. `--sandbox read-only` alone still exposes tools. The runner rejects
 missing stdin mode and persistent sessions. Its working directory is the run's private state directory, never the workspace, so a `.aicli` directory in the workspace is irrelevant. Supply the login
 as `.codex/auth.json` in `CredentialFiles`, not a shared home. A version mismatch stops the

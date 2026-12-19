@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help verify test test-docker lint tidy mod upgrade image-base lint-docker web-install web-lint web-test web-build web-verify web-example tools
+.PHONY: run example example-build help verify test test-docker lint tidy mod upgrade image-base lint-docker web-install web-lint web-test web-build web-verify web-example tools
 
 help: ## Hiển thị danh sách target
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -55,6 +55,23 @@ web-verify: web-lint web-test web-build ## Toàn bộ kiểm tra của web/
 
 web-example: web-build ## Build examples/web (Vite + React) với @aicli/ui vừa build, để biết ví dụ không bị hỏng
 	cd examples/web && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build
+
+example-build: tools web-example ## Build the Go server, UI and all three CLI commands
+	go build -o bin/aicli-example ./examples/go-server
+
+# `make run` builds everything and serves the UI at http://127.0.0.1:$(PORT) with simulated CLI
+# output. `make run REAL=1` uses Docker and the accounts in $(ACCOUNT_STORE) instead (it runs real
+# CLIs with your logins, so it spends quota); set AICLI_ACCOUNT_PASSPHRASE_FILE if the store is encrypted.
+PORT ?= 8799
+ACCOUNT_STORE ?= $(HOME)/.aicli/accounts
+run: example-build ## Build and run the example UI (demo; REAL=1 for Docker and real accounts)
+ifdef REAL
+	./bin/aicli-example -web -addr 127.0.0.1:$(PORT) -account-store $(ACCOUNT_STORE) -profiles antigravity,claude_code,openai_codex
+else
+	./bin/aicli-example -demo -web -addr 127.0.0.1:$(PORT)
+endif
+
+example: run ## Alias of run
 
 # ---- Host-installed CLIs (package toolchain) ----
 tools: ## Build the aicli-tools, aicli-run and aicli-auth commands into bin/

@@ -134,6 +134,9 @@ var profiles = map[string]Profile{
 		StateDirs:  []string{".claude"},
 		StateEnv:   map[string]string{"CLAUDE_CONFIG_DIR": ".claude"},
 		StreamArgs: claudeStreamArgs,
+		// The file login of `claude auth login` (claude.ai account).
+		CredentialFiles: []string{".claude/.credentials.json"},
+		LoginCommand:    []string{"claude", "auth", "login"},
 		// Unverified until Phase 0 gate 1 records them against a pinned binary.
 		CredentialEnv: []string{"ANTHROPIC_API_KEY"},
 	},
@@ -142,7 +145,7 @@ var profiles = map[string]Profile{
 		Command: "codex",
 		// Plain text output by default; with Request.OnEvent the adapter adds `--json` and
 		// decodes the JSONL events (run/stream/codex). Resume uses `codex exec resume <id>`.
-		Args: []string{"exec", "--full-auto", promptFileInstruction},
+		Args: []string{"exec", "--dangerously-bypass-approvals-and-sandbox", promptFileInstruction},
 		// "codex login status" is read-only and prints "Logged in using
 		// ChatGPT" on success (verified against the real binary).
 		AuthCheckCommand:   "codex login status",
@@ -161,7 +164,7 @@ var profiles = map[string]Profile{
 		CLI:           "codex",
 		Command:       "codex",
 		NoTools:       true,
-		PinnedVersion: "0.177.0",
+		PinnedVersion: "0.179.0",
 		// Run supplies a private, text-only model catalog. Read-only alone still
 		// exposes tools, and built-in model metadata can enable patch or code mode.
 		Args: []string{
@@ -212,6 +215,8 @@ var profiles = map[string]Profile{
 		CredentialProvider: "cli:antigravity",
 		StateDirs:          []string{".gemini"},
 		StreamArgs:         agyStreamArgs,
+		// Recorded 2026-12-19 from a login inside a container (agy 1.6.1): the OAuth token is a file.
+		CredentialFiles: []string{".gemini/antigravity-cli/antigravity-oauth-token"},
 	},
 	"claude_code_notools": {
 		CLI:                "claude",
@@ -224,6 +229,10 @@ var profiles = map[string]Profile{
 		StateDirs:          []string{".claude"},
 		StateEnv:           map[string]string{"CLAUDE_CONFIG_DIR": ".claude"},
 		StreamArgs:         claudeStreamArgs,
+		CredentialFiles:    []string{".claude/.credentials.json"},
+		LoginCommand:       []string{"claude", "auth", "login"},
+		// No PinnedVersion: the lockdown was proven with verify-notools on claude 2.1.353
+		// (2026-12-19); run it again after each CLI upgrade.
 		// Unverified until Phase 0 gate 1 records them against a pinned binary.
 		CredentialEnv:    []string{"ANTHROPIC_API_KEY"},
 		OutputSchemaFlag: "--json-schema", OutputSchemaMode: "inline",
@@ -249,6 +258,8 @@ var profiles = map[string]Profile{
 		CredentialProvider: "cli:antigravity",
 		StateDirs:          []string{".gemini"},
 		StreamArgs:         agyStreamArgs,
+		// Recorded 2026-12-19 from a login inside a container (agy 1.6.1): the OAuth token is a file.
+		CredentialFiles: []string{".gemini/antigravity-cli/antigravity-oauth-token"},
 		// Verified against the real binary (2026-10-31): agy prints {"event":"init",…} as soon
 		// as it is ready, before any stdin data — run.Session.Ready() waits for that line. A
 		// turn on an already-ready process measured ~2.7-3.2s vs ~11s cold spawn-to-ready, so

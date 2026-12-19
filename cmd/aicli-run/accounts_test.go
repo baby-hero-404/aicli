@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/account/accountmock"
@@ -99,7 +100,7 @@ func TestRun_UnknownOrDisabledAccountFails(t *testing.T) {
 	if _, err := st.Put(context.Background(), acc, nil, account.PutUpdate); err != nil {
 		t.Fatal(err)
 	}
-	if code := e.run(context.Background(), "--account-store", "/s", "--account", "a", "--", "exec", "-"); code != exitRunFail || e.result(t).Success {
+	if code := e.run(context.Background(), "--account-store", "/s", "--account", "a", "--", "exec", "-"); code != exitRunFail || e.result(t).Success || e.result(t).ErrorKind != "auth" {
 		t.Errorf("disabled account exit = %d", code)
 	}
 	if len(e.rt.Requests()) != 0 {
@@ -185,7 +186,77 @@ func TestRun_ResumeOfAnAccountThatIsNowDisabledFails(t *testing.T) {
 	}
 	n := len(e.rt.Requests())
 	// b is healthy but does not own the session: the run must not silently move to it.
-	if code := e.run(context.Background(), "--account-store", "/s", "--session-dir", session, "--resume", "t-1", "--", "exec", "-"); code != exitRunFail || len(e.rt.Requests()) != n {
+	if code := e.run(context.Background(), "--account-store", "/s", "--session-dir", session, "--resume", "t-1", "--", "exec", "-"); code != exitUsageErr || len(e.rt.Requests()) != n {
 		t.Errorf("exit = %d, requests %d -> %d", code, n, len(e.rt.Requests()))
+	}
+}
+
+func TestRun_StoreNeedsOwnerToResume(t *testing.T) {
+	e := newEnv(t)
+	putFile(t, e.withStore(t), "a", storeLogin, 0)
+	session := t.TempDir()
+	if code := e.run(t.Context(), "--account-store", "/s", "--session-dir", session, "--resume", "x", "--", "exec", "-"); code != exitUsageErr || len(e.rt.Requests()) != 0 {
+		t.Fatalf("exit %d, launches %d", code, len(e.rt.Requests()))
+	}
+}
+
+func TestRun_AccountWaitUsesTimeout(t *testing.T) {
+	e := newEnv(t)
+	st := e.withStore(t)
+	putFile(t, st, "a", storeLogin, 0)
+	if _, err := st.Acquire(t.Context(), account.AcquireRequest{Provider: "cli:codex"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	session := t.TempDir()
+	login := filepath.Join(session, ".codex", "auth.json")
+	if err := os.Mkdir(filepath.Dir(login), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(login, []byte("active"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code := e.run(ctx, "--session-dir", session, "--timeout", "20ms", "--account-store", "/s", "--account", "a", "--", "exec", "-")
+	if !exists(login) {
+		t.Fatal("waiting worker removed the active login")
+	}
+	if code != exitRunFail || ctx.Err() != nil || e.result(t).ErrorKind != "timeout" || len(e.rt.Requests()) != 0 {
+		t.Fatalf("exit %d, parent %v, result %+v", code, ctx.Err(), e.result(t))
+	}
+}
+
+// A new session must not start in a directory that holds another account's session.
+func TestRun_FreshRunRefusesAnotherAccountsSessionDir(t *testing.T) {
+	e := newEnv(t)
+	st := e.withStore(t)
+	putFile(t, st, "a", storeLogin, 0)
+	putFile(t, st, "b", `{"tokens":{"refresh_token":"second-refresh-value"}}`, 1)
+	session := filepath.Join(t.TempDir(), "session")
+	if code := e.run(context.Background(), "--account-store", "/s", "--account", "a", "--session-dir", session, "--", "exec", "-"); code != exitOK {
+		t.Fatalf("first run exit = %d: %s", code, e.stderr.String())
+	}
+	n := len(e.rt.Requests())
+	if code := e.run(context.Background(), "--account-store", "/s", "--account", "b", "--session-dir", session, "--", "exec", "-"); code == exitOK || len(e.rt.Requests()) != n {
+		t.Errorf("exit = %d, requests %d -> %d: another account started a session in a's directory", code, n, len(e.rt.Requests()))
+	}
+	if b, _ := os.ReadFile(filepath.Join(session, accountFileName)); strings.TrimSpace(string(b)) != "a" {
+		t.Errorf("owner = %q, want a", b)
+	}
+}
+
+// Without an account store (host login, --auth-dir) a fresh run must not start in a directory an
+// account owns either; nothing else would notice, and the owner marker would stay unchanged.
+func TestRun_FreshRunWithoutAStoreRefusesAnAccountOwnedSessionDir(t *testing.T) {
+	e := newEnv(t)
+	st := e.withStore(t)
+	putFile(t, st, "a", storeLogin, 0)
+	session := filepath.Join(t.TempDir(), "session")
+	if code := e.run(context.Background(), "--account-store", "/s", "--account", "a", "--session-dir", session, "--", "exec", "-"); code != exitOK {
+		t.Fatalf("first run exit = %d: %s", code, e.stderr.String())
+	}
+	n := len(e.rt.Requests())
+	if code := e.run(context.Background(), "--session-dir", session, "--", "exec", "-"); code != exitUsageErr || len(e.rt.Requests()) != n || !strings.Contains(e.stderr.String(), "belongs to account") {
+		t.Errorf("exit = %d, requests %d -> %d, stderr %q", code, n, len(e.rt.Requests()), e.stderr.String())
 	}
 }

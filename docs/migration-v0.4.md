@@ -24,12 +24,11 @@ for people who run its commands. Nothing here needs a database change.
   output for callers that handle it deliberately. Pre-flight errors no longer include CLI output
   either. `ErrorKind` is one of `output_limit`, `idle_timeout`, `loop`, `auth`, `quota`,
   `awaiting_input`, `exit`, `incomplete_stream`, `turn_failed`, `session_mismatch`; empty on success.
-- **Streamed runs are classified strictly.** With `Request.OnEvent`, success needs a completed turn
-  and no undecodable line: a stream that stops early or has a damaged line is
-  `incomplete_stream` even when the exit status is 0, and the signatures for quota and auth are
-  not searched in the text of a completed turn (an answer that mentions "429" is not a quota
-  error). Runs without `OnEvent`, and `agy --output-format json`, classify as before. `Request.OnDecodedEvent`
-  records events without changing the arguments or the classification.
+- **The selected output format determines classification.** Codex `--json`, Claude
+  `--output-format json` or `stream-json`, and agy `--output-format stream-json` require a completed
+  turn with no dropped or undecodable lines, even without a callback. Only stderr and decoder
+  diagnostics contribute auth or quota signatures on these runs. Plain text and agy JSON retain
+  the combined text scan. `Request.OnDecodedEvent` observes the selected format without changing argv.
 - **A prompt on stdin starts the CLI directly**, with no `bash -lc` and no `prompt.md`. Runs with
   `Setup`, `Cleanup` or `CaptureFiles` keep the shell. The run's own files (prompt for `{prompt_file}`,
   context files, a CLI's private catalog) are in a state directory outside the workspace, mounted
@@ -56,8 +55,10 @@ for people who run its commands. Nothing here needs a database change.
   schema version 2 (every v0.3.3 field keeps its name and meaning). New flags: `--ro-mount`,
   `--memory`, `--cpus`, `--network`, `--env`, `--pass-env`, `--auth-dir`, `--model`, `--resume`,
   `--account-store`, `--account`. The profile's arguments after `--` are still replaced as before.
-- **Codex.** The base image moves from Codex 0.165.0 to 0.177.0. `--full-auto` is kept in `openai_codex`:
-  dropping it (proposal V19) needs a recorded run against 0.177.0 first.
+- **Codex.** The base image moves from Codex 0.165.0 to 0.179.0. `--full-auto` is gone from
+  `openai_codex` (proposal V19): Codex 0.179.0 rejects it in `exec` and in `exec resume`. The profile now
+  passes `--dangerously-bypass-approvals-and-sandbox`; the hardened container is the sandbox. Without it
+  a container run cannot write (recorded 2026-12-19: Codex's own sandbox fails in the container).
 
 ## New
 
@@ -74,3 +75,11 @@ destinations (non-goal N1), so a prompt-injected agent can send what it can read
 a run only the workspace and the login it needs, use `--network none` where the task allows it, and
 do not rely on redaction as a barrier: it removes known secret values and shapes from what aicli
 writes, nothing more. Credentials in `account/filestore` are not encrypted (N3).
+
+The host runtime's version gate checks the binary it resolves at start-up. It does not defend
+against the same OS user replacing that file between the check and the run; run the host runtime
+only where nobody else controls your `PATH` directories.
+
+`examples/go-server` now allows only the `antigravity` profile by default. Pass `--profiles` to
+enable tool-running profiles such as `openai_codex` or `claude_code`, and only behind your own
+authentication.

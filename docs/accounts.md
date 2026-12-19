@@ -91,10 +91,32 @@ that change only: never across a run and never one lock for the whole store, so 
 share a directory. A leftover `<id>.json.tmp` from a crash is removed on the next access; a record
 that cannot be parsed, or that names another ID, is listed as `corrupt` and never leased.
 
-**Not encryption.** The files are protected by operating-system permissions only. Another process of
+**Encryption is opt-in.** Without a passphrase the files are protected by operating-system permissions only (below). With `AICLI_ACCOUNT_PASSPHRASE_FILE` set, every record is encrypted (see [Encryption at rest](#encryption-at-rest)). Without it: Another process of
 the same user, a backup, a disk snapshot or an administrator reads them exactly as they read
 `~/.codex`. If that matters, use a `Store` backed by something that encrypts. An account ID is a file
 name: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`.
+
+**Where a login sits at rest, by vendor** (what the vendors document; the file cases were also seen
+on Linux with agy 1.6.1, claude 2.1.353 and codex 0.179.0 — mode `0600`, readable text):
+
+| Login | Protection at rest |
+| --- | --- |
+| Codex CLI | The OS keyring if the CLI is set to use it; in file mode `auth.json` is plaintext. aicli reads the file. |
+| Claude Code | macOS: Keychain (encrypted). Linux, and macOS fallback: `.credentials.json`, mode `0600`. Windows: the user directory's access rights. aicli reads the file, so on macOS a keychain-only login has no file to import. |
+| Antigravity CLI | A login held in the OS store (for example Linux Secret Service) is protected by it. Where the keyring is unreachable (a container, a confined snap) agy falls back to the file `antigravity-oauth-token`, which is what aicli imports. |
+| aicli account store | The same as a login file: permissions only. Importing a login moves it out of a keyring and into this store, which lowers its protection. |
+
+Every copy of a login is another place to protect. Keep the store on an encrypted disk, keep
+`--auth-dir`, `-credentials` and capture directories under `0700` and delete them after use, and do
+not back the store up to an unencrypted location. 
+## Encryption at rest
+
+Set `AICLI_ACCOUNT_PASSPHRASE_FILE` to a file holding the passphrase (a regular file, not a symbolic link, mode `0600`, at most 1 KiB; one trailing newline is ignored) for `aicli-auth`, `aicli-run --account-store` and `examples/go-server -account-store`. Then every record is written as `AICLIENC1` + nonce + AES-256-GCM ciphertext. The key comes from the passphrase with PBKDF2-HMAC-SHA256 (600 000 iterations) and a random salt kept in `<store>/.aicli-store`; the account ID is authenticated, so a record copied to another name does not open.
+
+- **Existing store:** plaintext records stay readable and are encrypted when they next change. `aicli-auth encrypt` encrypts all of them now (exit 2 if the variable is not set).
+- **Wrong or missing passphrase:** the command fails (`passphrase required` / `does not open this record`) and no record is changed, marked corrupt or quarantined.
+- **Not protected:** the passphrase file, process memory, `--auth-dir` and `-credentials` directories, the vendor's own login files, and run output. A lost passphrase cannot be recovered: log in again.
+- Spec: [docs/openspecs/account-encryption/spec.md](openspecs/account-encryption/spec.md).
 
 ## `aicli-auth`
 
@@ -106,13 +128,14 @@ aicli-auth list
 aicli-auth check      --id work                                  # run the profile's auth check
 aicli-auth disable|enable|clear-cooldown --id work
 aicli-auth remove     --id work [--force]
+aicli-auth encrypt                                         # encrypt every record (needs the passphrase file)
 ```
 
 - The store is `--store DIR`, else `AICLI_ACCOUNT_STORE`, else `$HOME/.aicli/accounts`.
 - `login` creates an empty `0700` temporary HOME, runs the profile's `LoginCommand` there attached to
   your terminal with a minimal environment (none of your API keys), reads the profile's login files
   from it, stores them and removes the HOME on every way out. Your own `$HOME` is neither read nor
-  written. It needs a profile with a `LoginCommand` and known `CredentialFiles` (today: Codex);
+  written. It needs a profile with a `LoginCommand` and known `CredentialFiles` (today: Codex and Claude; the interactive Claude flow is not recorded live, and agy needs `import-dir`);
   others exit 2 before anything is created.
 - `add-key` takes the key from standard input only, never from an argument or the terminal.
 - `check` leases the account (a check can refresh an OAuth token, so it must not run beside a real

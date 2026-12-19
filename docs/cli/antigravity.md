@@ -5,7 +5,7 @@ and `stdout` for long prompts and multi-turn processes.
 
 ## Install and authenticate
 
-The aicli [base image](../../docker/base/Dockerfile) pins `agy` **`1.4.10`** by
+The aicli [base image](../../docker/base/Dockerfile) pins `agy` **`1.6.1`** by
 SHA-512 digest and sets `AGY_CLI_DISABLE_AUTO_UPDATE=1` so background updates
 cannot drift the binary:
 
@@ -24,7 +24,7 @@ agy login --status
 - State lives under `~/.gemini`. External tools targeting newer upstream releases
   (such as `agy 1.5.9`) stage exported login files per account in disposable
   directories, **but file formats and headless login flags from `1.5.9` must not
-  be assumed on the pinned `1.4.10` binary without live verification**. Never
+  be assumed on the pinned `1.6.1` binary without live verification**. Never
   mount the host user's `HOME` into a container.
 
 ## Run headless

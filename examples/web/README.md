@@ -1,29 +1,42 @@
 # examples/web
 
-A standalone Vite + React app that uses `@aicli/ui` (the API client and React components) against
-`examples/go-server`. It shows the whole web side of a host: a client with `getHeaders`, the
-provider, a conversation list and a conversation view.
+This React app uses `@aicli/ui` against [the Go example](../go-server). Run it from the repository root with Go, Node.js and pnpm installed.
 
-Like the Go example, it is a demo: identity is a plain `X-Demo-User` header anyone can set.
-
-## Run
+## Try it without an account
 
 ```sh
-make image-base                                                            # build aicli/base:latest once
-make web-build                                                             # @aicli/ui is linked from ../../web
-go run ./examples/go-server -login -profile openai_codex -credentials /tmp/aicli-creds
-go run ./examples/go-server -origin http://localhost:5173 -credentials /tmp/aicli-creds
-cd examples/web && pnpm install --frozen-lockfile --ignore-scripts && pnpm dev
+make run
 ```
 
-Open http://localhost:5173. Vite forwards `/api` to `127.0.0.1:8787`, so the browser sees one
-origin and no CORS is involved. You can pick between `antigravity`, `claude_code`, and
-`openai_codex` (`-profiles` on `examples/go-server`). The `-login` flag opens an interactive
-container shell (`capture.Session`) so you can log in inside Docker and save the resulting files
-into `-credentials`; alternatively pass `-account-store ~/.aicli/accounts` to use logins managed
-with `aicli-auth`.
+Open [the example](http://127.0.0.1:8799). The **Simulated** badge means the server uses a disposable directory and never starts Docker, a terminal or a vendor CLI. Login is disabled. Press Ctrl+C to stop the server and discard the demo. To build only, run `make example-build`. Restart an existing build with `./bin/aicli-example -demo -web` from the repository root.
+`make run REAL=1` uses Docker and the accounts in `~/.aicli/accounts` (override with `ACCOUNT_STORE=DIR`, port with `PORT=N`); it runs real CLIs and spends quota.
 
-`make web-example` type-checks and builds the app; it is part of `make verify`.
+
+Click **Run feature checks**. The table compares expected and observed outcomes from the Go runner and account pool. Fixtures supply CLI output and runtime failures, including timeout and output-limit signals. The checks cover classification, version gating, schema configuration, redaction, no-tools enforcement, network policy, account rotation and cooldown. They do not measure a real process or validate a provider's schema support.
+
+## Browser walkthrough
+
+1. Select `antigravity`, `claude_code` or `openai_codex` and click **New conversation**. Send a message with **Send** or Ctrl/Command+Enter. A second message should show **Session resumed**.
+2. Try the messages below one at a time. Each uses the normal HTTP API, event stream and provider decoder.
+3. Use **Export JSON** and **Export Markdown** and check the previous messages. Reopen a conversation from the list. Long transcripts follow the latest output until you scroll up.
+4. Change **User** to another name and check that the conversation list changes. Restore the original name to see its history. This is a demo identity header that anyone can set. Keep the server on loopback.
+5. Click **Feature checks** to see the test panel again. The conversation API accepts 10 sends per user per minute. If rate limited, wait before retrying.
+
+| Message | Expected result |
+| --- | --- |
+| `/tools` | Simulated tool call with a README result and token usage |
+| `/denied` on Claude | Tool marked denied |
+| `/slow` | Click **Cancel** during the 15-second delay and check for **Cancelled** |
+| `/broken` | Failed turn after malformed output |
+| `/auth`, `/quota` | Simulated error messages, no actual sign-in or spending |
+| `/expire` after a successful turn | Read-only conversation with export still available |
+
+## Other checks
+
+- `make verify` runs Go race tests, vet, formatting checks, web tests, lint and builds. `make example-build` also builds `bin/aicli-run`, `bin/aicli-auth`, `bin/aicli-tools` and the example server.
+- For live editing, run `go run ./examples/go-server -demo -origin http://localhost:5173` and start `pnpm dev` in `examples/web` after the first build. Vite proxies the API to port 8787.
+- Docker lifecycle, mounts, warm sessions and cleanup need a Docker host for integration testing with `make test-docker`. See [runtime options](../../docs/aicli-run.md). Live tool verification, [account management](../../docs/accounts.md) and vendor behavior require separate setup.
+- For a local Docker host with a prepared base image, omit `-demo` and run `./bin/aicli-example -web`. This can run real commands, access the network and incur costs. Docker mode supports CLI Login with file credentials or a separate `-account-store` managed by `aicli-auth`. The chat example shares credentials between demo identities and accesses a store directly. Use a dedicated single-user test account and avoid concurrent writers. Only the simulated rotation check uses the account pool.
 
 ## Notes
 

@@ -180,7 +180,7 @@ cat > "$OUT/input"
 			t.Fatal(err)
 		}
 	}
-	setFakeCodexVersion(t, dir, "0.177.0")
+	setFakeCodexVersion(t, dir, "0.179.0")
 	return dir
 }
 
@@ -195,6 +195,7 @@ for a in "$@"; do if [ "$prev" = -C ]; then dir=$a; fi; prev=$a; done
 test -s "$dir/catalog.json" || exit 1
 printf '%s\n' "$@" > "$OUT/args"
 cat > "$OUT/input"
+echo '{"type":"turn.completed"}'
 `
 	path := filepath.Join(dir, "codex")
 	_ = os.Remove(path)
@@ -268,7 +269,7 @@ func TestRunnerNoToolsStdin(t *testing.T) {
 			setFakeCodexVersion(t, bin, "0.178.0")
 			req.Env["OUT"] = t.TempDir()
 			res, err = runner.Run(t.Context(), req)
-			if !errors.Is(err, run.ErrVersionMismatch) || !strings.Contains(err.Error(), "0.177.0") {
+			if !errors.Is(err, run.ErrVersionMismatch) || !strings.Contains(err.Error(), "0.179.0") {
 				t.Fatalf("unverified Codex version: %+v, %v", res, err)
 			}
 			if _, err := os.Stat(filepath.Join(req.Env["OUT"], "input")); !os.IsNotExist(err) {
@@ -284,7 +285,7 @@ func TestRunnerNoToolsStdin(t *testing.T) {
 			if err := os.Mkdir(state, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			setFakeCodexVersion(t, bin, "0.177.0")
+			setFakeCodexVersion(t, bin, "0.179.0")
 			req.Env["OUT"] = out
 			if res, err := runner.Run(t.Context(), req); err != nil || !res.Success {
 				t.Fatalf("run with a pre-existing .aicli: %+v, %v", res, err)
@@ -341,5 +342,18 @@ func TestRunner_RefusesUnprovenAntigravityNoTools(t *testing.T) {
 	}
 	if _, err := runner.Run(t.Context(), req); !errors.Is(err, ErrToolsNotAllowed) {
 		t.Fatalf("err = %v, want ErrToolsNotAllowed", err)
+	}
+}
+
+// A binary that prints the pinned version and then fails is not the verified CLI.
+func TestGate_VersionProbeMustExitCleanly(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "codex")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'codex-cli 0.179.0'\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rt := newRuntime(t, func(c *Config) { c.PATH = dir + ":" + defaultPATH })
+	if v, err := rt.binaryVersion(t.Context(), path); err == nil {
+		t.Errorf("binaryVersion = %q, nil; want an error for a failing --version", v)
 	}
 }

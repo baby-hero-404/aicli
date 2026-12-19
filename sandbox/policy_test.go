@@ -87,7 +87,7 @@ func TestValidateMounts_RejectsHostHome(t *testing.T) {
 		{"cache mount inside HOME", CommandRequest{ExtraCacheMounts: map[string]string{"/cache": inside}}, true},
 		{"logs dir inside HOME", CommandRequest{LogsHostDir: inside}, true},
 		{"state dir inside HOME", CommandRequest{StateDir: inside}, true},
-		{"toolchain read-only mount inside HOME is fine (its default root is there)", CommandRequest{ReadOnlyMounts: map[string]string{"/opt/aicli/tools/codex": filepath.Join(home, ".aicli", "tools", "codex", "0.177.0")}}, false},
+		{"toolchain read-only mount inside HOME is fine (its default root is there)", CommandRequest{ReadOnlyMounts: map[string]string{"/opt/aicli/tools/codex": filepath.Join(home, ".aicli", "tools", "codex", "0.179.0")}}, false},
 		{"toolchain mount may not be HOME itself", CommandRequest{ReadOnlyMounts: map[string]string{"/opt/aicli/tools/codex": home}}, true},
 		{"unrelated directory is fine", CommandRequest{SessionMounts: map[string]string{"/home/agent/.x": "/var/lib/sessions/a"}}, false},
 	}

@@ -204,6 +204,19 @@ func TestRun_FlushesUnfinishedTextAndCountsSkippedLines(t *testing.T) {
 	}
 }
 
+func TestRun_RedactsCredentialAcrossForcedCut(t *testing.T) {
+	const secret = "opaque-credential-901234"
+	input := strings.Repeat("x", textHoldMax) + secret + strings.Repeat("y", textHoldTail-len(secret)/2)
+	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: textLine("c", input) + "\n" + resultLine("c", "SUCCESS")}}}
+	req := agyReq(t)
+	req.CredentialFiles = map[string]string{"login": secret}
+	got := collect(&req)
+	res, err := (&Runner{Runtime: rt}).Run(t.Context(), req)
+	if err != nil || !res.Success || joined(*got) != strings.ReplaceAll(input, secret, "[REDACTED]") {
+		t.Fatalf("credential crossing the event buffer cut, error %v", err)
+	}
+}
+
 func TestRun_LongLineWithoutBreakIsFlushedInPieces(t *testing.T) {
 	long := strings.Repeat("é", textHoldMax) // 2 bytes each, so it crosses the hold limit
 	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: textLine("c", long) + "\n"}}}
@@ -342,12 +355,13 @@ func TestRun_FailureSignaturesStillDetectedWhenTheRunFailed(t *testing.T) {
 		result sandbox.CommandResult
 		check  func(*Result) bool
 	}{
+		{"malformed stdout cannot quarantine", sandbox.CommandResult{Stdout: "Authentication failed"}, func(r *Result) bool { return !r.AuthInvalid && r.SkippedLines == 1 && !r.Success }},
 		{"quota, non-zero exit", sandbox.CommandResult{ExitCode: 1, Stderr: "quota exceeded"}, func(r *Result) bool { return r.QuotaExceeded && !r.Success }},
 		{"auth, non-zero exit", sandbox.CommandResult{ExitCode: 1, Stderr: "Not logged in"}, func(r *Result) bool { return r.AuthInvalidConfirmed && !r.Success }},
-		{"auth, exit 0 but no completed turn", sandbox.CommandResult{Stdout: "Authentication failed"}, func(r *Result) bool { return r.AuthInvalid && !r.Success }},
+		{"auth, exit 0 but no completed turn", sandbox.CommandResult{Stderr: "Authentication failed"}, func(r *Result) bool { return r.AuthInvalid && !r.Success }},
 		{
 			"quota, CLI reported a failed turn",
-			sandbox.CommandResult{Stdout: strings.Join([]string{initLine("s1"), resultLine("s1", "ERROR"), "RESOURCE_EXHAUSTED"}, "\n")},
+			sandbox.CommandResult{Stdout: strings.Join([]string{initLine("s1"), resultLine("s1", "RESOURCE_EXHAUSTED")}, "\n")},
 			func(r *Result) bool { return r.QuotaExceeded },
 		},
 	}

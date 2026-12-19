@@ -1,0 +1,20 @@
+# aicli
+
+> Go library and commands that run vendor coding-agent CLIs (Codex, Claude Code, Antigravity) headlessly in a hardened container with an existing login, and return an exit code, a run.json record and normalized events. Application-agnostic.
+
+Start here if you are an agent deciding whether and how to use this repository.
+
+- [Agent guide](docs/agents.md): which entry point to use, exact commands that were run, how to read results, rules and pitfalls
+- [aicli-run](docs/aicli-run.md): flags, outputs, sessions and resume
+- [Accounts](docs/accounts.md): account store, aicli-auth, leases, encryption at rest
+- [CLI adapters](docs/cli/adapters.md): adding a CLI
+- [Per-CLI notes](docs/cli/README.md): Codex, Claude Code, Antigravity
+- [Migration to v0.4](docs/migration-v0.4.md): behavior changes and known limits
+- [Spec set](docs/openspecs/aicli-v0.4/proposal.md): decisions, scenarios, evidence status
+
+## Optional
+
+- [Contributor rules](CLAUDE.md)
+- [Conversation service](docs/conversation.md)
+- [Host runtime](docs/host-runtime.md)
+- [Tool installation](docs/cli-toolchain.md)

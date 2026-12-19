@@ -12,8 +12,8 @@ ARG NODE_IMAGE=node:24-bookworm-slim@sha256:a5f4366e834695d5f363b920c104953a535d
 FROM ${NODE_IMAGE}
 
 # Agent CLI versions are pinned: a surprise upgrade must never change behavior silently.
-ARG CLAUDE_CODE_VERSION=2.1.312
-ARG CODEX_VERSION=0.177.0
+ARG CLAUDE_CODE_VERSION=2.1.353
+ARG CODEX_VERSION=0.179.0
 # UID/GID of the agent user. Match the host user that owns bind-mounted workspaces to avoid
 # permission errors (the Makefile passes the invoking user's IDs).
 ARG USER_UID=1000
@@ -23,11 +23,11 @@ ARG USER_GID=1000
 # itself with the values pinned here instead of running the script. To upgrade, read
 # https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_<amd64|arm64>.json
 # and copy version, url and sha512.
-ARG AGY_VERSION=1.4.10
-ARG AGY_URL_AMD64=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.4.10-5501573669978112/linux-x64/cli_linux_x64.tar.gz
-ARG AGY_SHA512_AMD64=3a14c21697e86349ce8402e0b1889cbd1d3a5f4e2cb4dc43aae1c48c404240c2ccff9f775eec277e1f759234a33ec026645c63ed22ab6f6ebede561eda7c38b6
-ARG AGY_URL_ARM64=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.4.10-5501573669978112/linux-arm/cli_linux_arm64.tar.gz
-ARG AGY_SHA512_ARM64=0182c23882b174c6f2968ad88de43262692ec363a938031319131551dab41cc6aca573d28d264095db357e49881a211114afe9f974386ed37208760f401ba98c
+ARG AGY_VERSION=1.6.1
+ARG AGY_URL_AMD64=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz
+ARG AGY_SHA512_AMD64=30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0
+ARG AGY_URL_ARM64=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-arm/cli_linux_arm64.tar.gz
+ARG AGY_SHA512_ARM64=285b61051acd1d6ff45caf837e7ec8c967fd19ebaae3f9f497f1e1518d90c7eed0cff59a5d210d59f52488655868e405f4fef4cd3d9c9908cd7288edf75cd474
 # Set by BuildKit to the platform being built (amd64, arm64).
 ARG TARGETARCH
 

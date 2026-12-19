@@ -48,6 +48,9 @@ type CommandRequest struct {
 	// request's profile lists and may not collide with Env, SecretEnv or a protected name.
 	// Values are never logged by aicli.
 	CredentialEnv map[string]string
+	// CredentialProfile identifies the built-in credential allowlist for a custom
+	// invocation. It never authorizes execution on an unconfined runtime.
+	CredentialProfile string
 	// NetworkMode is NetworkModeDefault, NetworkModeNone or NetworkModeBridge.
 	NetworkMode string
 	// Timeout is the absolute run time limit; zero means none beyond the context.
@@ -251,10 +254,20 @@ type CommandResult struct {
 	// NetworkMode the network mode it ran with, as the runtime resolved them. A runtime without
 	// containers reports an empty Image and "host".
 	Image, NetworkMode string
+	// ImageInfo identifies the immutable image behind a possibly mutable tag.
+	ImageInfo ImageInfo
 
 	// ToolVersions holds the host-installed tool versions the run executed with (tool ->
 	// version), filled in by toolchain.Wrap; nil from a bare runtime.
 	ToolVersions map[string]string
+}
+
+// ImageInfo describes the requested image and the image Docker actually used.
+// Locally built images may have no repository digest.
+type ImageInfo struct {
+	Ref        string `json:"ref"`
+	ID         string `json:"id"`
+	RepoDigest string `json:"repo_digest"`
 }
 
 // Values of CommandResult.KillReason.

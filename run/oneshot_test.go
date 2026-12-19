@@ -119,8 +119,8 @@ func TestOneShot_FailureKindsUseASmallFixedVocabulary(t *testing.T) {
 		result *sandbox.CommandResult
 		kind   ErrorKind
 	}{
-		"quota":         {&sandbox.CommandResult{Stdout: "rate limit reached " + secret, ExitCode: 1}, ErrorKindQuota},
-		"auth":          {&sandbox.CommandResult{Stdout: "Invalid API key " + secret, ExitCode: 1}, ErrorKindAuth},
+		"quota":         {&sandbox.CommandResult{Stderr: "rate limit reached " + secret, ExitCode: 1}, ErrorKindQuota},
+		"auth":          {&sandbox.CommandResult{Stderr: "Invalid API key " + secret, ExitCode: 1}, ErrorKindAuth},
 		"idle":          {&sandbox.CommandResult{Killed: true, KillReason: sandbox.KillReasonIdleTimeout, ExitCode: 143}, ErrorKindTimeout},
 		"output limit":  {&sandbox.CommandResult{Killed: true, KillReason: sandbox.KillReasonOutputLimit, OutputLimitExceeded: true, ExitCode: 143}, ErrorKindError},
 		"crash":         {&sandbox.CommandResult{Stdout: "boom " + secret, ExitCode: 2}, ErrorKindError},
@@ -141,7 +141,7 @@ func TestOneShot_FailureKindsUseASmallFixedVocabulary(t *testing.T) {
 }
 
 func TestOneShot_RetryAfterFromTheCLIsReset(t *testing.T) {
-	res, err, _ := oneShot(t, []*sandbox.CommandResult{{Stdout: "usage limit reached, try again in 30 minutes", ExitCode: 1}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
+	res, err, _ := oneShot(t, []*sandbox.CommandResult{{Stderr: "usage limit reached, try again in 30 minutes", ExitCode: 1}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
 	if err != nil || res.ErrorKind != ErrorKindQuota {
 		t.Fatalf("OneShot = %+v, %v", res, err)
 	}
@@ -202,7 +202,7 @@ func TestOneShot_CredentialDirIsReadNotMounted(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".codex", "auth.json"), []byte(`{"a":"opaque-login-value-xyz"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.0"}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}}, OneShotRequest{Profile: "openai_codex_notools", Prompt: "x", CredentialDir: dir})
+	res, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli 0.179.0"}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}}, OneShotRequest{Profile: "openai_codex_notools", Prompt: "x", CredentialDir: dir})
 	if err != nil || !res.Success {
 		t.Fatalf("OneShot = %+v, %v", res, err)
 	}
@@ -228,7 +228,7 @@ func TestOneShot_CredentialValuesAreRedactedFromTheMessage(t *testing.T) {
 
 func TestOneShot_ModelAndSchema(t *testing.T) {
 	schema := json.RawMessage(`{ "type": "object" }`)
-	_, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.0"}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}},
+	_, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli 0.179.0"}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}},
 		OneShotRequest{Profile: "openai_codex_notools", Prompt: "x", Model: "gpt-x-1", OutputSchema: schema})
 	if err != nil {
 		t.Fatal(err)

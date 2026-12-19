@@ -25,9 +25,12 @@ type accountFlags struct {
 	priority       int
 	models         string
 	maxConcurrent  int
+	fs             *flag.FlagSet
+	explicit       map[string]bool
 }
 
 func (a *accountFlags) register(fs *flag.FlagSet) {
+	a.fs = fs
 	fs.StringVar(&a.profileRef, "profile", "", "profile ref, e.g. openai_codex (required)")
 	fs.StringVar(&a.id, "id", "", "account ID: letters, digits, '.', '_' and '-' (required)")
 	fs.BoolVar(&a.replace, "replace", false, "replace an existing account of this ID (clears its quarantine)")
@@ -38,6 +41,8 @@ func (a *accountFlags) register(fs *flag.FlagSet) {
 
 // resolve checks the common flags and returns the profile and the account to store.
 func (a *accountFlags) resolve() (profile.Profile, account.Account, error) {
+	a.explicit = map[string]bool{}
+	a.fs.Visit(func(f *flag.Flag) { a.explicit[f.Name] = true })
 	if a.profileRef == "" || a.id == "" {
 		return profile.Profile{}, account.Account{}, usagef("--profile and --id are required")
 	}
@@ -82,12 +87,22 @@ func (c *cmdEnv) checkTarget(s account.Store, id string, replace bool) error {
 }
 
 // store puts the account with creds.
-func (c *cmdEnv) put(s account.Store, acc account.Account, creds account.Credentials, replace bool) error {
+func (c *cmdEnv) put(s account.Store, acc account.Account, creds account.Credentials, af *accountFlags) error {
 	mode := account.PutCreate
-	if replace {
+	if af.replace {
 		mode = account.PutReplace
 		if cur, _, err := s.Get(c.ctx, acc.ID); err == nil {
 			acc.CooldownUntil, acc.ModelCooldowns, acc.Disabled = cur.CooldownUntil, cur.ModelCooldowns, cur.Disabled
+			// A setting the command line did not name keeps its stored value.
+			if !af.explicit["priority"] {
+				acc.Priority = cur.Priority
+			}
+			if !af.explicit["models"] {
+				acc.Models = cur.Models
+			}
+			if !af.explicit["max-concurrent"] {
+				acc.MaxConcurrent = cur.MaxConcurrent
+			}
 		}
 	}
 	if _, err := s.Put(c.ctx, acc, &creds, mode); err != nil {
@@ -136,7 +151,7 @@ func (c *cmdEnv) login(args []string) error {
 	if err != nil {
 		return fmt.Errorf("the login left no usable login files: %w", err)
 	}
-	return c.put(s, acc, account.Credentials{Files: files}, af.replace)
+	return c.put(s, acc, account.Credentials{Files: files}, &af)
 }
 
 // loginEnv is the whole environment of the login command: no credential of the invoking
@@ -210,7 +225,7 @@ func (c *cmdEnv) addKey(args []string) error {
 	if err := c.checkTarget(s, af.id, af.replace); err != nil {
 		return err
 	}
-	return c.put(s, acc, account.Credentials{Env: map[string]string{name: key}}, af.replace)
+	return c.put(s, acc, account.Credentials{Env: map[string]string{name: key}}, &af)
 }
 
 func (c *cmdEnv) importDir(args []string) error {
@@ -242,7 +257,7 @@ func (c *cmdEnv) importDir(args []string) error {
 	if err := c.checkTarget(s, af.id, af.replace); err != nil {
 		return err
 	}
-	return c.put(s, acc, account.Credentials{Files: files}, af.replace)
+	return c.put(s, acc, account.Credentials{Files: files}, &af)
 }
 
 func newTaskID() string {

@@ -9,6 +9,10 @@ Test markers:
 - *(docker)*: needs a Docker daemon; run by `make test-docker`.
 - *(live)*: needs a real vendor CLI binary and login; run by hand in Phase 0 and by `aicli-tools verify-notools`.
 
+## Runnable example
+
+The example serves the built client and API at one loopback address. In demo mode, the CLI is simulated and clearly labelled. The demo creates a fresh temporary data directory and refuses real login flags. Streaming, resume, cancellation and exports go through the normal handlers. Login is disabled in demo mode. A fixed suite reports observed and expected outcomes using disposable accounts. The browser cannot choose commands, account secrets, model, schema or paths for those checks. Docker mode retains its existing launch path and has no simulated runs. Login capture saves files on the server and omits them from exit frames.
+
 ## CLI adapters (V20)
 
 **The refactor changes no behavior.**

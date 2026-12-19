@@ -25,10 +25,8 @@ not login). Because an OAuth refresh can invalidate the previous refresh token,
 do not run concurrent processes against duplicated copies of `auth.json`; keep
 one active owner per account.
 
-For stateless CI or multi-worker automation, OpenAI recommends API-key
-authentication. Inject `CODEX_API_KEY` from a secret store into the Codex
-process only — never in shell startup files or environments shared with
-untrusted scripts.
+aicli uses the ChatGPT login file `.codex/auth.json`. API-key login for Codex is not verified
+in v0.4.
 
 ## Run headless
 
@@ -45,7 +43,9 @@ codex exec --sandbox workspace-write -c 'approval_policy="never"' \
 ```
 
 - `--full-auto` [was removed from `codex exec`](https://github.com/openai/codex/pull/36054);
-  use `--sandbox workspace-write` when edits are needed.
+  `--sandbox workspace-write` also failed inside the aicli container on 0.179.0 (Codex's own sandbox
+  cannot start there), so the `openai_codex` profile passes `--dangerously-bypass-approvals-and-sandbox`
+  and relies on the container. Do not use that flag outside a container.
 - **`--sandbox read-only` restricts filesystem writes; it does not disable tools.**
   Built-in model catalog metadata in Codex can still expose shell, patch or code
   tools unless overridden by a private `model_catalog_json` alongside explicit
@@ -89,22 +89,20 @@ must resume it.
 ## Running with aicli
 
 - **Version mismatch to watch:** [`docker/base/Dockerfile`](../../docker/base/Dockerfile)
-  currently pins `@openai/codex@0.165.0`.
-  - [`openai_codex`](../../profile/profile.go) still defaults to
-    `codex exec --full-auto …` with plain-text output, which fails on Codex
-    versions where `--full-auto` was removed (including `0.165.0`) and does not
-    yet wire `Request.OnEvent` or `ResumeSessionID`.
+  currently pins `@openai/codex@0.179.0`.
+  - [`openai_codex`](../../profile/profile.go) defaults to
+    `codex exec --dangerously-bypass-approvals-and-sandbox …` (the container is the sandbox).
+    `--full-auto` was removed from Codex (rejected by `0.179.0`). The adapter supports `Request.OnEvent` and `ResumeSessionID`.
   - [`aicli-run`](../aicli-run.md) overrides those arguments after `--` (for
     example `-- exec --sandbox read-only --json -`), injects `~/.codex/auth.json`
     into the container, and persists `~/.codex` across turns when `--session-dir`
     is set (scrubbing `auth.json` out of `--session-dir` before and after each
     turn).
 - **Strict text-only mode ([`openai_codex_notools`](../host-runtime.md#one-shot-text-input)):**
-  requires **`codex-cli 0.177.0`** (newer than the `0.165.0` base image pin;
-  checked before the prompt is sent), `PromptViaStdin: true` (`-`), no persistent
+  requires **`codex-cli 0.179.0`** (checked before the prompt is sent), `PromptViaStdin: true` (`-`), no persistent
   session state, and a private `catalog.json` supplied by `run.Runner` that
   strips shell, patch and experimental tools. Recheck the effective tool list in
-  a decoy workspace before upgrading past `0.177.0`.
+  a decoy workspace before upgrading past `0.179.0`.
 
 Upstream: [installation and releases](https://github.com/openai/codex#quickstart),
 [non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode),

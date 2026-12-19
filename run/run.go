@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -112,11 +114,10 @@ type Request struct {
 	// from the runtime's output goroutine, one event at a time, and is not called after Run
 	// returns.
 	OnEvent func(stream.Event)
-	// OnDecodedEvent receives the same normalized, redacted events as OnEvent but changes
-	// nothing about the run: the arguments stay exactly as given, success is classified as
-	// without a decoder, and the CLI's output format is the caller's business. Lines that do not
-	// decode are counted in Result.SkippedLines. It cannot be combined with OnEvent. Use it to
-	// record a transcript of a CLI whose arguments the caller already controls.
+	// OnDecodedEvent observes events without changing argv. The final arguments determine
+	// whether stdout has a decoder (plain text produces no events); when it has one, the run
+	// is classified from the stream whether or not any callback is set (completed turn, no
+	// undecodable line). It cannot be combined with OnEvent.
 	OnDecodedEvent func(stream.Event)
 	// StdoutLog and StderrLog receive each stream as produced, unredacted (see
 	// sandbox.CommandRequest.StdoutLog). A caller that persists them must scrub them first.
@@ -184,17 +185,16 @@ type Result struct {
 	ErrorKind ErrorKind
 	// SafeError equals Error: both are safe to log and to show to a client, in every mode.
 	SafeError string
-	// TurnCompleted is true when the CLI's event stream reported a successful turn. Only set
-	// when Request.OnEvent was used.
+	// TurnCompleted is true when a decoder reported a successful turn.
 	TurnCompleted bool
 	// FinalMessage is the assistant's closing message of a streamed turn (the text after its
-	// last tool call), redacted. Only set when Request.OnEvent was used.
+	// last tool call), redacted. Available for decoded output.
 	FinalMessage string
 	// ToolsDenied counts tool calls the CLI refused in a streamed turn; a refusal is not a
 	// failure of the run. CLIs whose decoder cannot tell a refusal always report 0.
 	ToolsDenied int
 	// ToolVersions holds the host-installed tool versions the run executed with, as the
-	// toolchain wrapper reported them.
+	// toolchain wrapper reported them, plus any verified version pin.
 	ToolVersions map[string]string
 	// SchemaApplied is true when Request.OutputSchema was passed to the CLI.
 	SchemaApplied bool
@@ -222,21 +222,23 @@ type Result struct {
 	// token), keyed by path relative to HOME. Persist them or the next run replays a stale one.
 	UpdatedCredentialFiles map[string]string
 	// SessionID is the CLI's own session/conversation ID as reported on the event stream. It
-	// is only set when Request.OnEvent was used and the CLI reported one. Treat it like a
+	// is set when a decoder reports one. Treat it like a
 	// credential for the conversation: keep it server side.
 	SessionID string
 	// SessionMismatch is true when the run was asked to resume ResumeSessionID but the CLI
 	// started a different session (agy does this without any error for an unknown ID). The run
 	// was stopped, no events were forwarded from that point, and SessionID holds the unwanted
-	// new session's ID, which the caller should discard. Only set when OnEvent was used.
+	// new session's ID, which the caller should discard. Missing confirmation
+	// in a structured run also sets SessionMismatch.
 	SessionMismatch bool
-	// SkippedLines counts stdout lines the stream decoder could not parse (OnEvent only).
+	// SkippedLines counts stdout lines the stream decoder could not parse or dropped for length.
 	SkippedLines int
 	// Telemetry is set when the CLI reported usage.
 	Telemetry *Telemetry
 	// Image and NetworkMode are what the runtime reported it ran with (see
 	// sandbox.CommandResult).
 	Image, NetworkMode string
+	ImageInfo          sandbox.ImageInfo
 }
 
 // Runner runs CLIs on a sandbox runtime.
@@ -418,7 +420,7 @@ func (r *Runner) Check(ctx context.Context, req Request) (*CheckResult, error) {
 		TaskID: req.TaskID, Workspace: req.Workspace, Image: req.Image,
 		NetworkMode: req.NetworkMode, Timeout: preflightTimeout, CredentialFiles: creds,
 		SessionMounts: mounts, ToolVersions: req.ToolVersions, Profile: registryPreflight(req),
-		CredentialEnv: req.CredentialEnv,
+		CredentialEnv: req.CredentialEnv, CredentialProfile: req.Profile,
 	}
 
 	check := base
@@ -466,15 +468,20 @@ func (r *Runner) Check(ctx context.Context, req Request) (*CheckResult, error) {
 
 // checkCredentialEnv rejects CredentialEnv names the profile does not list.
 func checkCredentialEnv(reg *cli.Registry, req Request) error {
-	if len(req.CredentialEnv) == 0 {
-		return nil
-	}
 	p, _, known := reg.Lookup(req.Profile)
 	if !known {
+		if len(req.CredentialEnv) == 0 {
+			return nil
+		}
 		return fmt.Errorf("%w: CredentialEnv needs a known profile, got %q", ErrInvalidRequest, req.Profile)
 	}
-	for name := range req.CredentialEnv {
-		if !slices.Contains(p.CredentialEnv, name) {
+	for name := range req.Env {
+		if slices.Contains(p.CredentialEnv, name) {
+			return fmt.Errorf("%w: use CredentialEnv for %q", ErrInvalidRequest, name)
+		}
+	}
+	for name, value := range req.CredentialEnv {
+		if value == "" || !slices.Contains(p.CredentialEnv, name) || sandbox.ProtectedEnvName(name, p.StateEnv) {
 			return fmt.Errorf("%w: %q is not a credential variable of profile %q", ErrInvalidRequest, name, req.Profile)
 		}
 	}
@@ -520,7 +527,7 @@ func (r *Runner) verifyPinned(ctx context.Context, req Request, ref string, prof
 		if err != nil {
 			return fmt.Errorf("run: version probe of %q: %w", req.Command, err)
 		}
-		if res.ExitCode != 0 || res.Killed {
+		if res.ExitCode != 0 || res.Killed || res.OutputLimitExceeded {
 			return fmt.Errorf("%w: %q --version exited %d", ErrVersionMismatch, req.Command, res.ExitCode)
 		}
 		v, ok := adapter.ParseVersion([]byte(joinOutput(res.Stdout, res.Stderr)))
@@ -579,19 +586,12 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	}
 	redactor := newValueRedactor(req.CredentialEnv, req.CredentialFiles)
 	var sink *eventSink
-	passive := req.OnDecodedEvent != nil
-	if passive && req.OnEvent != nil {
+	if req.OnDecodedEvent != nil && req.OnEvent != nil {
 		return nil, fmt.Errorf("%w: OnEvent and OnDecodedEvent cannot both be set", ErrInvalidRequest)
 	}
 	onEvent := req.OnEvent
-	if passive {
+	if req.OnDecodedEvent != nil {
 		onEvent = req.OnDecodedEvent
-	}
-	if onEvent != nil {
-		var err error
-		if sink, err = newEventSink(reg, req.Profile, req.ResumeSessionID, redactor, onEvent); err != nil {
-			return nil, err
-		}
 	}
 	layout, err := r.layout(req)
 	if err != nil {
@@ -677,8 +677,11 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 			schemaApplied = true
 		}
 	}
-	if sink != nil && !passive {
-		sp, sa, _ := reg.Lookup(req.Profile)
+	sp, sa, known := reg.Lookup(req.Profile)
+	if req.OnEvent != nil {
+		if !known {
+			return nil, errNoStreaming(req.Profile)
+		}
 		var err error
 		if args, err = sa.StreamingArgs(sp, args); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
@@ -691,6 +694,13 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		}
 	}
 	args = append(args, req.ExtraArgs...)
+	if known {
+		if dec, ok := sa.Decoder(sa.OutputFormat(args)); ok {
+			sink = &eventSink{decoder: dec, onEvent: onEvent, expected: req.ResumeSessionID, redactor: redactor}
+		} else if req.OnEvent != nil {
+			return nil, errNoStreaming(req.Profile)
+		}
+	}
 
 	invocation := make([]string, 0, len(args)+1)
 	invocation = append(invocation, shellQuote(req.Command))
@@ -759,8 +769,8 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		SessionMounts: mounts, ReadOnlyMounts: req.ReadOnlyMounts, LogsHostDir: req.LogsHostDir, LogFilePath: req.LogFilePath, LogWriter: req.LogWriter,
 		StdoutLog: req.StdoutLog, StderrLog: req.StderrLog,
 		ToolVersions: req.ToolVersions, Profile: registered, WorkDir: workDir,
-		CredentialEnv: req.CredentialEnv, MaxOutputBytes: req.MaxOutputBytes,
-		MaxCaptureBytes: captureLimit(req.MaxCaptureBytes), StructuredStdout: sink != nil && !passive,
+		CredentialEnv: req.CredentialEnv, CredentialProfile: req.Profile, MaxOutputBytes: req.MaxOutputBytes,
+		MaxCaptureBytes: captureLimit(req.MaxCaptureBytes), StructuredStdout: sink != nil,
 	}
 	var lines *stream.LineWriter
 	if sink != nil {
@@ -772,6 +782,11 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		sreq.Output = lines
 	}
 	out, err := r.Runtime.Run(ctx, sreq)
+	// The runtime stages a login into the session mount and does not remove it; whatever the
+	// run's outcome, the token must not stay in a directory the caller keeps between turns.
+	if cerr := removeStagedLogins(req.SessionDir, req.CredentialFiles); cerr != nil {
+		err = errors.Join(err, cerr)
+	}
 	if sink != nil {
 		lines.Flush()
 		sink.flushText()
@@ -787,26 +802,30 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		return nil, fmt.Errorf("run: sandbox run failed: %w", err)
 	}
 	var st *streamState
-	if sink != nil && !passive {
+	if sink != nil {
 		st = &streamState{completed: sink.completed, failed: sink.failed, skipped: sink.skipped + lines.Dropped(),
-			final: sink.final.String(), denied: sink.denied}
+			final: sink.final.String(), denied: sink.denied, diagnostic: sink.failureDetail(), forbiddenTool: sp.NoTools && sink.toolSeen}
 	}
 	res := classify(reg, req, layout.Home, out, quoted, st)
 	res.Output, res.Command, res.FinalMessage = redactor.redact(res.Output), redactor.redact(res.Command), redactor.redact(res.FinalMessage)
+	if prof.PinnedVersion != "" && res.ToolVersions[prof.CLI] == "" {
+		versions := make(map[string]string, len(res.ToolVersions)+1)
+		maps.Copy(versions, res.ToolVersions)
+		versions[prof.CLI] = prof.PinnedVersion
+		res.ToolVersions = versions
+	}
 	res.SchemaApplied = schemaApplied
-	res.Image, res.NetworkMode = out.Image, out.NetworkMode
+	res.Image, res.NetworkMode, res.ImageInfo = out.Image, out.NetworkMode, out.ImageInfo
 	if sink != nil {
 		res.SessionID = sink.sessionID
 		res.SkippedLines = sink.skipped + lines.Dropped()
-		if passive {
-			res.TurnCompleted, res.ToolsDenied = sink.completed, sink.denied
-			res.FinalMessage = redactor.redact(RedactSecrets(strings.TrimSpace(sink.final.String())))
-		}
-		// A resumed run whose turn completed but never named its session cannot be shown to have
-		// continued the one asked for, so it does not count as a success.
-		if req.ResumeSessionID != "" && sink.completed && sink.sessionID == "" && res.Success {
+		if req.ResumeSessionID != "" && sink.sessionID == "" {
+			res.SessionMismatch = true
+			if !res.Success {
+				return res, nil
+			}
 			const msg = "the CLI did not report the session ID of a resumed run"
-			res.Success, res.SessionMismatch, res.ErrorKind, res.Error, res.SafeError = false, true, ErrorKindSessionMismatch, msg, msg
+			res.Success, res.ErrorKind, res.Error, res.SafeError = false, ErrorKindSessionMismatch, msg, msg
 		}
 	}
 	return res, nil
@@ -814,6 +833,8 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 
 // streamState is what the event stream of a structured run reported.
 type streamState struct {
+	diagnostic        string
+	forbiddenTool     bool
 	completed, failed bool
 	skipped           int
 	final             string
@@ -841,26 +862,30 @@ func classify(reg *cli.Registry, req Request, home string, out *sandbox.CommandR
 	}
 	killed := DetectLoop(loopSource) || out.Killed
 	idle := out.Killed && out.KillReason == sandbox.KillReasonIdleTimeout
-	cleanSuccess := streamCompleted && out.ExitCode == 0 && !out.Killed
+	cleanSuccess := streamCompleted && !st.failed && st.skipped == 0 && out.ExitCode == 0 && !killed
+	diagnostics := combined
+	if structured {
+		diagnostics = joinOutput(st.diagnostic, out.Stderr)
+	}
 	var confidence rules.AuthInvalidConfidence
 	var quota bool
 	var cooldown time.Duration
 	if !cleanSuccess {
-		confidence = reg.DetectAuthInvalid(req.Profile, combined)
+		confidence = reg.DetectAuthInvalid(req.Profile, diagnostics)
 		// Auth failure is permanent while quota is transient, so it wins when both match: a
 		// quota cooldown must not mask a credential that will never work.
 		if confidence == rules.AuthInvalidNone {
-			quota, cooldown = reg.DetectQuotaExceeded(req.Profile, combined, out.ExitCode)
+			quota, cooldown = reg.DetectQuotaExceeded(req.Profile, diagnostics, out.ExitCode)
 		}
 	}
 	authInvalid := confidence != rules.AuthInvalidNone
 	confirmed := confidence == rules.AuthInvalidConfirmed
 	// Checked regardless of exit code: some CLIs print a question and exit 0.
-	awaiting := !killed && !authInvalid && rules.DetectAwaitingInput(lastNonEmptyLine(combined))
+	awaiting := !cleanSuccess && !killed && !authInvalid && rules.DetectAwaitingInput(lastNonEmptyLine(diagnostics))
 
-	incomplete := structured && !killed && !awaiting && !authInvalid && out.ExitCode == 0 && (!st.completed || st.skipped > 0)
+	incomplete := structured && (!st.completed || st.failed || st.skipped > 0 || st.forbiddenTool)
 	res := &Result{
-		Success:  out.ExitCode == 0 && !killed && !awaiting && !authInvalid && !incomplete,
+		Success:  out.ExitCode == 0 && !killed && !out.OutputLimitExceeded && !awaiting && !authInvalid && !incomplete,
 		ExitCode: out.ExitCode,
 		Output:   RedactSecrets(combined),
 		Command:  RedactSecrets(quotedCommand),
@@ -891,6 +916,8 @@ func classify(reg *cli.Registry, req Request, home string, out *sandbox.CommandR
 		res.ErrorKind, res.Error = ErrorKindIdleTimeout, "no stdout/stderr activity within the idle timeout; killed as stalled"
 	case killed:
 		res.ErrorKind, res.Error = ErrorKindLoop, "repeated error output detected; killed as a stuck loop"
+	case structured && st.forbiddenTool:
+		res.ErrorKind, res.Error = ErrorKindError, "the CLI used a tool in a no-tools run"
 	case confirmed:
 		res.ErrorKind, res.Error = ErrorKindAuth, "credential not authenticated (permanent, will not retry)"
 	case authInvalid:
@@ -1081,3 +1108,27 @@ func shellQuote(s string) string {
 }
 
 func hasPromptFile(arg string) bool { return strings.Contains(arg, "{prompt_file}") }
+
+// removeStagedLogins deletes the login files the runtime staged into the session directory
+// (keys of files are relative to the sandbox HOME). os.Root keeps the removal inside dir even if
+// the CLI rearranged the state. A missing directory or file is fine.
+func removeStagedLogins(dir string, files map[string]string) error {
+	if dir == "" || len(files) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("run: open the session directory to remove staged logins: %w", err)
+	}
+	defer root.Close()
+	var errs []error
+	for rel := range files {
+		if err := root.Remove(filepath.FromSlash(rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("run: remove staged login %s from the session directory: %w", rel, err))
+		}
+	}
+	return errors.Join(errs...)
+}

@@ -29,16 +29,68 @@ func claudeReq(t *testing.T) Request {
 	return Request{Profile: "claude_code", Command: "claude", Args: []string{"-p", "hi"}, Prompt: "do it", Workspace: t.TempDir()}
 }
 
-// OnDecodedEvent records a transcript without changing the run: the arguments stay as given, the
-// events carry no session ID, and a stream that never completes is not turned into a failure.
+func TestRun_StructuredOutputDoesNotDependOnCallback(t *testing.T) {
+	const reply = `{"type":"item.completed","item":{"type":"agent_message","text":"not logged in, 429?"}}` + "\n"
+	for _, tc := range []struct {
+		name, stdout string
+		exit         int
+		want         ErrorKind
+	}{
+		{"incomplete", `{"type":"turn.started"}`, 0, ErrorKindIncompleteStream},
+		{"malformed", "garbage\n" + `{"type":"turn.completed"}`, 0, ErrorKindIncompleteStream},
+		{"normal", strings.Repeat(reply, 50) + `{"type":"turn.completed"}`, 0, ""},
+		{"failed", reply + `{"type":"turn.failed","error":{"message":"context_length_exceeded"}}`, 1, ErrorKindExit},
+		{"quota", reply + `{"type":"turn.failed","error":{"message":"rate limit exceeded"}}`, 1, ErrorKindQuota},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, callback := range []func(stream.Event){nil, func(stream.Event) {}} {
+				req := codexReq(t)
+				req.Args = []string{"exec", "--json", "-"}
+				req.OnDecodedEvent = callback
+				rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: tc.stdout, ExitCode: tc.exit}}}
+				res, err := (&Runner{Runtime: rt}).Run(t.Context(), req)
+				if err != nil || !rt.Requests()[0].StructuredStdout || res.Success != (tc.want == "") || res.ErrorKind != tc.want || res.AuthInvalid {
+					t.Fatalf("structured=%t, result=%+v, err=%v", rt.Requests()[0].StructuredStdout, res, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRun_ClaudeSummary(t *testing.T) {
+	req := claudeReq(t)
+	req.Args = append(req.Args, "--output-format", "json")
+	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{
+		{Stdout: `{"type":"result","is_error":true,"result":"Invalid API key"}`},
+		{Stdout: `{"type":"result","is_error":false,"result":"429?"}`},
+	}}
+	r := &Runner{Runtime: rt}
+	if res, err := r.Run(t.Context(), req); err != nil || res.Success || res.ErrorKind != ErrorKindAuth {
+		t.Fatalf("failure: %+v, %v", res, err)
+	}
+	if res, err := r.Run(t.Context(), req); err != nil || !res.Success || res.FinalMessage != "429?" || res.QuotaExceeded {
+		t.Fatalf("success: %+v, %v", res, err)
+	}
+}
+
+func TestRun_NoToolsRejectsToolEvenWithoutCallback(t *testing.T) {
+	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli 0.179.0"}, {Stdout: streamFixture(t, "codex", "synthetic-success.jsonl")}}}
+	if res, err := (&Runner{Runtime: rt}).Run(t.Context(), codexNoToolsReq(t)); err != nil || res.Success || res.ErrorKind != ErrorKindError {
+		t.Fatalf("result %+v, error %v", res, err)
+	}
+}
+
+// The passive callback leaves both argv and the structured watchdog unchanged.
 func TestRun_OnDecodedEventIsPassive(t *testing.T) {
 	stdout := claudeFixture(t, "synthetic-success.jsonl")
 	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: stdout, Image: "sha256:abc", NetworkMode: "bridge"}}}
 	req := claudeReq(t)
+	req.Args = append(req.Args, "--output-format", "stream-json")
 	var got []stream.Event
 	req.OnDecodedEvent = func(e stream.Event) { got = append(got, e) }
 
 	plain := claudeReq(t)
+	plain.Args = slices.Clone(req.Args)
 	rtPlain := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: stdout}}}
 	if _, err := (&Runner{Runtime: rtPlain}).Run(context.Background(), plain); err != nil {
 		t.Fatal(err)
@@ -51,8 +103,8 @@ func TestRun_OnDecodedEventIsPassive(t *testing.T) {
 	if a, b := rt.Requests()[0].Command, rtPlain.Requests()[0].Command; !slices.Equal(a, b) {
 		t.Errorf("argv changed by OnDecodedEvent:\n%q\n%q", a, b)
 	}
-	if rt.Requests()[0].StructuredStdout {
-		t.Error("a passive decoder must not switch the loop detector to structured mode")
+	if !rt.Requests()[0].StructuredStdout || !rtPlain.Requests()[0].StructuredStdout {
+		t.Error("both runs must disable the stdout loop detector")
 	}
 	if len(got) == 0 || !res.TurnCompleted || res.SessionID != "sess-1" || res.Image != "sha256:abc" || res.NetworkMode != "bridge" {
 		t.Errorf("events = %d, result = %+v", len(got), res)
@@ -65,12 +117,12 @@ func TestRun_OnDecodedEventIsPassive(t *testing.T) {
 }
 
 func TestRun_OnDecodedEventDoesNotChangeClassification(t *testing.T) {
-	// A truncated stream with a clean exit succeeds, exactly as it does without a decoder.
+	// Plain text is never fed to a JSON decoder, even when it resembles JSON.
 	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}\nnot json\n"}}}
 	req := claudeReq(t)
 	req.OnDecodedEvent = func(stream.Event) {}
 	res, err := (&Runner{Runtime: rt}).Run(context.Background(), req)
-	if err != nil || !res.Success || res.TurnCompleted || res.SkippedLines != 1 {
+	if err != nil || !res.Success || res.TurnCompleted || res.SkippedLines != 0 {
 		t.Errorf("res = %+v, err = %v", res, err)
 	}
 }
@@ -119,6 +171,7 @@ func TestRun_ResumeNeedsAPositiveSessionID(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: tt.stdout}}}
 			req := claudeReq(t)
+			req.Args = append(req.Args, "--output-format", "stream-json")
 			req.ResumeSessionID = tt.resumeID
 			req.OnDecodedEvent = func(stream.Event) {}
 			res, err := (&Runner{Runtime: rt}).Run(context.Background(), req)

@@ -109,13 +109,13 @@ func TestUsageErrors(t *testing.T) {
 		{"login without flags", []string{"login"}, "--profile and --id"},
 		{"unknown profile", []string{"login", "--profile", "nope", "--id", "a"}, "unknown profile"},
 		{"bad id", []string{"add-key", "--profile", "claude_code", "--id", "a/b"}, "invalid account ID"},
-		{"claude has no login aicli can drive", []string{"login", "--profile", "claude_code", "--id", "a"}, "no login aicli can drive"},
+		{"antigravity has no login aicli can drive", []string{"login", "--profile", "antigravity", "--id", "a"}, "no login aicli can drive"},
 		{"antigravity has no login", []string{"login", "--profile", "antigravity", "--id", "a"}, "no login aicli can drive"},
 		{"antigravity takes no key", []string{"add-key", "--profile", "antigravity", "--id", "a"}, "takes no API key"},
 		{"foreign env name", []string{"add-key", "--profile", "claude_code", "--id", "a", "--env-name", "PATH"}, "not a credential variable"},
 		{"import-dir without dir", []string{"import-dir", "--profile", "openai_codex", "--id", "a"}, "--dir must be an absolute path"},
 		{"import-dir relative", []string{"import-dir", "--profile", "openai_codex", "--id", "a", "--dir", "x"}, "--dir must be an absolute path"},
-		{"import-dir without login files", []string{"import-dir", "--profile", "antigravity", "--id", "a", "--dir", "/x"}, "no login files"},
+		{"import-dir with a missing login file", []string{"import-dir", "--profile", "antigravity", "--id", "a", "--dir", "/x"}, "login file"},
 		{"enable without id", []string{"enable"}, "--id is required"},
 		{"remove without id", []string{"remove"}, "--id is required"},
 		{"check without id", []string{"check"}, "--id is required"},
@@ -539,5 +539,75 @@ func TestDefaultStoreIsUnderHome(t *testing.T) {
 	runCommand(context.Background(), []string{"list"}, strings.NewReader(""), &r.out, &r.errOut, d)
 	if got != "/srv/accounts" {
 		t.Errorf("store from the environment = %q", got)
+	}
+}
+
+// --replace changes the login only: a setting the command line does not name keeps its value.
+func TestReplaceKeepsSettingsNotNamed(t *testing.T) {
+	r := newRig(t)
+	r.stdin = apiKey
+	if code := r.run("add-key", "--profile", "claude_code", "--id", "k", "--priority", "3", "--models", "m1,m2", "--max-concurrent", "4"); code != exitOK {
+		t.Fatal(r.errOut.String())
+	}
+	r.stdin = "another-key-value-1234"
+	if code := r.run("add-key", "--profile", "claude_code", "--id", "k", "--replace"); code != exitOK {
+		t.Fatal(r.errOut.String())
+	}
+	acc, creds := r.get("k")
+	if acc.Priority != 3 || len(acc.Models) != 2 || acc.MaxConcurrent != 4 || creds.Env["ANTHROPIC_API_KEY"] != "another-key-value-1234" {
+		t.Errorf("account = %+v, creds = %+v", acc, creds)
+	}
+	r.stdin = "third-key-value-12345"
+	if code := r.run("add-key", "--profile", "claude_code", "--id", "k", "--replace", "--priority", "0", "--models", "m9"); code != exitOK {
+		t.Fatal(r.errOut.String())
+	}
+	if acc, _ := r.get("k"); acc.Priority != 0 || len(acc.Models) != 1 || acc.Models[0] != "m9" || acc.MaxConcurrent != 4 {
+		t.Errorf("an explicit flag must win, even a zero one: %+v", acc)
+	}
+}
+
+// encrypt rewrites a plaintext store encrypted when a passphrase file is set, and refuses
+// (usage error, nothing touched) when it is not.
+func TestEncryptCommand(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "accounts")
+	pass := filepath.Join(t.TempDir(), "pass")
+	if err := os.WriteFile(pass, []byte("a passphrase\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	d := defaultDeps()
+	d.home = func() (string, error) { return t.TempDir(), nil }
+	d.getenv = os.Getenv
+	d.isTerminal = func(io.Reader) bool { return false }
+	do := func(stdin string, args ...string) int {
+		out.Reset()
+		errOut.Reset()
+		return runCommand(context.Background(), append([]string{"--store", dir}, args...), strings.NewReader(stdin), &out, &errOut, d)
+	}
+	if code := do(apiKey, "add-key", "--profile", "claude_code", "--id", "k"); code != exitOK {
+		t.Fatalf("add-key: %s", errOut.String())
+	}
+	if code := do("", "encrypt"); code != exitUsageErr || !strings.Contains(errOut.String(), filestore.PassphraseFileEnv) {
+		t.Errorf("without a passphrase file: exit %d, %q", code, errOut.String())
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "k.json")); !strings.Contains(string(raw), apiKey) {
+		t.Fatal("a refused encrypt changed the record")
+	}
+	t.Setenv(filestore.PassphraseFileEnv, pass)
+	if code := do("", "encrypt"); code != exitOK || !strings.Contains(out.String(), "encrypted 1 record") {
+		t.Fatalf("encrypt: exit %d, %q, %q", code, out.String(), errOut.String())
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "k.json")); strings.Contains(string(raw), apiKey) || !strings.HasPrefix(string(raw), "AICLIENC1\n") {
+		t.Error("the record is not encrypted")
+	}
+	if code := do("", "list"); code != exitOK || !strings.Contains(out.String(), "k ") {
+		t.Errorf("list with the passphrase: exit %d, %q", code, out.String())
+	}
+	if code := do("", "encrypt"); code != exitOK || !strings.Contains(out.String(), "encrypted 0 record") {
+		t.Errorf("second encrypt: %q", out.String())
+	}
+	t.Setenv(filestore.PassphraseFileEnv, "")
+	if code := do("", "list"); code == exitOK || strings.Contains(out.String()+errOut.String(), apiKey) {
+		t.Errorf("list without the passphrase: exit %d, %q %q", code, out.String(), errOut.String())
 	}
 }

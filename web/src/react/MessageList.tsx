@@ -1,5 +1,6 @@
 "use client";
 
+import { useLayoutEffect, useRef } from "react";
 import { failureMessage, type TurnUsage, type TurnView } from "./model";
 
 const pre = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
@@ -9,8 +10,25 @@ const pre = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
  * never interpreted as HTML or markdown.
  */
 export function MessageList({ turns, className }: { turns: readonly TurnView[]; className?: string }) {
+  const log = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const el = log.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight - el.clientHeight;
+  }, [turns]);
+
   return (
-    <div role="log" aria-live="polite" aria-relevant="additions text" aria-label="Conversation" className={cls("aicli-messages", className)}>
+    <div
+      ref={log}
+      role="log"
+      aria-live="polite"
+      aria-relevant="additions text"
+      aria-label="Conversation"
+      className={cls("aicli-messages", className)}
+      onScroll={({ currentTarget: el }) => {
+        follow.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+      }}
+    >
       {turns.map((t) => (
         <article key={t.id} className="aicli-turn" data-status={t.status}>
           {t.user !== undefined && (

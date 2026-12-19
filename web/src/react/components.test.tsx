@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +29,26 @@ const history = [
 ];
 
 describe("<Conversation>", () => {
+  it("follows new output unless the reader has scrolled up", async () => {
+    const { server } = mount();
+    await open();
+    const log = screen.getByRole("log");
+    Object.defineProperties(log, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+    act(() => server.push(ev(1, "assistant.text", { text: "first" })));
+    await screen.findByText("first");
+    expect(log.scrollTop).toBe(400);
+    log.scrollTop = 50;
+    fireEvent.scroll(log);
+    act(() => server.push(ev(2, "assistant.text", { text: " second" })));
+    await screen.findByText("first second");
+    expect(log.scrollTop).toBe(50);
+    log.scrollTop = 399;
+    fireEvent.scroll(log);
+    act(() => server.push(ev(3, "assistant.text", { text: " third" })));
+    await screen.findByText("first second third");
+    expect(log.scrollTop).toBe(400);
+  });
+
   it("shows the history the stream replays", async () => {
     mount({ history });
     await screen.findByText("hello there");

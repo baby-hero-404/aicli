@@ -28,4 +28,3 @@ func makeStdinRaw() func() {
 	}
 	return func() { _ = unix.IoctlSetTermios(fd, unix.TCSETS, orig) }
 }
-

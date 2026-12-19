@@ -41,9 +41,9 @@ func probes(rt *sandboxmock.Runtime) (n int) {
 }
 
 func TestRun_PinnedVersionIsVerifiedBeforeTheRun(t *testing.T) {
-	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.0\n"}, {Stdout: "ok"}}}
-	if _, err := (&Runner{Runtime: rt}).Run(context.Background(), codexNoToolsReq(t)); err != nil {
-		t.Fatal(err)
+	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli 0.179.0\n"}, {Stdout: `{"type":"turn.completed"}`}}}
+	if res, err := (&Runner{Runtime: rt}).Run(context.Background(), codexNoToolsReq(t)); err != nil || res.ToolVersions["codex"] != "0.179.0" {
+		t.Fatalf("pinned result = %+v, err = %v", res, err)
 	}
 	reqs := rt.Requests()
 	if len(reqs) != 2 {
@@ -63,8 +63,8 @@ func TestRun_PinnedVersionMismatchStopsBeforeTheStdin(t *testing.T) {
 	for name, probe := range map[string]*sandbox.CommandResult{
 		"other version": {Stdout: "codex-cli 0.178.0"},
 		"unparsable":    {Stdout: "codex dev build"},
-		"nonzero exit":  {Stdout: "codex-cli 0.177.0", ExitCode: 127},
-		"killed":        {Stdout: "codex-cli 0.177.0", Killed: true, KillReason: sandbox.KillReasonOutputLimit},
+		"nonzero exit":  {Stdout: "codex-cli 0.179.0", ExitCode: 127},
+		"killed":        {Stdout: "codex-cli 0.179.0", Killed: true, KillReason: sandbox.KillReasonOutputLimit},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{probe}}
@@ -80,7 +80,7 @@ func TestRun_PinnedVersionMismatchStopsBeforeTheStdin(t *testing.T) {
 }
 
 func TestRun_PinnedVersionCacheFollowsTheBinaryIdentity(t *testing.T) {
-	inner := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.0"}, {Stdout: "ok"}, {Stdout: "ok"}, {Stdout: "codex-cli 0.178.0"}}}
+	inner := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli 0.179.0"}, {Stdout: "ok"}, {Stdout: "ok"}, {Stdout: "codex-cli 0.178.0"}}}
 	rt := &resolverRuntime{Runtime: inner}
 	rt.id.Store("file-v1")
 	runner := &Runner{Runtime: rt}
@@ -104,7 +104,7 @@ func TestRun_PinnedVersionCacheFollowsTheBinaryIdentity(t *testing.T) {
 	}
 	// An empty identity means nothing may be cached.
 	rt.id.Store("")
-	inner.Results = []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.0"}, {Stdout: "ok"}}
+	inner.Results = []*sandbox.CommandResult{{Stdout: "codex-cli 0.179.0"}, {Stdout: "ok"}}
 	before := probes(inner)
 	_ = run()
 	_ = run()
@@ -114,7 +114,7 @@ func TestRun_PinnedVersionCacheFollowsTheBinaryIdentity(t *testing.T) {
 }
 
 func TestRun_RuntimeWithoutResolverProbesEveryCall(t *testing.T) {
-	v, ok := &sandbox.CommandResult{Stdout: "codex-cli 0.177.0"}, &sandbox.CommandResult{Stdout: "ok"}
+	v, ok := &sandbox.CommandResult{Stdout: "codex-cli 0.179.0"}, &sandbox.CommandResult{Stdout: "ok"}
 	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{v, ok, v, ok, v, ok}}
 	runner := &Runner{Runtime: rt}
 	for i := 0; i < 3; i++ {

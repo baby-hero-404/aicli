@@ -40,12 +40,16 @@ func NewCapture(keep, max int64, onExceed func()) *Capture {
 // Write implements io.Writer.
 func (c *Capture) Write(p []byte) (int, error) {
 	c.mu.Lock()
-	c.total += int64(len(p))
+	written := len(p)
 	fire := false
-	if c.max > 0 && c.total > c.max && !c.exceeded {
+	if c.max > 0 && int64(written) > c.max-c.total {
+		// Continue draining the pipe during teardown without retaining any
+		// bytes past the hard limit.
+		p = p[:c.max-c.total]
+		fire = !c.exceeded
 		c.exceeded = true
-		fire = true
 	}
+	c.total += int64(len(p))
 	rest := p
 	if c.unbound {
 		c.head = append(c.head, rest...)
@@ -65,7 +69,7 @@ func (c *Capture) Write(p []byte) (int, error) {
 	if fire && c.onExceed != nil {
 		c.onExceed()
 	}
-	return len(p), nil
+	return written, nil
 }
 
 // String returns what was kept, with a marker where bytes were dropped.
@@ -91,6 +95,9 @@ func (c *Capture) String() string {
 func (c *Capture) Truncated() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.exceeded {
+		return true
+	}
 	if c.unbound {
 		return false
 	}

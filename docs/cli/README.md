@@ -13,7 +13,7 @@ before copying flags into a deployment.
 ## Running with aicli
 
 The [base image](../../docker/base/Dockerfile) pins its CLI versions (`claude`
-`2.1.312`, `codex` `0.165.0`, `agy` `1.4.10`). A runtime wrapped by the
+`2.1.353`, `codex` `0.179.0`, `agy` `1.6.1`). A runtime wrapped by the
 [toolchain](../cli-toolchain.md) can override those versions with read-only
 mounts. The current vendor release is not necessarily compatible with the
 built-in profile: check its arguments, authentication, output schema and resume
@@ -29,10 +29,10 @@ invocation contract cannot safely serve both:
 | **Sandboxed agentic / eval** ([`aicli-run`](../aicli-run.md), [conversation](../conversation.md)) | Coding tasks, repository reviews, multi-turn sessions with tools | Run inside a Docker container with narrowly scoped permissions. Keep `stdout` (JSON/JSONL events) separate from `stderr` (diagnostics). Bind `--session-dir` to a single `(profile, account)` pair; never resume a vendor session under a different account. |
 | **Strict one-shot text** ([host runtime](../host-runtime.md#one-shot-text-input) or container `*_notools`) | Pure text or schema-guided JSON generation with zero tool or MCP access | Pipe the prompt once on `stdin` and close `stdin` on EOF (`PromptViaStdin: true`). Use a fresh empty workspace and private `HOME` per turn with no `--session-dir` or resume. Never merge `2>&1` into the `stdout` parser. Require an exact CLI version pin plus canary verification in a decoy workspace that tools, hooks and MCP cannot load. |
 
-| Entry point | Current status (`v0.3.3`) |
+| Entry point | v0.4 implementation |
 | --- | --- |
-| [`aicli-run`](../aicli-run.md) | Runs one turn in Docker with explicit vendor arguments after `--` and injects only the profile's declared `CredentialFiles` (`openai_codex` today). |
-| [Conversation integration](../conversation.md) | Streams normalized events via `Request.OnEvent` (currently wired for `antigravity` and `antigravity_notools` only) and manages multi-turn state. |
+| [`aicli-run`](../aicli-run.md) | Runs one turn in Docker with a file login, an allowed environment key, or an account lease. |
+| [Conversation integration](../conversation.md) | Streams normalized events via `Request.OnEvent` for Antigravity, Codex and Claude Code and manages multi-turn state. |
 | [Host runtime](../host-runtime.md) | Runs without container isolation; refuses profiles unless marked `NoTools` (or `AllowTools: true`). Only use `_notools` profiles whose exact binary version has been proven tool-free. |
 
 Without `PromptViaStdin: true`, the standard [profiles](../../profile/profile.go)

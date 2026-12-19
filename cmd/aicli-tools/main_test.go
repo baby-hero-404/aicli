@@ -251,3 +251,10 @@ func TestVerifyNoTools_NoAnswerIsAFailure(t *testing.T) {
 		t.Errorf("err = %v, output:\n%s", err, b.String())
 	}
 }
+
+func TestMissingCommandIsAUsageError(t *testing.T) {
+	var b strings.Builder
+	if err := run(context.Background(), []string{"--root", t.TempDir()}, &b, noRuntime); !errors.Is(err, errUsage) {
+		t.Errorf("err = %v, want a usage error (exit 2)", err)
+	}
+}

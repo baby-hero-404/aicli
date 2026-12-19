@@ -8,6 +8,7 @@ import (
 
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 // resultSchemaVersion is run.json's schema_version.
@@ -47,24 +48,29 @@ func (e *eventLog) Close() error {
 	return e.f.Close()
 }
 
+type resultMount struct {
+	Host      string `json:"host"`
+	Container string `json:"container"`
+}
+
 // resultFile is run.json. It never holds credential content, only the names of the files read.
 type resultFile struct {
 	SchemaVersion        int               `json:"schema_version"`
 	Profile              string            `json:"profile"`
 	Argv                 []string          `json:"argv,omitempty"`
-	ErrorKind            string            `json:"error_kind,omitempty"`
+	ErrorKind            string            `json:"error_kind"`
 	TurnCompleted        bool              `json:"turn_completed"`
-	SessionID            string            `json:"session_id,omitempty"`
-	Model                string            `json:"model,omitempty"`
-	AccountID            string            `json:"account_id,omitempty"`
+	SessionID            string            `json:"session_id"`
+	Model                string            `json:"model"`
+	AccountID            string            `json:"account_id"`
 	ToolsDenied          int               `json:"tools_denied"`
 	SkippedLines         int               `json:"skipped_lines"`
-	Image                string            `json:"image,omitempty"`
-	NetworkMode          string            `json:"network_mode,omitempty"`
-	EnvNames             []string          `json:"env_names,omitempty"`
-	CredentialEnv        []string          `json:"credential_env,omitempty"`
-	ExecutedToolVersions map[string]string `json:"executed_tool_versions,omitempty"`
-	Telemetry            *run.Telemetry    `json:"telemetry,omitempty"`
+	Image                sandbox.ImageInfo `json:"image"`
+	NetworkMode          string            `json:"network_mode"`
+	EnvNames             []string          `json:"env_names"`
+	CredentialEnv        []string          `json:"credential_env"`
+	ExecutedToolVersions map[string]string `json:"executed_tool_versions"`
+	Telemetry            *run.Telemetry    `json:"telemetry"`
 	Command              string            `json:"command,omitempty"`
 	ExitCode             int               `json:"exit_code"`
 	Success              bool              `json:"success"`
@@ -76,7 +82,7 @@ type resultFile struct {
 	LoopKilled           bool              `json:"loop_killed"`
 	AwaitingInput        bool              `json:"awaiting_input"`
 	DurationMS           int64             `json:"duration_ms"`
-	ReadOnlyMounts       map[string]string `json:"read_only_mounts,omitempty"`
+	ReadOnlyMounts       []resultMount     `json:"read_only_mounts"`
 	ToolVersions         map[string]string `json:"tool_versions"`
 	CredentialFiles      []string          `json:"credential_files"`
 	WroteBack            string            `json:"wrote_back"`
@@ -128,10 +134,17 @@ func (t *traceWriter) Write(p []byte) (int, error) {
 		t.emit(t.pending[:i+1])
 		t.pending = append([]byte(nil), t.pending[i+1:]...)
 	}
-	if len(t.pending) > traceHoldMax {
-		cut := len(t.pending) - traceHoldTail
-		for cut < len(t.pending) && t.pending[cut]&0xC0 == 0x80 {
-			cut++
+	tail := traceHoldTail
+	if len(t.s.secrets) > 0 {
+		tail = max(tail, len(t.s.secrets[0]))
+	}
+	if len(t.pending) > max(traceHoldMax, 2*tail) {
+		// Redact across the boundary before splitting. An unfinished secret
+		// fits in the retained suffix, even for long opaque credentials.
+		t.pending = []byte(t.s.Scrub(string(t.pending)))
+		cut := max(0, len(t.pending)-tail)
+		for cut > 0 && t.pending[cut]&0xC0 == 0x80 {
+			cut--
 		}
 		t.emit(t.pending[:cut])
 		t.pending = append([]byte(nil), t.pending[cut:]...)
