@@ -109,13 +109,9 @@ func TestRunnerGuardrail(t *testing.T) {
 		t.Error("a refused setup snippet ran")
 	}
 
-	// claude_code_notools carries no pinned version until it has been proven against a release.
-	cp, _ := profile.Lookup("claude_code_notools")
-	_, err = runner.Run(context.Background(), run.Request{
-		Profile: "claude_code_notools", Command: cp.Command, Args: cp.Args, Prompt: "p", PromptViaStdin: true,
-		Workspace: t.TempDir(), TaskID: "g2",
-	})
-	if !errors.Is(err, ErrToolsNotAllowed) || !strings.Contains(err.Error(), "pinned") {
+	// An unpinned NoTools profile must be refused by the host gate.
+	unpinned := &Runtime{cfg: Config{RunRoot: t.TempDir()}}
+	if err := unpinned.gateBinaryProfile(context.Background(), sandbox.CommandRequest{Profile: "unpinned_notools", Command: []string{"claude"}}, profile.Profile{Command: "claude", NoTools: true}, true); !errors.Is(err, ErrToolsNotAllowed) || !strings.Contains(err.Error(), "pinned") {
 		t.Errorf("unpinned profile: err = %v", err)
 	}
 }
@@ -175,13 +171,25 @@ func writeFakeCLIs(t *testing.T) string {
 printf '%s\n' "$@" > "$OUT/args"
 cat > "$OUT/input"
 `
-	for _, name := range []string{"claude", "agy"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(record), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte(record), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	setFakeCodexVersion(t, dir, "0.179.0")
+	setFakeClaudeVersion(t, dir, "2.1.348")
+	setFakeCodexVersion(t, dir, "0.177.3")
 	return dir
+}
+
+// setFakeClaudeVersion replaces the fake claude with one reporting version, like
+// setFakeCodexVersion, and answers a turn with a successful result event.
+func setFakeClaudeVersion(t *testing.T, dir, version string) {
+	t.Helper()
+	script := `#!/bin/sh
+if [ "$1" = --version ]; then echo "` + version + ` (Claude Code)"; exit 0; fi
+printf '%s\n' "$@" > "$OUT/args"
+cat > "$OUT/input"
+echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s"}'
+`
+	writeFakeBinary(t, filepath.Join(dir, "claude"), script, version)
 }
 
 // setFakeCodexVersion replaces the fake codex with one reporting version. The file is a new one
@@ -197,7 +205,13 @@ printf '%s\n' "$@" > "$OUT/args"
 cat > "$OUT/input"
 echo '{"type":"turn.completed"}'
 `
-	path := filepath.Join(dir, "codex")
+	writeFakeBinary(t, filepath.Join(dir, "codex"), script, version)
+}
+
+// writeFakeBinary writes script as a new file with a later modification time, like an upgrade in
+// place, so cached version answers go stale.
+func writeFakeBinary(t *testing.T, path, script, version string) {
+	t.Helper()
 	_ = os.Remove(path)
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -269,7 +283,7 @@ func TestRunnerNoToolsStdin(t *testing.T) {
 			setFakeCodexVersion(t, bin, "0.178.0")
 			req.Env["OUT"] = t.TempDir()
 			res, err = runner.Run(t.Context(), req)
-			if !errors.Is(err, run.ErrVersionMismatch) || !strings.Contains(err.Error(), "0.179.0") {
+			if !errors.Is(err, run.ErrVersionMismatch) || !strings.Contains(err.Error(), "0.177.3") {
 				t.Fatalf("unverified Codex version: %+v, %v", res, err)
 			}
 			if _, err := os.Stat(filepath.Join(req.Env["OUT"], "input")); !os.IsNotExist(err) {
@@ -285,7 +299,7 @@ func TestRunnerNoToolsStdin(t *testing.T) {
 			if err := os.Mkdir(state, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			setFakeCodexVersion(t, bin, "0.179.0")
+			setFakeCodexVersion(t, bin, "0.177.3")
 			req.Env["OUT"] = out
 			if res, err := runner.Run(t.Context(), req); err != nil || !res.Success {
 				t.Fatalf("run with a pre-existing .aicli: %+v, %v", res, err)
@@ -294,6 +308,37 @@ func TestRunnerNoToolsStdin(t *testing.T) {
 				t.Fatalf("removed a pre-existing state directory: %v", err)
 			}
 		})
+	}
+}
+
+// claude_code_notools is host-eligible only through its pin: the pinned binary runs and gets the
+// prompt on stdin, any other release is refused before it receives one.
+func TestRunnerClaudeNoToolsIsPinned(t *testing.T) {
+	bin := writeFakeCLIs(t)
+	runner := &run.Runner{Runtime: newRuntime(t, guarded, func(c *Config) { c.PATH = bin + ":" + defaultPATH })}
+	p, ok := profile.Lookup("claude_code_notools")
+	if !ok || p.PinnedVersion != "2.1.348" {
+		t.Fatalf("claude_code_notools = %+v, %v", p, ok)
+	}
+	out := t.TempDir()
+	req := run.Request{
+		Profile: "claude_code_notools", Command: p.Command, Args: p.Args, Prompt: "hello", PromptViaStdin: true,
+		Workspace: t.TempDir(), TaskID: "claude-pin", Env: map[string]string{"OUT": out},
+	}
+	if res, err := runner.Run(t.Context(), req); err != nil || !res.Success {
+		t.Fatalf("pinned claude: %+v, %v", res, err)
+	}
+	if input, err := os.ReadFile(filepath.Join(out, "input")); err != nil || string(input) != "hello" {
+		t.Fatalf("stdin = %q, %v", input, err)
+	}
+
+	setFakeClaudeVersion(t, bin, "2.1.353")
+	req.Env["OUT"] = t.TempDir()
+	if _, err := runner.Run(t.Context(), req); !errors.Is(err, run.ErrVersionMismatch) || !strings.Contains(err.Error(), "2.1.348") {
+		t.Fatalf("other claude release: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(req.Env["OUT"], "input")); !os.IsNotExist(err) {
+		t.Fatal("an unpinned claude received a prompt")
 	}
 }
 
@@ -349,7 +394,7 @@ func TestRunner_RefusesUnprovenAntigravityNoTools(t *testing.T) {
 func TestGate_VersionProbeMustExitCleanly(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "codex")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'codex-cli 0.179.0'\nexit 3\n"), 0o755); err != nil {
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'codex-cli 0.177.3'\nexit 3\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	rt := newRuntime(t, func(c *Config) { c.PATH = dir + ":" + defaultPATH })

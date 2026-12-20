@@ -89,7 +89,7 @@ must resume it.
 ## Running with aicli
 
 - **Version mismatch to watch:** [`docker/base/Dockerfile`](../../docker/base/Dockerfile)
-  currently pins `@openai/codex@0.179.0`.
+  currently pins `@openai/codex@0.177.3`.
   - [`openai_codex`](../../profile/profile.go) defaults to
     `codex exec --dangerously-bypass-approvals-and-sandbox …` (the container is the sandbox).
     `--full-auto` was removed from Codex (rejected by `0.179.0`). The adapter supports `Request.OnEvent` and `ResumeSessionID`.
@@ -99,10 +99,10 @@ must resume it.
     is set (scrubbing `auth.json` out of `--session-dir` before and after each
     turn).
 - **Strict text-only mode ([`openai_codex_notools`](../host-runtime.md#one-shot-text-input)):**
-  requires **`codex-cli 0.179.0`** (checked before the prompt is sent), `PromptViaStdin: true` (`-`), no persistent
+  requires **`codex-cli 0.177.3`** (checked before the prompt is sent), `PromptViaStdin: true` (`-`), no persistent
   session state, and a private `catalog.json` supplied by `run.Runner` that
   strips shell, patch and experimental tools. Recheck the effective tool list in
-  a decoy workspace before upgrading past `0.179.0`.
+  a decoy workspace before upgrading past `0.177.3`.
 
 Upstream: [installation and releases](https://github.com/openai/codex#quickstart),
 [non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode),

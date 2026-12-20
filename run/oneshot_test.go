@@ -16,6 +16,10 @@ import (
 
 func claudeOK(t *testing.T) string { return streamFixture(t, "claude", "synthetic-text.jsonl") }
 
+func claudeProbe() *sandbox.CommandResult {
+	return &sandbox.CommandResult{Stdout: "2.1.348 (Claude Code)"}
+}
+
 func oneShot(t *testing.T, results []*sandbox.CommandResult, req OneShotRequest) (*OneShotResult, error, *sandboxmock.Runtime) {
 	t.Helper()
 	rt := &sandboxmock.Runtime{Results: results}
@@ -24,7 +28,7 @@ func oneShot(t *testing.T, results []*sandbox.CommandResult, req OneShotRequest)
 }
 
 func TestOneShot_Success(t *testing.T) {
-	res, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: claudeOK(t)}}, OneShotRequest{
+	res, err, rt := oneShot(t, []*sandbox.CommandResult{claudeProbe(), {Stdout: claudeOK(t)}}, OneShotRequest{
 		Profile: "claude_code_notools", Prompt: "secret prompt text",
 		CredentialFiles: map[string]string{".claude/.credentials.json": `{"token":"opaque-token-value-123"}`},
 	})
@@ -37,7 +41,7 @@ func TestOneShot_Success(t *testing.T) {
 	if res.Duration <= 0 {
 		t.Errorf("Duration = %v", res.Duration)
 	}
-	got := rt.Requests()[0]
+	got := rt.Requests()[1]
 	if string(got.Stdin) != "secret prompt text" || !got.StructuredStdout || got.MaxOutputBytes != DefaultOneShotMaxOutput ||
 		got.Timeout != DefaultOneShotTimeout || !strings.HasPrefix(got.TaskID, "oneshot-") || got.Profile != "claude_code_notools" {
 		t.Errorf("request = %+v", got)
@@ -129,7 +133,7 @@ func TestOneShot_FailureKindsUseASmallFixedVocabulary(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			res, err, _ := oneShot(t, []*sandbox.CommandResult{tc.result}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
+			res, err, _ := oneShot(t, []*sandbox.CommandResult{claudeProbe(), tc.result}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
 			if err != nil || res.Success || res.ErrorKind != tc.kind || res.SafeError == "" {
 				t.Fatalf("OneShot = %+v, %v, want kind %q", res, err, tc.kind)
 			}
@@ -141,7 +145,7 @@ func TestOneShot_FailureKindsUseASmallFixedVocabulary(t *testing.T) {
 }
 
 func TestOneShot_RetryAfterFromTheCLIsReset(t *testing.T) {
-	res, err, _ := oneShot(t, []*sandbox.CommandResult{{Stderr: "usage limit reached, try again in 30 minutes", ExitCode: 1}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
+	res, err, _ := oneShot(t, []*sandbox.CommandResult{claudeProbe(), {Stderr: "usage limit reached, try again in 30 minutes", ExitCode: 1}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
 	if err != nil || res.ErrorKind != ErrorKindQuota {
 		t.Fatalf("OneShot = %+v, %v", res, err)
 	}
@@ -153,7 +157,7 @@ func TestOneShot_RetryAfterFromTheCLIsReset(t *testing.T) {
 }
 
 func TestOneShot_ToolEventsFailTheCall(t *testing.T) {
-	res, err, _ := oneShot(t, []*sandbox.CommandResult{{Stdout: streamFixture(t, "claude", "synthetic-denied.jsonl")}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
+	res, err, _ := oneShot(t, []*sandbox.CommandResult{claudeProbe(), {Stdout: streamFixture(t, "claude", "synthetic-denied.jsonl")}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
 	if err != nil || res.Success || res.ErrorKind != ErrorKindError || !strings.Contains(res.SafeError, "tool") {
 		t.Errorf("a tool event in a no-tools run: %+v, %v", res, err)
 	}
@@ -161,7 +165,7 @@ func TestOneShot_ToolEventsFailTheCall(t *testing.T) {
 
 func TestOneShot_EmptyFinalMessageFails(t *testing.T) {
 	out := `{"type":"system","subtype":"init","session_id":"s"}` + "\n" + `{"type":"result","subtype":"success","is_error":false,"session_id":"s"}` + "\n"
-	res, err, _ := oneShot(t, []*sandbox.CommandResult{{Stdout: out}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
+	res, err, _ := oneShot(t, []*sandbox.CommandResult{claudeProbe(), {Stdout: out}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
 	if err != nil || res.Success || res.SafeError != "empty final message" || res.ErrorKind != ErrorKindError {
 		t.Errorf("OneShot = %+v, %v", res, err)
 	}
@@ -170,6 +174,9 @@ func TestOneShot_EmptyFinalMessageFails(t *testing.T) {
 type deadlineRuntime struct{ *sandboxmock.Runtime }
 
 func (d deadlineRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox.CommandResult, error) {
+	if req.InternalProbe {
+		return claudeProbe(), nil
+	}
 	<-ctx.Done()
 	return &sandbox.CommandResult{Killed: true}, ctx.Err()
 }
@@ -202,7 +209,7 @@ func TestOneShot_CredentialDirIsReadNotMounted(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".codex", "auth.json"), []byte(`{"a":"opaque-login-value-xyz"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli 0.179.0"}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}}, OneShotRequest{Profile: "openai_codex_notools", Prompt: "x", CredentialDir: dir})
+	res, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.3"}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}}, OneShotRequest{Profile: "openai_codex_notools", Prompt: "x", CredentialDir: dir})
 	if err != nil || !res.Success {
 		t.Fatalf("OneShot = %+v, %v", res, err)
 	}
@@ -218,7 +225,7 @@ func TestOneShot_CredentialValuesAreRedactedFromTheMessage(t *testing.T) {
 	out := `{"type":"system","subtype":"init","session_id":"s"}` + "\n" +
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"the token is ` + token + `"}]}}` + "\n" +
 		`{"type":"result","subtype":"success","is_error":false,"session_id":"s"}` + "\n"
-	res, err, _ := oneShot(t, []*sandbox.CommandResult{{Stdout: out}}, OneShotRequest{
+	res, err, _ := oneShot(t, []*sandbox.CommandResult{claudeProbe(), {Stdout: out}}, OneShotRequest{
 		Profile: "claude_code_notools", Prompt: "x", CredentialEnv: map[string]string{"ANTHROPIC_API_KEY": token},
 	})
 	if err != nil || !res.Success || strings.Contains(res.FinalMessage, token) {
@@ -228,7 +235,7 @@ func TestOneShot_CredentialValuesAreRedactedFromTheMessage(t *testing.T) {
 
 func TestOneShot_ModelAndSchema(t *testing.T) {
 	schema := json.RawMessage(`{ "type": "object" }`)
-	_, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli 0.179.0"}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}},
+	_, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.3"}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}},
 		OneShotRequest{Profile: "openai_codex_notools", Prompt: "x", Model: "gpt-x-1", OutputSchema: schema})
 	if err != nil {
 		t.Fatal(err)
@@ -239,11 +246,11 @@ func TestOneShot_ModelAndSchema(t *testing.T) {
 		t.Errorf("command = %s", got)
 	}
 	// claude takes the schema inline.
-	_, err, rt = oneShot(t, []*sandbox.CommandResult{{Stdout: claudeOK(t)}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x", OutputSchema: schema})
+	_, err, rt = oneShot(t, []*sandbox.CommandResult{claudeProbe(), {Stdout: claudeOK(t)}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x", OutputSchema: schema})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(rt.Requests()[0].Command, " "); !strings.Contains(got, `--json-schema {"type":"object"}`) {
+	if got := strings.Join(rt.Requests()[1].Command, " "); !strings.Contains(got, `--json-schema {"type":"object"}`) {
 		t.Errorf("command = %s", got)
 	}
 }

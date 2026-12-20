@@ -32,10 +32,14 @@ var versionToken = regexp.MustCompile(`\d+\.\d+\.\d+`)
 // place is noticed. It is not a defence against another process of the same user replacing the
 // file between this check and the run: the path is looked up again when the run starts. A run aicli starts for that very check (InternalProbe) is let through.
 func (r *Runtime) gateBinary(ctx context.Context, req sandbox.CommandRequest) error {
+	p, ok := profile.Lookup(req.Profile)
+	return r.gateBinaryProfile(ctx, req, p, ok)
+}
+
+func (r *Runtime) gateBinaryProfile(ctx context.Context, req sandbox.CommandRequest, p profile.Profile, ok bool) error {
 	if r.cfg.AllowTools {
 		return nil
 	}
-	p, ok := profile.Lookup(req.Profile)
 	if !ok || !p.NoTools {
 		return fmt.Errorf("%w: profile %q (set Config.AllowTools to run it unconfined)", ErrToolsNotAllowed, req.Profile)
 	}

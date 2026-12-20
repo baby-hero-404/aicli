@@ -13,7 +13,7 @@ before copying flags into a deployment.
 ## Running with aicli
 
 The [base image](../../docker/base/Dockerfile) pins its CLI versions (`claude`
-`2.1.353`, `codex` `0.179.0`, `agy` `1.6.1`). A runtime wrapped by the
+`2.1.348`, `codex` `0.177.3`, `agy` `1.6.1`). A runtime wrapped by the
 [toolchain](../cli-toolchain.md) can override those versions with read-only
 mounts. The current vendor release is not necessarily compatible with the
 built-in profile: check its arguments, authentication, output schema and resume

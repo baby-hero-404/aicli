@@ -12,8 +12,8 @@ ARG NODE_IMAGE=node:24-bookworm-slim@sha256:a5f4366e834695d5f363b920c104953a535d
 FROM ${NODE_IMAGE}
 
 # Agent CLI versions are pinned: a surprise upgrade must never change behavior silently.
-ARG CLAUDE_CODE_VERSION=2.1.353
-ARG CODEX_VERSION=0.179.0
+ARG CLAUDE_CODE_VERSION=2.1.348
+ARG CODEX_VERSION=0.177.3
 # UID/GID of the agent user. Match the host user that owns bind-mounted workspaces to avoid
 # permission errors (the Makefile passes the invoking user's IDs).
 ARG USER_UID=1000

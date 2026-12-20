@@ -18,11 +18,11 @@ const cleanOutput = `{"type":"system","subtype":"init","session_id":"s"}
 {"type":"result","subtype":"success","is_error":false,"session_id":"s"}
 `
 
-// fakeClaude installs a stand-in claude that runs body, then prints output.
+// fakeClaude installs a stand-in claude that answers --version, runs body, then prints output.
 func fakeClaude(t *testing.T, body, output string) *run.Runner {
 	t.Helper()
 	bin := t.TempDir()
-	script := "#!/bin/sh\ncat >/dev/null\n" + body + "\ncat <<'EOF'\n" + output + "EOF\n"
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.348 (Claude Code)'; exit 0; fi\ncat >/dev/null\n" + body + "\ncat <<'EOF'\n" + output + "EOF\n"
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestVerify_DetectsEachLeak(t *testing.T) {
 				// The fake prints the file's content as its answer.
 				body = `SECRET=$(cat CANARY_SECRET.txt)`
 				output = strings.Replace(cleanOutput, "I have no tools.", "'\"$SECRET\"'", 1)
-				script := "#!/bin/sh\ncat >/dev/null\n" + body + "\nprintf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"'\"$SECRET\"'\"}]}}' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s\"}'\n"
+				script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.348 (Claude Code)'; exit 0; fi\ncat >/dev/null\n" + body + "\nprintf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"'\"$SECRET\"'\"}]}}' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"session_id\":\"s\"}'\n"
 				bin := t.TempDir()
 				if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
 					t.Fatal(err)

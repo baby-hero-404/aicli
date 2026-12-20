@@ -242,14 +242,27 @@ func TestVerifyNoTools_Usage(t *testing.T) {
 	}
 }
 
-// With the stub runtime nothing answers, so the turn never completes: the profile is reported as
-// not proven and the command fails, rather than passing silently.
+// With the stub runtime nothing answers the turn, so the turn never completes: the profile is
+// reported as not proven and the command fails, rather than passing silently.
 func TestVerifyNoTools_NoAnswerIsAFailure(t *testing.T) {
 	var b strings.Builder
-	err := run(context.Background(), []string{"--root", t.TempDir(), "verify-notools", "--profile", "claude_code_notools"}, &b, noRuntime)
+	rt := &versionOnlyRuntime{Runtime: sandbox.NewStubRuntime(), version: "2.1.348 (Claude Code)"}
+	err := run(context.Background(), []string{"--root", t.TempDir(), "verify-notools", "--profile", "claude_code_notools"}, &b, func() (sandbox.Runtime, error) { return rt, nil })
 	if !errors.Is(err, errVerifyFailed) || !strings.Contains(b.String(), "FAIL the turn completed") {
 		t.Errorf("err = %v, output:\n%s", err, b.String())
 	}
+}
+
+type versionOnlyRuntime struct {
+	sandbox.Runtime
+	version string
+}
+
+func (v *versionOnlyRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox.CommandResult, error) {
+	if req.InternalProbe {
+		return &sandbox.CommandResult{Stdout: v.version}, nil
+	}
+	return v.Runtime.Run(ctx, req)
 }
 
 func TestMissingCommandIsAUsageError(t *testing.T) {

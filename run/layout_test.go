@@ -129,13 +129,14 @@ func TestRun_ProfileMarker(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rt := &sandboxmock.Runtime{}
+			rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "2.1.348 (Claude Code)"}, {Stdout: "ok"}}}
 			req := notools()
 			tt.mutate(&req)
 			if _, err := (&Runner{Runtime: rt}).Run(context.Background(), req); err != nil {
 				t.Fatal(err)
 			}
-			if got := rt.Requests()[0].Profile; got != tt.want {
+			reqs := rt.Requests()
+			if got := reqs[len(reqs)-1].Profile; got != tt.want {
 				t.Errorf("Profile = %q, want %q", got, tt.want)
 			}
 		})

@@ -155,7 +155,7 @@ func exampleChecks(ctx context.Context) []checkResult {
 	add := func(name, want, got string) { rows = append(rows, checkResult{name, want, got}) }
 	const key = "demo-opaque-credential"
 	text := func(s string) *sandbox.CommandResult { return &sandbox.CommandResult{Stdout: s} }
-	probe := text("codex-cli 0.179.0")
+	probe := text("codex-cli 0.177.3")
 	ok := text(strings.Join(demoLines("openai_codex", "demo", "Done "+key, ""), "\n"))
 	for _, tc := range []struct {
 		name, want string
@@ -175,7 +175,7 @@ func exampleChecks(ctx context.Context) []checkResult {
 		if err == nil && res != nil {
 			if !res.Success {
 				got = string(res.ErrorKind)
-			} else if calls := rt.Requests(); len(calls) == 2 && res.SchemaApplied && res.FinalMessage == "Done [REDACTED]" && res.ToolVersions["codex"] == "0.179.0" {
+			} else if calls := rt.Requests(); len(calls) == 2 && res.SchemaApplied && res.FinalMessage == "Done [REDACTED]" && res.ToolVersions["codex"] == "0.177.3" {
 				args := " " + strings.Join(calls[1].Command, " ") + " "
 				if strings.Contains(args, " -m demo-model ") && strings.Contains(args, " --output-schema /run/aicli/schema.json ") {
 					got = "redacted"
@@ -211,8 +211,11 @@ func rotationCheck(ctx context.Context) string {
 			return "setup failed"
 		}
 	}
+	claudeProbe := &sandbox.CommandResult{Stdout: "2.1.348 (Claude Code)"}
 	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{
+		claudeProbe,
 		{ExitCode: 1, Stderr: "usage limit reached"},
+		claudeProbe,
 		{Stdout: strings.Join(demoLines("claude_code", "demo", "ok", ""), "\n")},
 	}}
 	var accounts []string

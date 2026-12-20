@@ -164,7 +164,7 @@ var profiles = map[string]Profile{
 		CLI:           "codex",
 		Command:       "codex",
 		NoTools:       true,
-		PinnedVersion: "0.179.0",
+		PinnedVersion: "0.177.3",
 		// Run supplies a private, text-only model catalog. Read-only alone still
 		// exposes tools, and built-in model metadata can enable patch or code mode.
 		Args: []string{
@@ -231,8 +231,9 @@ var profiles = map[string]Profile{
 		StreamArgs:         claudeStreamArgs,
 		CredentialFiles:    []string{".claude/.credentials.json"},
 		LoginCommand:       []string{"claude", "auth", "login"},
-		// No PinnedVersion: the lockdown was proven with verify-notools on claude 2.1.353
-		// (2026-12-19); run it again after each CLI upgrade.
+		PinnedVersion:      "2.1.348",
+		// Lockdown proven with verify-notools on claude 2.1.348 (2026-12-20) and 2.1.353
+		// (2026-12-19); run verify-notools again after each CLI upgrade.
 		// Unverified until Phase 0 gate 1 records them against a pinned binary.
 		CredentialEnv:    []string{"ANTHROPIC_API_KEY"},
 		OutputSchemaFlag: "--json-schema", OutputSchemaMode: "inline",

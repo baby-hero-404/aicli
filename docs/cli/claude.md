@@ -7,7 +7,7 @@ profile behavior and lockdown caveats.
 ## Install and authenticate
 
 Anthropic recommends the native installer for Linux (the aicli base image pins
-`@anthropic-ai/claude-code@2.1.353`):
+`@anthropic-ai/claude-code@2.1.348`):
 
 ```bash
 curl -fsSL https://claude.ai/install.sh | bash

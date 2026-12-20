@@ -55,7 +55,7 @@ for people who run its commands. Nothing here needs a database change.
   schema version 2 (every v0.3.3 field keeps its name and meaning). New flags: `--ro-mount`,
   `--memory`, `--cpus`, `--network`, `--env`, `--pass-env`, `--auth-dir`, `--model`, `--resume`,
   `--account-store`, `--account`. The profile's arguments after `--` are still replaced as before.
-- **Codex.** The base image moves from Codex 0.165.0 to 0.179.0. `--full-auto` is gone from
+- **Codex.** The base image moves from Codex 0.165.0 to 0.177.3. `--full-auto` is gone from
   `openai_codex` (proposal V19): Codex 0.179.0 rejects it in `exec` and in `exec resume`. The profile now
   passes `--dangerously-bypass-approvals-and-sandbox`; the hardened container is the sandbox. Without it
   a container run cannot write (recorded 2026-12-19: Codex's own sandbox fails in the container).

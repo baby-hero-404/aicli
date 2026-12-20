@@ -13,7 +13,7 @@ Where the code departs from the text below, the code is the reference:
 - **Log streams** are writers, not paths: `CommandRequest.{LogWriter, StdoutLog, StderrLog}` and `run.Request` equivalents, so the caller scrubs before anything reaches disk. `Request.OnDecodedEvent` is the passive decoder hook (no argv change, strict classification whenever the selected format has a decoder); `OnEvent` is the one that switches the CLI to its event stream.
 - **`Runner.Check`** returns the detail `Preflight` flattens into an error (confirmed vs suspected logout, refreshed files); `Preflight` is built on it.
 - **`account.Pool.OnLease`** lets a caller register lent credentials for redaction before the CLI starts. `Pool.OneShot` stops after 16 accounts. `account/accountmock` is the in-memory reference store and `account/internal/ledger` holds the record rules both stores share.
-- **Not done:** the typed argv builder (section 1) was not needed once the adapter owned the argument forms; `ReadonlyRootfs` (V23) waits for Phase 0 evidence that each CLI runs on a read-only root; `StructuredOutput` and `ReadCredentials` as profile fields (a `Profile.ReadCredentials` method exists instead); `claude` and `agy` profiles carry no `PinnedVersion` and no `LoginCommand` until Phase 0.
+- **Not done:** the typed argv builder (section 1) was not needed once the adapter owned the argument forms; `ReadonlyRootfs` (V23) waits for Phase 0 evidence that each CLI runs on a read-only root; `StructuredOutput` and `ReadCredentials` as profile fields (a `Profile.ReadCredentials` method exists instead); `agy` profiles carry no `PinnedVersion` and no `LoginCommand` until Phase 0.
 
 ## 0. CLI Adapter Layer (V20)
 

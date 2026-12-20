@@ -74,7 +74,7 @@ func TestRun_ClaudeSummary(t *testing.T) {
 }
 
 func TestRun_NoToolsRejectsToolEvenWithoutCallback(t *testing.T) {
-	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli 0.179.0"}, {Stdout: streamFixture(t, "codex", "synthetic-success.jsonl")}}}
+	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.3"}, {Stdout: streamFixture(t, "codex", "synthetic-success.jsonl")}}}
 	if res, err := (&Runner{Runtime: rt}).Run(t.Context(), codexNoToolsReq(t)); err != nil || res.Success || res.ErrorKind != ErrorKindError {
 		t.Fatalf("result %+v, error %v", res, err)
 	}
