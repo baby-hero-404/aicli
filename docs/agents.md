@@ -84,7 +84,7 @@ aicli-auth encrypt
    `--network none` when the task allows. aicli does not filter egress.
 2. **"No tools" is a measured property, not a name.** Only `openai_codex_notools` and `claude_code_notools`
    passed `verify-notools` (on the versions above). **`antigravity_notools` failed**: do not rely on it. Re-run
-   `verify-notools` after every CLI upgrade; Claude is intentionally not version-pinned.
+   `verify-notools` after every CLI upgrade; both no-tools profiles are pinned (Codex 0.177.3, Claude 2.1.348).
 3. **Never put a secret in an argument, `--env` or the prompt.** Logins go through files or `--pass-env`; values are
    redacted by exact match, which is not a barrier against a model that rewrites them.
 4. **Never mount `$HOME`.** aicli refuses it; do not work around it with a symlink.
