@@ -1,45 +1,11 @@
-import { ApiError } from "./types.js";
+import { makeHttp, readError } from "./http.js";
 // src/client/api.ts
 /** Creates an API client. It never throws on construction. */
 function createClient(options) {
-	const base = options.baseUrl.replace(/\/+$/, "");
-	const doFetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
-	async function request(path, init) {
-		const extra = options.getHeaders ? await options.getHeaders() : {};
-		const headers = new Headers(init.headers);
-		for (const [k, v] of Object.entries(extra)) headers.set(k, v);
-		const req = {
-			...init,
-			headers
-		};
-		if (options.credentials) req.credentials = options.credentials;
-		return doFetch(base + path, req);
-	}
-	async function fail(res) {
+	const { request, json, post, get } = makeHttp(options);
+	const fail = async (res) => {
 		throw await readError(res);
-	}
-	async function json(path, init) {
-		const res = await request(path, init);
-		if (!res.ok) return fail(res);
-		return {
-			data: await res.json(),
-			res
-		};
-	}
-	const post = (body, signal) => ({
-		method: "POST",
-		headers: {
-			"Content-Type": "application/json",
-			Accept: "application/json"
-		},
-		body: JSON.stringify(body),
-		...signal ? { signal } : {}
-	});
-	const get = (signal) => ({
-		method: "GET",
-		headers: { Accept: "application/json" },
-		...signal ? { signal } : {}
-	});
+	};
 	const enc = encodeURIComponent;
 	const query = (params) => {
 		const q = new URLSearchParams();
@@ -50,6 +16,7 @@ function createClient(options) {
 	return {
 		options,
 		request,
+		profiles: { list: async (signal) => (await json("/profiles", get(signal))).data.items },
 		conversations: {
 			create: async (input, signal) => (await json("/conversations", post(input, signal))).data,
 			list: async (input = {}, signal) => (await json("/conversations" + query({
@@ -63,6 +30,8 @@ function createClient(options) {
 				message: input.message,
 				clientMessageId: input.clientMessageId ?? newClientMessageId()
 			};
+			if (input.model) body.model = input.model;
+			if (input.effort) body.effort = input.effort;
 			const { data, res } = await json(`/conversations/${enc(id)}/messages`, post(body, signal));
 			return {
 				turn: data,
@@ -97,17 +66,6 @@ function createClient(options) {
 			};
 		}
 	};
-}
-/** Turns an error response into an ApiError, using the server's error envelope when present. */
-async function readError(res) {
-	let code = "http_" + res.status;
-	let message = res.statusText || "request failed";
-	try {
-		const body = await res.json();
-		if (body.error?.code) code = body.error.code;
-		if (body.error?.message) message = body.error.message;
-	} catch {}
-	return new ApiError(res.status, code, message);
 }
 /** A fresh idempotency key: letters, digits, "-" and "_", at most 64 characters. */
 function newClientMessageId() {

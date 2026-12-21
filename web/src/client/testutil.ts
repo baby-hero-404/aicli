@@ -46,6 +46,8 @@ export interface FakeServerOptions {
   sendStatus?: number;
   /** Reject sends with this error envelope instead. */
   sendError?: { status: number; code: string; message: string };
+  /** Answer GET /profiles with these; absent, it is a 404 as on an older server. */
+  profiles?: { profile: string; models: string[]; efforts: string[] }[];
 }
 
 /**
@@ -100,6 +102,7 @@ export function fakeServer(opts: FakeServerOptions = {}) {
       return jsonResponse({ items: [info, { ...info, id: "c2", title: "Second" }], nextCursor: "next" });
     }
     if (/\/conversations\/[^/?]+$/.test(url)) return jsonResponse(info);
+    if (url.endsWith("/profiles") && opts.profiles) return jsonResponse({ items: opts.profiles });
     return new Response("not found", { status: 404 });
   }) as typeof fetch;
 

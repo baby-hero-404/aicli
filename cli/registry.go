@@ -98,6 +98,18 @@ func cloneProfile(p profile.Profile) profile.Profile {
 	return p
 }
 
+// Capabilities returns the per-run choices of the profile ref's CLI; false for an unknown ref.
+// The result is a copy.
+func (r *Registry) Capabilities(ref string) (Capabilities, bool) {
+	_, a, ok := r.Lookup(ref)
+	if !ok {
+		return Capabilities{}, false
+	}
+	c := a.Capabilities()
+	c.Efforts = slices.Clone(c.Efforts)
+	return c, true
+}
+
 // Refs returns every known profile ref, sorted.
 func (r *Registry) Refs() []string {
 	refs := make([]string, 0, len(r.extra)+8)

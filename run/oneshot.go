@@ -40,6 +40,8 @@ type OneShotRequest struct {
 	// Model and OutputSchema come from trusted code. See Request.
 	Model        string
 	OutputSchema json.RawMessage
+	// Effort is the reasoning effort; see Request.Effort.
+	Effort string
 	// CredentialFiles holds the login, HOME-relative path -> content (typically from an account
 	// lease). CredentialDir is an absolute directory holding the same files under the same
 	// relative paths, read once and never modified. At most one of them.
@@ -147,7 +149,7 @@ func (r *Runner) OneShot(ctx context.Context, req OneShotRequest) (*OneShotResul
 		Profile: req.Profile, Command: p.Command, Args: p.Args, Prompt: req.Prompt, PromptViaStdin: true,
 		Workspace: workspace, TaskID: "oneshot-" + hex.EncodeToString(idBytes[:]), Timeout: timeout,
 		CredentialFiles: files, CredentialEnv: req.CredentialEnv, Env: env,
-		Model: req.Model, OutputSchema: req.OutputSchema, MaxOutputBytes: maxOutput,
+		Model: req.Model, Effort: req.Effort, OutputSchema: req.OutputSchema, MaxOutputBytes: maxOutput,
 		OnEvent: func(e stream.Event) {
 			if e.Kind == stream.KindToolUse || e.Kind == stream.KindToolResult {
 				toolEvents = true

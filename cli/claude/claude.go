@@ -60,6 +60,22 @@ func (Adapter) WithOutputSchema(p profile.Profile, args []string, schema string)
 	return cli.ReplaceFlagPair(args, p.OutputSchemaFlag, []string{p.OutputSchemaFlag, schema}), nil
 }
 
+// WithModel implements cli.Adapter: --model accepts an alias or a full model ID.
+func (Adapter) WithModel(args []string, model string) ([]string, error) {
+	return cli.ReplaceFlagPair(args, "--model", []string{"--model", model}), nil
+}
+
+// WithEffort implements cli.Adapter.
+func (Adapter) WithEffort(args []string, effort string) ([]string, error) {
+	return cli.ReplaceFlagPair(args, "--effort", []string{"--effort", effort}), nil
+}
+
+// Capabilities implements cli.Adapter. The levels are the ones every effort-capable claude
+// model accepts (docs/cli/claude.md).
+func (Adapter) Capabilities() cli.Capabilities {
+	return cli.Capabilities{Model: true, Efforts: []string{"low", "medium", "high"}}
+}
+
 // ResumeInvocation implements cli.Adapter.
 func (Adapter) ResumeInvocation(args []string, sessionID string) ([]string, error) {
 	return append(slices.Clone(args), "--resume", sessionID), nil

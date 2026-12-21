@@ -10,7 +10,9 @@ var (
 	ErrTurnNotRunning    = errors.New("conversation: turn is not running")
 	ErrNotResumable      = errors.New("conversation: not resumable")
 	ErrProfileNotAllowed = errors.New("conversation: profile not allowed")
-	ErrTooManyTurns      = errors.New("conversation: too many active turns")
+	// ErrOptionNotAllowed: a model or effort outside the Service's allowlist for the profile.
+	ErrOptionNotAllowed = errors.New("conversation: option not allowed")
+	ErrTooManyTurns     = errors.New("conversation: too many active turns")
 	// ErrInvalidArgument marks bad caller input (size, format, range). The wrapped text says what.
 	ErrInvalidArgument = errors.New("conversation: invalid argument")
 	// ErrMessageTooLarge is an ErrInvalidArgument for an oversize message.

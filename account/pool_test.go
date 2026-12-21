@@ -540,3 +540,47 @@ func TestOneShot_FailoverIsBounded(t *testing.T) {
 		t.Errorf("%d attempts", n)
 	}
 }
+
+// S4.1: a subject's run uses its own private account first, honours a preference and never
+// touches another user's account; OneShot passes the subject and the effort.
+func TestRunWith_SubjectRoutingAndPreference(t *testing.T) {
+	r := newRig(t)
+	private := func(owner string) func(*account.Account) {
+		return func(a *account.Account) { a.Owner, a.Scope = owner, account.ScopePrivate }
+	}
+	r.addKey("shared", "cli:codex", "k-shared", prio(1))
+	r.addKey("alice1", "cli:codex", "k-alice", prio(9), private("alice"))
+	r.addKey("bob1", "cli:codex", "k-bob", prio(0), private("bob"))
+	alice := &account.Subject{UserID: "alice"}
+	req := run.Request{Profile: "openai_codex"}
+
+	_, id, err := r.pool.RunWith(r.ctx, req, account.RunOptions{Subject: alice})
+	if err != nil || id != "alice1" {
+		t.Fatalf("tiered = %s, %v; want alice1", id, err)
+	}
+	_, id, _ = r.pool.RunWith(r.ctx, req, account.RunOptions{Subject: alice, Prefer: "shared"})
+	if id != "shared" {
+		t.Errorf("prefer = %s, want shared", id)
+	}
+	r.pool.Routing = account.RoutingFlat
+	_, id, _ = r.pool.RunWith(r.ctx, req, account.RunOptions{Subject: alice})
+	if id != "shared" {
+		t.Errorf("flat = %s, want shared (bob1 is invisible)", id)
+	}
+	if _, _, err := r.pool.RunWith(r.ctx, req, account.RunOptions{Subject: alice, AccountID: "bob1"}); !errors.Is(err, account.ErrNotFound) {
+		t.Errorf("pin bob1 as alice = %v, want ErrNotFound", err)
+	}
+	for _, k := range r.run.callList() {
+		if k == "k-bob" {
+			t.Error("bob's login was used for alice")
+		}
+	}
+
+	r.pool.Routing = account.RoutingTiered
+	if _, err := r.pool.OneShot(r.ctx, account.OneShotRequest{Prompt: "x", Subject: &account.Subject{UserID: "bob"}, Timeout: time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := r.run.callList(); calls[len(calls)-1] != "k-bob" {
+		t.Errorf("OneShot for bob used %s", calls[len(calls)-1])
+	}
+}

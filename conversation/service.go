@@ -28,6 +28,12 @@ type Config struct {
 	// Profiles is the allowlist of profile names a client may pick. Each must support
 	// streaming (see profile.StreamingArgs). Required.
 	Profiles []string
+	// Models is the allowlist of model names a client may pick, per profile. The CLI default
+	// (no model) is always allowed; a profile with no entry offers only that. Effort levels
+	// need no configuration: they are the ones the profile's CLI declares.
+	Models map[string][]string
+	// Accounts, when set, leases every turn's login from an account pool (see Accounts).
+	Accounts *Accounts
 	// Logger receives audit and error records. It never receives message text, CLI output or
 	// credentials. Defaults to a logger that discards everything.
 	Logger *slog.Logger
@@ -70,6 +76,9 @@ type Service struct {
 	running   map[string]context.CancelCauseFunc // turn ID -> cancel
 	perOwner  map[Principal]int
 	allowlist map[string]struct{}
+	// lastAccount is conversation ID -> the account its last turn used here: a preference only,
+	// so losing it (restart, another instance) changes nothing but the choice of account.
+	lastAccount map[string]string
 }
 
 var (
@@ -99,6 +108,19 @@ func NewService(cfg Config) (*Service, error) {
 		}
 		allow[name] = struct{}{}
 	}
+	for name, models := range cfg.Models {
+		if _, ok := allow[name]; !ok {
+			return nil, fmt.Errorf("conversation: Models names profile %q, which is not in Profiles", name)
+		}
+		for _, m := range models {
+			if m == "" {
+				return nil, fmt.Errorf("conversation: Models of %q has an empty name", name)
+			}
+		}
+	}
+	if a := cfg.Accounts; a != nil && (a.Pool == nil || a.Subject == nil) {
+		return nil, fmt.Errorf("conversation: Accounts needs Pool and Subject")
+	}
 	if cfg.Authorizer == nil {
 		cfg.Authorizer = DenyAll{}
 	}
@@ -124,6 +146,7 @@ func NewService(cfg Config) (*Service, error) {
 		cfg: cfg, log: cfg.Logger, broker: newBroker(),
 		baseCtx: ctx, stop: stop,
 		running: map[string]context.CancelCauseFunc{}, perOwner: map[Principal]int{}, allowlist: allow,
+		lastAccount: map[string]string{},
 	}, nil
 }
 
@@ -204,13 +227,23 @@ func (s *Service) audit(p Principal, a Action, convID, turnID, outcome string) {
 		"conversation_id", convID, "turn_id", turnID, "outcome", outcome)
 }
 
-// Create starts a new, empty conversation.
+// Create starts a new, empty conversation with the CLI's default model and effort.
 func (s *Service) Create(ctx context.Context, p Principal, profileName, title string) (Conversation, error) {
+	return s.CreateWith(ctx, p, CreateInput{Profile: profileName, Title: title})
+}
+
+// CreateWith starts a new, empty conversation. The model and effort must be on the allowlist
+// (see Config.Models), else ErrOptionNotAllowed.
+func (s *Service) CreateWith(ctx context.Context, p Principal, in CreateInput) (Conversation, error) {
+	profileName, title := in.Profile, in.Title
 	if err := s.authorize(ctx, p, ActionCreate, nil); err != nil {
 		return Conversation{}, err
 	}
 	if _, ok := s.allowlist[profileName]; !ok {
 		return Conversation{}, fmt.Errorf("%w: %q", ErrProfileNotAllowed, profileName)
+	}
+	if err := s.checkOptions(profileName, in.Model, in.Effort); err != nil {
+		return Conversation{}, err
 	}
 	if utf8.RuneCountInString(title) > s.cfg.MaxTitleRunes {
 		return Conversation{}, fmt.Errorf("%w: title is longer than %d characters", ErrInvalidArgument, s.cfg.MaxTitleRunes)
@@ -221,7 +254,7 @@ func (s *Service) Create(ctx context.Context, p Principal, profileName, title st
 	}
 	now := s.cfg.Now()
 	c := Conversation{
-		ID: id, Owner: p, Profile: profileName, Title: title,
+		ID: id, Owner: p, Profile: profileName, Title: title, Model: in.Model, Effort: in.Effort,
 		Resumable: true, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.cfg.Store.CreateConversation(ctx, c); err != nil {
@@ -258,11 +291,18 @@ func (s *Service) Events(ctx context.Context, p Principal, id string, afterSeq i
 	return s.cfg.Store.ListEvents(ctx, id, afterSeq, limit)
 }
 
-// Send starts a turn: message is the user's text and clientMessageID an idempotency key. It
-// returns as soon as the turn is recorded and the CLI run is underway. If clientMessageID was
-// already used in this conversation it returns that turn with duplicate = true and starts
-// nothing.
+// Send starts a turn with the conversation's model and effort: message is the user's text and
+// clientMessageID an idempotency key. It returns as soon as the turn is recorded and the CLI run
+// is underway. If clientMessageID was already used in this conversation it returns that turn
+// with duplicate = true and starts nothing.
 func (s *Service) Send(ctx context.Context, p Principal, id, message, clientMessageID string) (t Turn, duplicate bool, err error) {
+	return s.SendWith(ctx, p, id, SendInput{Message: message, ClientMessageID: clientMessageID})
+}
+
+// SendWith is Send with an optional model and effort for this turn (allowlisted, else
+// ErrOptionNotAllowed).
+func (s *Service) SendWith(ctx context.Context, p Principal, id string, in SendInput) (t Turn, duplicate bool, err error) {
+	message, clientMessageID := in.Message, in.ClientMessageID
 	if !clientMessageIDPattern.MatchString(clientMessageID) {
 		return Turn{}, false, fmt.Errorf("%w: clientMessageId must match %s", ErrInvalidArgument, clientMessageIDPattern)
 	}
@@ -278,6 +318,16 @@ func (s *Service) Send(ctx context.Context, p Principal, id, message, clientMess
 	}
 	if !c.Resumable {
 		return Turn{}, false, ErrNotResumable
+	}
+	if err := s.checkOptions(c.Profile, in.Model, in.Effort); err != nil {
+		return Turn{}, false, err
+	}
+	model, effort := in.Model, in.Effort
+	if model == "" {
+		model = c.Model
+	}
+	if effort == "" {
+		effort = c.Effort
 	}
 	if err := s.reserve(p); err != nil {
 		s.audit(p, ActionSend, id, "", "too_many_turns")
@@ -296,7 +346,7 @@ func (s *Service) Send(ctx context.Context, p Principal, id, message, clientMess
 	}
 	now := s.cfg.Now()
 	t, err = s.cfg.Store.ClaimTurn(ctx, Turn{
-		ID: turnID, ConversationID: id, ClientMessageID: clientMessageID,
+		ID: turnID, ConversationID: id, ClientMessageID: clientMessageID, Model: model, Effort: effort,
 		Status: TurnRunning, LeaseUntil: now.Add(s.cfg.LeaseDuration), StartedAt: now,
 	})
 	switch {

@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"mime"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -14,6 +12,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/conversation"
+	"github.com/baby-hero-404/aicli/transport/internal/httpx"
 )
 
 // Config configures the handler.
@@ -89,6 +88,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		sends: newWindow(cfg.SendsPerMinute, time.Minute), streams: newCounter(cfg.MaxStreamsPerPrincipal),
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /profiles", a.route(a.profiles))
 	mux.HandleFunc("POST /conversations", a.route(a.create))
 	mux.HandleFunc("GET /conversations", a.route(a.list))
 	mux.HandleFunc("GET /conversations/{id}", a.route(a.get))
@@ -149,6 +149,8 @@ func (a *api) serviceError(w http.ResponseWriter, err error) {
 		a.fail(w, http.StatusConflict, "not_resumable", "this conversation can no longer be continued")
 	case errors.Is(err, conversation.ErrProfileNotAllowed):
 		a.fail(w, http.StatusBadRequest, "profile_not_allowed", "profile not allowed")
+	case errors.Is(err, conversation.ErrOptionNotAllowed):
+		a.fail(w, http.StatusBadRequest, "option_not_allowed", "model or effort not allowed for this profile")
 	case errors.Is(err, conversation.ErrTooManyTurns):
 		w.Header().Set("Retry-After", "5")
 		a.fail(w, http.StatusTooManyRequests, "rate_limited", "too many active turns")
@@ -174,35 +176,14 @@ func publicReason(err error) string {
 	return "invalid value"
 }
 
-// decode reads a JSON body strictly: right content type, bounded size, no unknown fields, one
-// value and nothing after it. It writes the error response itself and returns false on failure.
+// decode reads a JSON body strictly (see httpx.Decode). It writes the error response itself and
+// returns false on failure.
 func (a *api) decode(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-		a.fail(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+	if e := httpx.Decode(w, r, a.cfg.MaxBodyBytes, dst); e != nil {
+		a.fail(w, e.Status, e.Code, e.Message)
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, a.cfg.MaxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	err := dec.Decode(dst)
-	if err == nil {
-		if _, extra := dec.Token(); extra != io.EOF {
-			err = errors.New("unexpected data after the JSON value")
-		}
-	}
-	if err == nil {
-		return true
-	}
-	var tooBig *http.MaxBytesError
-	switch {
-	case errors.As(err, &tooBig):
-		a.fail(w, http.StatusRequestEntityTooLarge, "message_too_large", "request body too large")
-	case strings.HasPrefix(err.Error(), "json: unknown field"):
-		a.fail(w, http.StatusBadRequest, "unknown_field", err.Error())
-	default:
-		a.fail(w, http.StatusBadRequest, "invalid_field", "malformed JSON body")
-	}
-	return false
+	return true
 }
 
 // pathID returns a path parameter that looks like one of our IDs, or writes 404.

@@ -5,6 +5,11 @@ interface LoginModalProps {
   profiles: readonly string[];
   onClose: () => void;
   onSaved: () => void;
+  /**
+   * A ticket the account API already issued (AccountManager's onStartLogin): the session then
+   * runs for that profile and stores the login in the account store.
+   */
+  preset?: { ticket: string; profile: string; accountId: string };
 }
 
 type SessionState = "idle" | "connecting" | "open" | "done" | "error";
@@ -24,8 +29,8 @@ function cleanAnsi(chunk: string): string {
     .replace(/\r/g, "\n");
 }
 
-export function LoginModal({ user, profiles, onClose, onSaved }: LoginModalProps) {
-  const [profile, setProfile] = useState(profiles[0] ?? "openai_codex");
+export function LoginModal({ user, profiles, onClose, onSaved, preset }: LoginModalProps) {
+  const [profile, setProfile] = useState(preset?.profile ?? profiles[0] ?? "openai_codex");
   const [status, setStatus] = useState<SessionState>("idle");
   const [output, setOutput] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -51,21 +56,26 @@ export function LoginModal({ user, profiles, onClose, onSaved }: LoginModalProps
     setOutput("");
     setStatus("connecting");
     try {
-      const resp = await fetch("/api/login/ticket", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Demo-User": user,
-        },
-        body: JSON.stringify({ profile }),
-      });
-      if (!resp.ok) {
-        const msg = (await resp.text()).trim() || `HTTP ${resp.status}`;
-        throw new Error(msg);
+      let ticket = preset?.ticket ?? "";
+      if (!preset) {
+        const resp = await fetch("/api/login/ticket", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Demo-User": user,
+          },
+          body: JSON.stringify({ profile }),
+        });
+        if (!resp.ok) {
+          const msg = (await resp.text()).trim() || `HTTP ${resp.status}`;
+          throw new Error(msg);
+        }
+        ({ ticket } = (await resp.json()) as { ticket: string });
       }
-      const { ticket } = (await resp.json()) as { ticket: string };
+      // A preset ticket is single use: a second Connect needs a new one from the account list.
+      const wsPath = preset ? "/api/pool/login/ws" : "/api/login/ws";
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(`${proto}//${window.location.host}/api/login/ws?ticket=${encodeURIComponent(ticket)}`);
+      const ws = new WebSocket(`${proto}//${window.location.host}${wsPath}?ticket=${encodeURIComponent(ticket)}`);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -127,7 +137,7 @@ export function LoginModal({ user, profiles, onClose, onSaved }: LoginModalProps
       <div className="login-modal">
         <div className="login-header">
           <div>
-            <h2>CLI Login (Docker PTY)</h2>
+            <h2>{preset ? `Sign in · account ${preset.accountId}` : "CLI Login (Docker PTY)"}</h2>
             <p>Sign in inside an isolated container; credentials are saved on the server.</p>
           </div>
           <button type="button" className="login-close" onClick={onClose} aria-label="Close">
@@ -140,7 +150,7 @@ export function LoginModal({ user, profiles, onClose, onSaved }: LoginModalProps
             <span>Profile</span>
             <select
               value={profile}
-              disabled={status === "connecting" || status === "open"}
+              disabled={preset !== undefined || status === "connecting" || status === "open"}
               onChange={(e) => setProfile(e.target.value)}
             >
               {profiles.map((p) => (
@@ -153,7 +163,7 @@ export function LoginModal({ user, profiles, onClose, onSaved }: LoginModalProps
           <button
             type="button"
             className="login-start-btn"
-            disabled={status === "connecting" || status === "open"}
+            disabled={status === "connecting" || status === "open" || (preset !== undefined && status !== "idle")}
             onClick={() => void startSession()}
           >
             {status === "open" ? "Session running…" : status === "connecting" ? "Starting…" : "Start Login Shell"}

@@ -79,6 +79,21 @@ func (Adapter) WithModel(args []string, model string) ([]string, error) {
 	return out, nil
 }
 
+// WithEffort implements cli.Adapter: a config override right after exec,
+// -c model_reasoning_effort="<effort>" (the value is TOML).
+func (Adapter) WithEffort(args []string, effort string) ([]string, error) {
+	if len(args) == 0 || args[0] != "exec" || effort == "" {
+		return nil, fmt.Errorf("%w: codex effort needs arguments that start with exec", cli.ErrInvalidArgs)
+	}
+	return append([]string{"exec", "-c", `model_reasoning_effort="` + effort + `"`}, args[1:]...), nil
+}
+
+// Capabilities implements cli.Adapter: levels every reasoning codex model accepts
+// (docs/cli/codex.md).
+func (Adapter) Capabilities() cli.Capabilities {
+	return cli.Capabilities{Model: true, Efforts: []string{"low", "medium", "high"}}
+}
+
 // WithOutputSchema implements cli.Adapter: <flag> <value> right after exec.
 func (Adapter) WithOutputSchema(p profile.Profile, args []string, schema string) ([]string, error) {
 	if p.OutputSchemaFlag == "" {

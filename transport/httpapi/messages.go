@@ -22,7 +22,9 @@ func (a *api) send(w http.ResponseWriter, r *http.Request, p conversation.Princi
 		a.fail(w, http.StatusTooManyRequests, "rate_limited", "too many messages, slow down")
 		return
 	}
-	t, duplicate, err := a.svc.Send(r.Context(), p, id, req.Message, req.ClientMessageID)
+	t, duplicate, err := a.svc.SendWith(r.Context(), p, id, conversation.SendInput{
+		Message: req.Message, ClientMessageID: req.ClientMessageID, Model: req.Model, Effort: req.Effort,
+	})
 	if err != nil {
 		a.serviceError(w, err)
 		return

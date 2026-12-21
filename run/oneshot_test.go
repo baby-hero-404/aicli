@@ -254,3 +254,30 @@ func TestOneShot_ModelAndSchema(t *testing.T) {
 		t.Errorf("command = %s", got)
 	}
 }
+
+// S1.4: an effort is applied through the adapter, after the model; an undeclared level never
+// reaches the CLI.
+func TestOneShot_Effort(t *testing.T) {
+	_, err, rt := oneShot(t, []*sandbox.CommandResult{claudeProbe(), {Stdout: claudeOK(t)}},
+		OneShotRequest{Profile: "claude_code_notools", Prompt: "x", Model: "sonnet", Effort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(rt.Requests()[1].Command, " "); !strings.Contains(got, "--model sonnet") || !strings.Contains(got, "--effort high") {
+		t.Errorf("command = %s", got)
+	}
+	tests := []struct {
+		name, profile, effort string
+	}{
+		{"undeclared level", "openai_codex_notools", "xhigh"},
+		{"free text", "claude_code_notools", "--dangerously"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err, _ := oneShot(t, nil, OneShotRequest{Profile: tc.profile, Prompt: "x", Effort: tc.effort})
+			if !errors.Is(err, ErrInvalidRequest) {
+				t.Errorf("err = %v, want ErrInvalidRequest", err)
+			}
+		})
+	}
+}

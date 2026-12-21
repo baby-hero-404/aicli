@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Conversation } from "../client";
+import type { Conversation, ProfileOptions } from "../client";
 import { useClient } from "./AicliProvider";
 import { describe } from "./Conversation";
 import { cls } from "./MessageList";
@@ -17,7 +17,11 @@ export interface ConversationListProps {
   className?: string;
 }
 
-/** Your conversations, newest first, with a button to start a new one. */
+/**
+ * Your conversations, newest first, with a button to start a new one. When the server lists
+ * models or effort levels for the chosen profile (GET /profiles), selectors for them appear;
+ * a profile without them shows none.
+ */
 export function ConversationList({ profile, profiles, selectedId, onSelect, pageSize = 20, className }: ConversationListProps) {
   const client = useClient();
   const options = profiles && profiles.length > 0 ? profiles : [profile ?? "antigravity"];
@@ -27,6 +31,25 @@ export function ConversationList({ profile, profiles, selectedId, onSelect, page
   const [next, setNext] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [choices, setChoices] = useState<ProfileOptions[]>([]);
+  const [model, setModel] = useState("");
+  const [effort, setEffort] = useState("");
+  const current = choices.find((c) => c.profile === activeProfile);
+  const models = current?.models ?? [];
+  const efforts = current?.efforts ?? [];
+  // A choice that the newly selected profile does not offer falls back to the CLI default.
+  const activeModel = models.includes(model) ? model : "";
+  const activeEffort = efforts.includes(effort) ? effort : "";
+
+  useEffect(() => {
+    const ac = new AbortController();
+    // Older servers have no /profiles: the list then offers the profile alone.
+    client.profiles.list(ac.signal).then(
+      (items) => setChoices(items),
+      () => {},
+    );
+    return () => ac.abort();
+  }, [client]);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -62,7 +85,11 @@ export function ConversationList({ profile, profiles, selectedId, onSelect, page
   async function create() {
     setError(null);
     try {
-      const c = await client.conversations.create({ profile: activeProfile });
+      const c = await client.conversations.create({
+        profile: activeProfile,
+        ...(activeModel ? { model: activeModel } : {}),
+        ...(activeEffort ? { effort: activeEffort } : {}),
+      });
       setItems((prev) => [c, ...prev]);
       onSelect(c.id);
     } catch (err) {
@@ -87,6 +114,26 @@ export function ConversationList({ profile, profiles, selectedId, onSelect, page
             ))}
           </select>
         )}
+        {models.length > 0 && (
+          <select aria-label="Model" className="aicli-model-select" value={activeModel} onChange={(e) => setModel(e.target.value)}>
+            <option value="">Default model</option>
+            {models.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        )}
+        {efforts.length > 0 && (
+          <select aria-label="Effort" className="aicli-effort-select" value={activeEffort} onChange={(e) => setEffort(e.target.value)}>
+            <option value="">Default effort</option>
+            {efforts.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        )}
         <button type="button" onClick={() => void create()}>
           New conversation
         </button>
@@ -101,7 +148,7 @@ export function ConversationList({ profile, profiles, selectedId, onSelect, page
           <li key={c.id}>
             <button type="button" aria-current={c.id === selectedId ? "true" : undefined} onClick={() => onSelect(c.id)}>
               <span className="aicli-list-title">{c.title || "Untitled"}</span>
-              <span className="aicli-list-profile">{c.profile}</span>
+              <span className="aicli-list-profile">{[c.profile, c.model, c.effort].filter(Boolean).join(" · ")}</span>
               <time dateTime={c.createdAt}>{new Date(c.createdAt).toLocaleString()}</time>
             </button>
           </li>

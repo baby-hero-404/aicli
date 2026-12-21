@@ -1,5 +1,5 @@
-import { createClient } from "@aicli/ui/client";
-import { AicliProvider, Conversation, ConversationList } from "@aicli/ui/react";
+import { createAccountsClient, createClient } from "@aicli/ui/client";
+import { AccountManager, AicliProvider, Conversation, ConversationList } from "@aicli/ui/react";
 import { useEffect, useMemo, useState } from "react";
 import { LoginModal } from "./LoginModal";
 
@@ -11,7 +11,11 @@ interface Status {
   profiles: string[];
   demo: boolean;
   store: boolean;
+  admin?: boolean;
 }
+
+// The example server's demo identities: alice and bob share the group "team"; admin manages all.
+const DEMO_USERS = ["alice", "bob", "admin"];
 
 interface Check {
   name: string;
@@ -88,6 +92,8 @@ export function App() {
   const [status, setStatus] = useState<Status>();
   const [revision, setRevision] = useState(0);
   const [offline, setOffline] = useState(false);
+  const [view, setView] = useState<"chat" | "accounts">("chat");
+  const [ptyLogin, setPtyLogin] = useState<{ ticket: string; accountId: string; profile: string } | null>(null);
 
   useEffect(() => {
     if (!user) return;
@@ -112,6 +118,19 @@ export function App() {
       }),
     [user],
   );
+  const accounts = useMemo(
+    () => createAccountsClient({ baseUrl: "/api/pool", getHeaders: () => ({ [DEMO_USER_HEADER]: user }) }),
+    [user],
+  );
+
+  function switchUser(next: string) {
+    setName(next);
+    if (next.trim() === name.trim()) return;
+    setStatus(undefined);
+    setOffline(false);
+    setSelected(undefined);
+    setPtyLogin(null);
+  }
 
   return (
     <div className="app">
@@ -129,20 +148,20 @@ export function App() {
               CLI Login {status.files?.length ? `(${status.files.length})` : ""}
             </button>
           )}
+          {status?.store && (
+            <div className="app-view-switch" role="group" aria-label="View">
+              <button type="button" aria-pressed={view === "chat"} onClick={() => setView("chat")}>Chat</button>
+              <button type="button" aria-pressed={view === "accounts"} onClick={() => setView("accounts")}>Accounts</button>
+            </div>
+          )}
+          <div className="app-roles" role="group" aria-label="Demo identity">
+            {DEMO_USERS.map((u) => (
+              <button key={u} type="button" aria-pressed={name === u} onClick={() => switchUser(u)}>{u}</button>
+            ))}
+          </div>
           <label className="app-user">
             <span>User</span>
-            <input
-              value={name}
-              placeholder="demo"
-              onChange={(e) => {
-                const next = e.target.value;
-                setName(next);
-                if (next.trim() === name.trim()) return;
-                setStatus(undefined);
-                setOffline(false);
-                setSelected(undefined);
-              }}
-            />
+            <input value={name} placeholder="demo" onChange={(e) => switchUser(e.target.value)} />
           </label>
         </div>
       </header>
@@ -157,6 +176,15 @@ export function App() {
         <div className="app-unauthenticated" role="status">
           {offline ? "Cannot reach the example server. Check the server and reload." : "Connecting…"}
         </div>
+      ) : status.store && view === "accounts" ? (
+        <main className="app-accounts">
+          <AccountManager
+            key={user}
+            client={accounts}
+            refreshKey={revision}
+            {...(status.demo ? {} : { onStartLogin: setPtyLogin })}
+          />
+        </main>
       ) : (
         <AicliProvider key={user} client={client}>
           <main className="app-main">
@@ -173,7 +201,7 @@ export function App() {
               <div className="app-empty-pane">
                 <div className="app-empty-card">
                   <h2>Start a conversation</h2>
-                  <p>Pick a profile and click New conversation. {status.store && "Manage accounts with aicli-auth."}</p>
+                  <p>Pick a profile and click New conversation. {status.store && "Manage accounts in the Accounts view."}</p>
                 </div>
               </div>
             )}
@@ -185,6 +213,15 @@ export function App() {
           user={user}
           profiles={status.profiles}
           onClose={() => setLoginOpen(false)}
+          onSaved={() => setRevision((n) => n + 1)}
+        />
+      )}
+      {ptyLogin && status && (
+        <LoginModal
+          user={user}
+          profiles={[ptyLogin.profile]}
+          preset={ptyLogin}
+          onClose={() => setPtyLogin(null)}
           onSaved={() => setRevision((n) => n + 1)}
         />
       )}

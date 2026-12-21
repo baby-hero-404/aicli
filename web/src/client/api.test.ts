@@ -108,4 +108,17 @@ describe("newClientMessageId", () => {
     expect(ids.size).toBe(200);
     for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
   });
+
+  it("lists profile options and sends a turn's model and effort only when chosen", async () => {
+    const { client, calls } = setup((url) =>
+      url.endsWith("/profiles")
+        ? jsonResponse({ items: [{ profile: "claude_code", models: ["opus"], efforts: ["low"] }] })
+        : jsonResponse({ id: "t1", status: "running", startedAt: "x" }, 202),
+    );
+    expect(await client.profiles.list()).toEqual([{ profile: "claude_code", models: ["opus"], efforts: ["low"] }]);
+    await client.messages.send("c1", { message: "hi", clientMessageId: "m1", model: "opus", effort: "low" });
+    await client.messages.send("c1", { message: "hi", clientMessageId: "m2" });
+    expect(JSON.parse(String(calls[1]!.init.body))).toEqual({ message: "hi", clientMessageId: "m1", model: "opus", effort: "low" });
+    expect(JSON.parse(String(calls[2]!.init.body))).toEqual({ message: "hi", clientMessageId: "m2" });
+  });
 });

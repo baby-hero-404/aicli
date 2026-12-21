@@ -98,6 +98,7 @@ function failureMessage(code, retryAfterSeconds) {
 		case "awaiting_input": return "The assistant stopped to ask a question that cannot be answered here. Try rephrasing your request.";
 		case "session_expired": return "This conversation can no longer be continued. You can still read and export it.";
 		case "interrupted": return "The turn was interrupted. Send your message again.";
+		case "no_account": return "No AI account you may use has a working login. Add one or ask an administrator.";
 		default: return "The run failed.";
 	}
 }

@@ -856,3 +856,55 @@ textarea {
   font-weight: 600;
   color: var(--success);
 }
+
+/* ---- Demo identity, view switch, accounts ---- */
+.app-roles, .app-view-switch { display: inline-flex; gap: 0.25rem; }
+.app-roles button, .app-view-switch button,
+.aicli-accounts button, .aicli-accounts select {
+  font: inherit; font-size: 0.8125rem; padding: 0.3rem 0.6rem; border-radius: 6px;
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); cursor: pointer;
+}
+.app-roles button[aria-pressed="true"], .app-view-switch button[aria-pressed="true"],
+.aicli-accounts [role="tab"][aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.aicli-accounts button:disabled { opacity: 0.5; cursor: not-allowed; }
+.aicli-model-select, .aicli-effort-select {
+  font: inherit; font-size: 0.8125rem; padding: 0.35rem 0.5rem; border-radius: 6px;
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text);
+}
+.app-accounts { flex: 1; overflow: auto; padding: 1.5rem; }
+.aicli-accounts { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+.aicli-accounts-head { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.aicli-accounts [role="tablist"] { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+.aicli-accounts-provider h3 { margin: 0.5rem 0; font-size: 0.9375rem; text-transform: capitalize; }
+.aicli-accounts ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.aicli-account {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem;
+  display: flex; flex-direction: column; gap: 0.5rem; box-shadow: var(--shadow-sm);
+}
+.aicli-account-main { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.aicli-account-main code { color: var(--text-muted); font-size: 0.75rem; }
+.aicli-account-actions { display: flex; gap: 0.35rem; flex-wrap: wrap; align-items: center; }
+.aicli-account-actions details { font-size: 0.8125rem; }
+.aicli-account-actions fieldset { border: 1px solid var(--border); border-radius: 6px; display: flex; gap: 0.75rem; flex-wrap: wrap; }
+.aicli-badge {
+  font-size: 0.75rem; padding: 0.1rem 0.5rem; border-radius: 999px;
+  background: var(--surface-subtle); color: var(--text-muted); border: 1px solid var(--border);
+}
+.aicli-badge[data-state="ok"] { color: var(--success); }
+.aicli-badge[data-state="cooldown"], .aicli-badge[data-state="busy"] { color: var(--warning); }
+.aicli-badge[data-state="auth_invalid"], .aicli-badge[data-state="corrupt"] { color: var(--danger); }
+.aicli-accounts .aicli-danger { border-color: var(--danger); color: var(--danger); }
+.aicli-account-form {
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; padding: 1rem;
+  display: flex; flex-direction: column; gap: 0.75rem;
+}
+.aicli-account-form h3 { margin: 0; font-size: 1rem; }
+.aicli-account-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8125rem; }
+.aicli-account-form fieldset label { flex-direction: row; align-items: center; }
+.aicli-account-form fieldset { border: 1px solid var(--border); border-radius: 6px; display: flex; gap: 1rem; flex-wrap: wrap; }
+.aicli-account-form input, .aicli-account-form textarea {
+  font: inherit; padding: 0.4rem 0.5rem; border-radius: 6px; border: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--text);
+}
+.aicli-account-form textarea { font-family: var(--font-mono); min-height: 6rem; }
+.aicli-account-form-actions { display: flex; gap: 0.5rem; }

@@ -227,3 +227,31 @@ func rotationCheck(ctx context.Context) string {
 	}
 	return strings.Join(accounts, " → ")
 }
+
+// demoStore is an in-memory account store with disposable logins for the demo identities:
+// a private account each for alice and bob, a group account of their team, and a global pool.
+// The demo runtime never reads the logins.
+func demoStore(ctx context.Context) (account.Store, error) {
+	store := accountmock.New(nil)
+	seed := []account.Account{
+		{ID: "alice-claude", Profile: "claude_code", Owner: "alice", Scope: account.ScopePrivate, Label: "Alice · personal"},
+		{ID: "bob-codex", Profile: "openai_codex", Owner: "bob", Scope: account.ScopePrivate, Label: "Bob · personal"},
+		{ID: "team-agy", Profile: "antigravity", Scope: account.ScopeGroup, Groups: []string{"team"}, Label: "Team"},
+		{ID: "pool-claude-1", Profile: "claude_code", Scope: account.ScopeGlobal, Priority: 10, Label: "Shared Claude 1"},
+		{ID: "pool-claude-2", Profile: "claude_code", Scope: account.ScopeGlobal, Priority: 20, Label: "Shared Claude 2"},
+		{ID: "pool-codex", Profile: "openai_codex", Scope: account.ScopeGlobal, Priority: 10, Label: "Shared Codex"},
+		{ID: "pool-agy", Profile: "antigravity", Scope: account.ScopeGlobal, Priority: 10, Label: "Shared Antigravity"},
+	}
+	for _, acc := range seed {
+		p, ok := profile.Lookup(acc.Profile)
+		if !ok || len(p.CredentialFiles) == 0 {
+			return nil, fmt.Errorf("demo: profile %q has no login file", acc.Profile)
+		}
+		acc.Provider = p.CredentialProvider
+		creds := &account.Credentials{Files: map[string][]byte{p.CredentialFiles[0]: []byte("demo-login-" + acc.ID)}}
+		if _, err := store.Put(ctx, acc, creds, account.PutCreate); err != nil {
+			return nil, fmt.Errorf("demo: seed %s: %w", acc.ID, err)
+		}
+	}
+	return store, nil
+}

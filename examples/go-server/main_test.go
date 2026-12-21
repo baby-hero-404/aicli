@@ -16,8 +16,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/baby-hero-404/aicli/account"
-	"github.com/baby-hero-404/aicli/account/filestore"
 	"github.com/baby-hero-404/aicli/conversation"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
@@ -189,7 +187,7 @@ func TestServerEndToEndWithMockRuntime(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 
-	handler, svc, j, err := newServer(rt, nil, dataDir, credDir, nil, "", "http://localhost:5173", nil, logger)
+	handler, svc, j, err := newServer(serverConfig{rt: rt, data: dataDir, creds: credDir, origin: "http://localhost:5173", logger: logger})
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}
@@ -321,7 +319,7 @@ func TestServerSupportsClaudeProfileAndToolDenied(t *testing.T) {
 	rt := &sandboxmock.Runtime{
 		Results: []*sandbox.CommandResult{{Stdout: claudeDenied}},
 	}
-	handler, svc, _, err := newServer(rt, nil, dataDir, "", nil, "", "http://localhost:5173", []string{"antigravity", "claude_code"}, slog.New(slog.DiscardHandler))
+	handler, svc, _, err := newServer(serverConfig{rt: rt, data: dataDir, origin: "http://localhost:5173", profiles: []string{"antigravity", "claude_code"}})
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}
@@ -417,49 +415,6 @@ func TestServerSupportsClaudeProfileAndToolDenied(t *testing.T) {
 	}
 }
 
-func TestHostResolveAndSaveCredentialsWithAccountStore(t *testing.T) {
-	storeDir := filepath.Join(t.TempDir(), "store")
-	store, err := filestore.New(storeDir, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	acc := account.Account{
-		ID:       "codex-1",
-		Provider: "cli:codex",
-		Profile:  "openai_codex",
-	}
-	if _, err := store.Put(context.Background(), acc, &account.Credentials{
-		Files: map[string][]byte{".codex/auth.json": []byte("tok-1")},
-		Env:   map[string]string{"CODEX_API_KEY": "sk-test"},
-	}, account.PutCreate); err != nil {
-		t.Fatal(err)
-	}
-
-	h := host{dataDir: t.TempDir(), store: store, pins: &accountPins{}}
-	conv := conversation.Conversation{ID: "conv-codex", Profile: "openai_codex"}
-
-	req, err := h.Resolve(context.Background(), "alice", conv)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	if req.CredentialFiles[".codex/auth.json"] != "tok-1" || req.CredentialEnv["CODEX_API_KEY"] != "sk-test" {
-		t.Fatalf("unexpected resolved credentials: files=%v env=%v", req.CredentialFiles, req.CredentialEnv)
-	}
-
-	if err := h.SaveCredentials(context.Background(), "alice", conv, map[string]string{
-		".codex/auth.json": "tok-2",
-	}); err != nil {
-		t.Fatalf("SaveCredentials: %v", err)
-	}
-	req2, err := h.Resolve(context.Background(), "alice", conv)
-	if err != nil {
-		t.Fatalf("Resolve after save: %v", err)
-	}
-	if req2.CredentialFiles[".codex/auth.json"] != "tok-2" {
-		t.Errorf("refreshed CredentialFiles = %v", req2.CredentialFiles)
-	}
-}
-
 type fakeTerm struct{}
 
 func (fakeTerm) Stdin() io.Reader                    { return strings.NewReader("") }
@@ -512,7 +467,7 @@ func TestServerWebSocketLoginSavesCredentialsAndReportsStatus(t *testing.T) {
 		},
 	}
 
-	handler, svc, _, err := newServer(rt, nil, dataDir, "", nil, "", "http://localhost:5173", []string{"antigravity", "openai_codex", "claude_code"}, slog.New(slog.DiscardHandler))
+	handler, svc, _, err := newServer(serverConfig{rt: rt, data: dataDir, origin: "http://localhost:5173", profiles: []string{"antigravity", "openai_codex", "claude_code"}})
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}
@@ -601,67 +556,103 @@ func TestServerWebSocketLoginSavesCredentialsAndReportsStatus(t *testing.T) {
 	}
 }
 
-// A refreshed login goes back to the account the turn ran with, even after that account was
-// disabled, and never over another account; a replaced account is not overwritten.
-func TestSaveCredentialsGoesToTheResolvedAccount(t *testing.T) {
+// S8.5: with an account store every turn leases through the pool, by the user's rights: alice
+// spends her private account first, a quota moves her next turn to the shared pool, and the
+// account API shows each user only what they may see.
+func TestServerTurnsUseThePoolByUser(t *testing.T) {
 	ctx := context.Background()
-	store, err := filestore.New(filepath.Join(t.TempDir(), "store"), nil)
+	store, err := demoStore(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mk := func(id, tok string, prio int) {
-		t.Helper()
-		acc := account.Account{ID: id, Provider: "cli:codex", Profile: "openai_codex", Priority: prio}
-		if _, err := store.Put(ctx, acc, &account.Credentials{Files: map[string][]byte{".codex/auth.json": []byte(tok)}}, account.PutCreate); err != nil {
-			t.Fatal(err)
-		}
+	handler, svc, _, err := newServer(serverConfig{
+		rt: &demoRuntime{}, data: t.TempDir(), store: store, origin: "http://localhost:5173",
+		profiles: []string{"antigravity", "claude_code"}, models: map[string][]string{"claude_code": {"sonnet"}},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	mk("a", "tok-a", 0)
-	mk("b", "tok-b", 1)
-	tokenOf := func(id string) string {
+	t.Cleanup(func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = svc.Close(c)
+	})
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+
+	call := func(user, method, path, body string, out any) int {
 		t.Helper()
-		_, c, err := store.Get(ctx, id)
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, rd)
+		req.Header.Set("X-Demo-User", user)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(c.Files[".codex/auth.json"])
+		defer resp.Body.Close()
+		if out != nil {
+			_ = json.NewDecoder(resp.Body).Decode(out)
+		}
+		return resp.StatusCode
 	}
-	h := host{dataDir: t.TempDir(), store: store, pins: &accountPins{}}
-	conv := conversation.Conversation{ID: "c1", Profile: "openai_codex"}
-	req, err := h.Resolve(ctx, "alice", conv)
-	if err != nil || req.CredentialFiles[".codex/auth.json"] != "tok-a" {
-		t.Fatalf("Resolve = %v, %v, want account a", req.CredentialFiles, err)
+	// turn sends msg and returns the meta of that turn's terminal event.
+	sent := 0
+	turn := func(user, conv, msg, cid string) map[string]string {
+		t.Helper()
+		if code := call(user, "POST", "/api/aicli/conversations/"+conv+"/messages", `{"message":"`+msg+`","clientMessageId":"`+cid+`"}`, nil); code != http.StatusAccepted {
+			t.Fatalf("send: %d", code)
+		}
+		sent++
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			var page struct {
+				Items []struct {
+					Kind string
+					Meta map[string]string
+				}
+			}
+			call(user, "GET", "/api/aicli/conversations/"+conv+"/events?limit=500", "", &page)
+			var ends []map[string]string
+			for _, e := range page.Items {
+				if e.Kind == "turn.completed" || e.Kind == "turn.failed" || e.Kind == "turn.cancelled" {
+					ends = append(ends, e.Meta)
+				}
+			}
+			if len(ends) >= sent {
+				return ends[sent-1]
+			}
+		}
+		t.Fatal("the turn did not finish")
+		return nil
 	}
 
-	// a is disabled while the CLI runs; its refreshed login must still go to a, not to b.
-	accA, credsA, _ := store.Get(ctx, "a")
-	accA.Disabled = true
-	if _, err := store.Put(ctx, accA, &credsA, account.PutReplace); err != nil {
-		t.Fatal(err)
+	var conv struct{ ID, Model string }
+	if code := call("alice", "POST", "/api/aicli/conversations", `{"profile":"claude_code","model":"sonnet"}`, &conv); code != http.StatusCreated || conv.Model != "sonnet" {
+		t.Fatalf("create: %d %+v", code, conv)
 	}
-	if err := h.SaveCredentials(ctx, "alice", conv, map[string]string{".codex/auth.json": "tok-a2"}); err != nil {
-		t.Fatalf("SaveCredentials: %v", err)
+	if m := turn("alice", conv.ID, "hello", "c1"); m["account_id"] != "alice-claude" {
+		t.Errorf("first turn ran on %q, want alice-claude", m["account_id"])
 	}
-	if tokenOf("a") != "tok-a2" || tokenOf("b") != "tok-b" {
-		t.Errorf("a = %q, b = %q, want tok-a2 and tok-b", tokenOf("a"), tokenOf("b"))
+	if m := turn("alice", conv.ID, "/quota", "c2"); m["failure"] != "quota_exceeded" {
+		t.Errorf("quota turn = %v", m)
+	}
+	if m := turn("alice", conv.ID, "again", "c3"); m["account_id"] != "pool-claude-1" {
+		t.Errorf("after the quota alice ran on %q, want pool-claude-1", m["account_id"])
 	}
 
-	// a's login is replaced by an operator during the next turn: the stale refresh is dropped.
-	if _, err := h.Resolve(ctx, "alice", conversation.Conversation{ID: "c2", Profile: "openai_codex"}); err != nil {
-		t.Fatalf("Resolve c2: %v", err) // a is disabled, so this turn runs with b
+	var list struct{ Items []struct{ ID string } }
+	call("carol", "GET", "/api/pool/accounts", "", &list)
+	for _, it := range list.Items {
+		if !strings.HasPrefix(it.ID, "pool-") {
+			t.Errorf("carol sees %s", it.ID)
+		}
 	}
-	replaced, _, _ := store.Get(ctx, "b")
-	if _, err := store.Put(ctx, replaced, &account.Credentials{Files: map[string][]byte{".codex/auth.json": []byte("tok-b-new")}}, account.PutReplace); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.SaveCredentials(ctx, "alice", conversation.Conversation{ID: "c2", Profile: "openai_codex"}, map[string]string{".codex/auth.json": "stale"}); err == nil {
-		t.Error("a refresh of a replaced account was saved over it")
-	}
-	if tokenOf("b") != "tok-b-new" {
-		t.Errorf("b = %q, want the operator's replacement", tokenOf("b"))
-	}
-	// A conversation that never resolved an account saves nothing.
-	if err := h.SaveCredentials(ctx, "alice", conversation.Conversation{ID: "unknown", Profile: "openai_codex"}, map[string]string{"x": "y"}); err == nil {
-		t.Error("SaveCredentials without a resolved account succeeded")
+	if code := call("bob", "PATCH", "/api/pool/accounts/alice-claude", `{"label":"x"}`, nil); code != http.StatusNotFound {
+		t.Errorf("bob edits alice's account: %d", code)
 	}
 }

@@ -2,37 +2,16 @@ package httpapi
 
 import (
 	"net/http"
-	"net/url"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/baby-hero-404/aicli/conversation"
+	"github.com/baby-hero-404/aicli/transport/internal/httpx"
 )
 
-// originAllowed applies the origin policy. An Origin header, when present, must be allowed on
-// every method. Without one: a POST is refused unless allowNoOrigin (browsers always send
-// Origin on POST, so a missing one means a non-browser client); a GET is allowed because
-// browsers omit Origin on same-origin GETs, unless Sec-Fetch-Site says cross-site.
-//
-// Without a configured allowlist, an Origin is allowed when its host equals the request's.
+// originAllowed applies the shared origin policy (see httpx.OriginAllowed).
 func originAllowed(r *http.Request, allowed []string, allowNoOrigin bool) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			return allowNoOrigin
-		}
-		return r.Header.Get("Sec-Fetch-Site") != "cross-site"
-	}
-	if len(allowed) > 0 {
-		return slices.Contains(allowed, origin)
-	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	return strings.EqualFold(u.Host, r.Host)
+	return httpx.OriginAllowed(r, allowed, allowNoOrigin)
 }
 
 // window is a sliding-window rate limiter per principal.

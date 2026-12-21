@@ -56,6 +56,11 @@ type Adapter interface {
 	StreamingArgs(p profile.Profile, args []string) ([]string, error)
 	// WithModel returns args that select model, or ErrUnsupported.
 	WithModel(args []string, model string) ([]string, error)
+	// WithEffort returns args that set the reasoning effort, or ErrUnsupported. effort is one of
+	// Capabilities().Efforts; the caller checks that.
+	WithEffort(args []string, effort string) ([]string, error)
+	// Capabilities reports which per-run choices the CLI accepts.
+	Capabilities() Capabilities
 	// WithOutputSchema returns args that pass a JSON Schema, or ErrUnsupported.
 	WithOutputSchema(p profile.Profile, args []string, schema string) ([]string, error)
 	// ResumeInvocation returns args that continue sessionID, or an error wrapping
@@ -87,6 +92,16 @@ type Adapter interface {
 	Tool() (toolchain.ToolSpec, bool)
 }
 
+// Capabilities is what a caller may choose per run of a CLI. Model names are host
+// configuration (they change faster than the CLI); effort levels are what the CLI accepts.
+type Capabilities struct {
+	// Model is true when WithModel is implemented.
+	Model bool
+	// Efforts lists the accepted reasoning-effort levels, lowest first; nil means the CLI has no
+	// effort setting.
+	Efforts []string
+}
+
 // Base implements Adapter with safe defaults; embed it and override what differs. Name has no
 // default.
 type Base struct{}
@@ -107,6 +122,10 @@ func (Base) StreamingArgs(profile.Profile, []string) ([]string, error) {
 }
 
 func (Base) WithModel([]string, string) ([]string, error) { return nil, ErrUnsupported }
+
+func (Base) WithEffort([]string, string) ([]string, error) { return nil, ErrUnsupported }
+
+func (Base) Capabilities() Capabilities { return Capabilities{} }
 
 func (Base) WithOutputSchema(profile.Profile, []string, string) ([]string, error) {
 	return nil, ErrUnsupported
@@ -155,6 +174,24 @@ func ReplaceFlagPair(args []string, flag string, with []string) []string {
 		out = append(out, with...)
 	}
 	return out
+}
+
+// InsertBeforeFlag returns args with pair placed: an existing pair[0] flag has its value replaced
+// in place; otherwise pair goes right before the first occurrence of before, or at the end when
+// before is absent. args is not modified. CLIs whose prompt flag takes the next token (agy -p)
+// need this: nothing may land between the flag and its value.
+func InsertBeforeFlag(args []string, before string, pair []string) []string {
+	if len(pair) > 0 && slices.Contains(args, pair[0]) {
+		return ReplaceFlagPair(args, pair[0], pair)
+	}
+	i := slices.Index(args, before)
+	if i < 0 {
+		return append(slices.Clone(args), pair...)
+	}
+	out := make([]string, 0, len(args)+len(pair))
+	out = append(out, args[:i]...)
+	out = append(out, pair...)
+	return append(out, args[i:]...)
 }
 
 // FlagValue returns the value after the first occurrence of flag in args.

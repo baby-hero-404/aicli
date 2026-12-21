@@ -5,8 +5,10 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
@@ -128,12 +130,14 @@ func (s *Service) runTurn(p Principal, c Conversation, t Turn, message string, w
 	go func() { defer watchDone.Done(); s.watch(watchCtx, t, cancel) }()
 
 	var usage map[string]string
-	out, credsNotSaved := s.execute(ctx, p, c, t, message, w, &usage)
+	out, credsNotSaved, accountID := s.execute(ctx, p, c, t, message, w, &usage)
+	s.remember(c.ID, accountID)
 
 	stopWatch()
 	watchDone.Wait()
 
 	t.Status, t.Failure, t.RetryAfter, t.CredentialsNotSaved = out.status, out.failure, out.retryAfter, credsNotSaved
+	t.AccountID = accountID
 	t.FinishedAt = s.cfg.Now()
 	final := Event{Kind: kindOf(out.status), Meta: map[string]string{}}
 	for k, v := range usage {
@@ -147,6 +151,9 @@ func (s *Service) runTurn(p Principal, c Conversation, t Turn, message string, w
 	}
 	if credsNotSaved {
 		final.Meta["credentials_not_saved"] = "true"
+	}
+	if accountID != "" {
+		final.Meta["account_id"] = accountID
 	}
 	w.emit(final)
 	w.close() // the terminal event is stored before the conversation becomes idle
@@ -199,23 +206,39 @@ func (s *Service) watch(ctx context.Context, t Turn, cancel context.CancelCauseF
 	}
 }
 
-// execute resolves and runs the turn and works out how it ended. The second result is true
-// when refreshed credentials could not be saved.
-func (s *Service) execute(ctx context.Context, p Principal, c Conversation, t Turn, message string, w *writer, usage *map[string]string) (outcome, bool) {
+// execute resolves and runs the turn and works out how it ended. It also reports whether
+// refreshed credentials could not be saved, and the account used (with Config.Accounts).
+func (s *Service) execute(ctx context.Context, p Principal, c Conversation, t Turn, message string, w *writer, usage *map[string]string) (outcome, bool, string) {
 	prof, ok := profile.Lookup(c.Profile)
 	if !ok {
 		s.log.Error("conversation: unknown profile", "conversation_id", c.ID, "profile", c.Profile)
-		return failed(FailRunFailed, c), false
+		return failed(FailRunFailed, c), false, ""
 	}
 	base, err := s.cfg.Resolver.Resolve(ctx, p, c)
 	if err != nil {
 		s.log.Error("conversation: resolve", "conversation_id", c.ID, "turn_id", t.ID, "err", err)
-		return failed(FailRunFailed, c), false
+		return failed(FailRunFailed, c), false, ""
 	}
 	// Everything the client could influence is set here, over whatever the resolver returned.
+	// The model and effort were checked against the allowlist when the turn was accepted.
 	base.Profile, base.Command, base.Args, base.ExtraArgs = c.Profile, prof.Command, prof.Args, nil
 	base.Prompt, base.ResumeSessionID = message, c.SessionID
-	base.OnEvent = func(e stream.Event) { forward(w, e, usage) }
+	if t.Model != "" {
+		base.Model = t.Model
+	}
+	if t.Effort != "" {
+		base.Effort = t.Effort
+	}
+	var output atomic.Int64 // assistant text and tool calls seen, for RetryBeforeOutput
+	base.OnEvent = func(e stream.Event) {
+		if e.Kind == stream.KindAssistantText || e.Kind == stream.KindToolUse {
+			output.Add(1)
+		}
+		forward(w, e, usage)
+	}
+	if s.cfg.Accounts != nil {
+		return s.executeOnAccount(ctx, p, c, t, base, &output)
+	}
 
 	res, runErr := s.cfg.Runner.Run(ctx, base)
 
@@ -228,7 +251,51 @@ func (s *Service) execute(ctx context.Context, p Principal, c Conversation, t Tu
 		}
 		scancel()
 	}
-	return s.classify(ctx, c, res, runErr), credsNotSaved
+	return s.classify(ctx, c, res, runErr), credsNotSaved, ""
+}
+
+// executeOnAccount runs the turn through the account pool: the principal's accounts only, the
+// previous turn's account first. The pool keeps refreshed logins and records cooldowns and
+// quarantines itself.
+func (s *Service) executeOnAccount(ctx context.Context, p Principal, c Conversation, t Turn, base run.Request, output *atomic.Int64) (outcome, bool, string) {
+	acc := s.cfg.Accounts
+	if len(base.CredentialFiles) > 0 || len(base.CredentialEnv) > 0 {
+		s.log.Error("conversation: the resolver returned credentials while accounts are configured", "conversation_id", c.ID, "turn_id", t.ID)
+		return failed(FailRunFailed, c), false, ""
+	}
+	subj, err := acc.Subject(ctx, p)
+	if err != nil {
+		s.log.Error("conversation: account subject", "conversation_id", c.ID, "turn_id", t.ID, "err", err)
+		return failed(FailRunFailed, c), false, ""
+	}
+	prefer := s.preferred(c.ID)
+	for attempt := 0; ; attempt++ {
+		res, accountID, runErr := acc.Pool.RunWith(ctx, base, account.RunOptions{Prefer: prefer, Subject: &subj})
+		retry := acc.RetryBeforeOutput && runErr == nil && res != nil &&
+			(res.QuotaExceeded || res.AuthInvalidConfirmed) && output.Load() == 0 &&
+			attempt < maxAccountRetries && ctx.Err() == nil
+		if retry {
+			s.log.Info("conversation: retry on another account", "conversation_id", c.ID, "turn_id", t.ID, "account_id", accountID)
+			prefer = ""
+			continue
+		}
+		var na *account.NoAccountError
+		switch {
+		case errors.As(runErr, &na) && context.Cause(ctx) == nil:
+			if na.Kind == account.KindQuota {
+				var wait time.Duration
+				if !na.RetryAfter.IsZero() {
+					wait = max(na.RetryAfter.Sub(s.cfg.Now()), 0)
+				}
+				return outcome{status: TurnFailed, failure: FailQuotaExceeded, retryAfter: wait, resumable: c.Resumable}, false, ""
+			}
+			return failed(FailNoAccount, c), false, ""
+		case errors.Is(runErr, account.ErrCredentialWriteBack) && res != nil:
+			s.log.Error("conversation: save refreshed credentials", "conversation_id", c.ID, "turn_id", t.ID, "account_id", accountID, "err", runErr)
+			return s.classify(ctx, c, res, nil), true, accountID
+		}
+		return s.classify(ctx, c, res, runErr), false, accountID
+	}
 }
 
 // forward passes a decoded CLI event to the writer. The turn's own start and end events are

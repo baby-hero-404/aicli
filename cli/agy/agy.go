@@ -51,6 +51,23 @@ func (Adapter) StreamingArgs(p profile.Profile, args []string) ([]string, error)
 	return cli.ReplaceFlagPair(args, "--output-format", p.StreamArgs), nil
 }
 
+// WithModel implements cli.Adapter: --model <slug from agy models>, placed before -p because -p
+// takes the next token as the prompt.
+func (Adapter) WithModel(args []string, model string) ([]string, error) {
+	return cli.InsertBeforeFlag(args, "-p", []string{"--model", model}), nil
+}
+
+// WithEffort implements cli.Adapter: --effort, placed before -p.
+func (Adapter) WithEffort(args []string, effort string) ([]string, error) {
+	return cli.InsertBeforeFlag(args, "-p", []string{"--effort", effort}), nil
+}
+
+// Capabilities implements cli.Adapter (levels from docs/cli/antigravity.md; which ones a model
+// honours is model-dependent).
+func (Adapter) Capabilities() cli.Capabilities {
+	return cli.Capabilities{Model: true, Efforts: []string{"low", "medium", "high", "xhigh", "max"}}
+}
+
 // ResumeInvocation implements cli.Adapter.
 func (Adapter) ResumeInvocation(args []string, sessionID string) ([]string, error) {
 	return append(slices.Clone(args), "--conversation", sessionID), nil

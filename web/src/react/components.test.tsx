@@ -284,6 +284,33 @@ describe("<ConversationList>", () => {
     expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
   });
 
+  it("offers the models and efforts the server allows for the chosen profile, and hides what a profile lacks", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const profiles = [
+      { profile: "claude_code", models: ["sonnet", "opus"], efforts: ["low", "high"] },
+      { profile: "antigravity", models: [], efforts: [] },
+    ];
+    const { server, container } = mount({ profiles }, () => (
+      <ConversationList profiles={["claude_code", "antigravity"]} onSelect={onSelect} />
+    ));
+    const model = await screen.findByRole("combobox", { name: "Model" });
+    await user.selectOptions(model, "opus");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Effort" }), "high");
+    const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
+    expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    await waitFor(() => expect(onSelect).toHaveBeenLastCalledWith("c-new"));
+    expect(server.callsTo("/conversations").find((c) => c.method === "POST")?.body).toEqual({
+      profile: "claude_code",
+      model: "opus",
+      effort: "high",
+    });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Profile" }), "antigravity");
+    expect(screen.queryByRole("combobox", { name: "Model" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Effort" })).toBeNull();
+  });
+
   it("lets the user pick a profile when multiple profiles are configured", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();

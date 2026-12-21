@@ -29,6 +29,9 @@ stream yet and are rejected at start-up.
 - `AppendEvents` must assign **consecutive** `Seq` per conversation, also under concurrent
   appends. Add an index on `(conversation_id, seq)`.
 - `FinishTurn` updates the turn and the conversation in one transaction.
+- Persist `Conversation.Model`/`Effort` and `Turn.Model`/`Effort`/`AccountID` (new in this
+  version; a host store adds nullable columns, and old rows read as empty, which means the CLI
+  default). `storetest` checks the round trip.
 - Events and conversations may contain user text; encrypt at rest if your data policy requires it.
 
 ### Resolver requirements
@@ -57,6 +60,7 @@ svc, err := conversation.NewService(conversation.Config{
     Authorizer: conversation.OwnerOnly{},
     Resolver:   myResolver,
     Profiles:   []string{"antigravity"},   // what clients may pick
+    Models:     map[string][]string{"antigravity": {"gemini-3-pro"}}, // models clients may pick
     Logger:     logger,                    // audit lines; never message text or output
 })
 
@@ -71,6 +75,45 @@ mux.Handle("/api/aicli/", http.StripPrefix("/api/aicli", api))   // net/http, ch
 go func() { for range time.Tick(time.Minute) { svc.RecoverStale(ctx) } }() // after a crash
 defer svc.Close(shutdownCtx)                                               // interrupts running turns
 ```
+
+### Model and effort
+
+A conversation has an optional `Model` and `Effort`, and each turn may override them
+(`CreateWith(ctx, p, CreateInput{Profile, Title, Model, Effort})`,
+`SendWith(ctx, p, id, SendInput{Message, ClientMessageID, Model, Effort})`; `Create` and `Send` are
+the same without them). Only allowlisted values get through: a model must be in
+`Config.Models[profile]` (empty means the CLI's default), an effort in the CLI's own
+`Capabilities().Efforts`, anything else is `ErrOptionNotAllowed` (HTTP `400 option_not_allowed`). A
+client never passes CLI flags. `Service.Options()` (HTTP `GET /profiles`) lists the choices per
+profile; `efforts` is empty when the CLI has none, and the UI then hides the effort picker. The turn
+stores what it ran with (`Turn.Model`, `Turn.Effort`).
+
+### Logins from an account pool
+
+Set `Config.Accounts` to lease each turn's login from an `account.Pool` instead of the Resolver's
+`CredentialFiles` (the Resolver still gives the workspace, image and session directory, and must
+return no credentials):
+
+```go
+Accounts: &conversation.Accounts{
+    Pool:    pool,                                       // *account.Pool
+    Subject: func(ctx context.Context, p conversation.Principal) (account.Subject, error) { /* your users */ },
+    RetryBeforeOutput: false,                            // opt-in, see below
+},
+```
+
+- The turn runs on an account the principal's `Subject` may use, ordered by the pool's `Routing`,
+  and passes the turn's model, so `Account.Models` and per-model cooldowns apply.
+- **Sticky.** The next turn of the conversation prefers the account the previous one used (kept in
+  memory per instance), so a resumed CLI session keeps its login while that account is eligible. A
+  turn that moves to another account still resumes the session directory; if the CLI refuses the
+  session under the new login, the turn fails with `session_expired`.
+- No usable account fails the turn with `quota_exceeded` (+ `retry_after_seconds`) when they are
+  all cooling down, else `no_account`. The `turn.completed`/`turn.failed` event carries
+  `meta.account_id`; `Turn.AccountID` stores it.
+- `RetryBeforeOutput` reruns the turn on the next account (at most 3 times) when the CLI hit a quota
+  or a confirmed dead login **before** it printed text or used a tool. It is off by default: a run
+  may have had effects the service cannot see.
 
 `examples/go-server` is a complete, runnable host (do not expose it: its authentication is a
 plain header).
@@ -138,7 +181,12 @@ export function Workspace({ id, setId }: { id?: string; setId: (id: string) => v
 
 - Components are unstyled and expose `aicli-*` class names (`aicli-messages`, `aicli-turn`,
   `aicli-user`, `aicli-assistant`, `aicli-tools`, `aicli-input`, `aicli-status`, `aicli-export`,
-  `aicli-list`, `aicli-error`, `aicli-hint`) and `data-status` attributes to style against.
+  `aicli-list`, `aicli-error`, `aicli-hint`, `aicli-model-select`, `aicli-effort-select`,
+  `aicli-accounts`, `aicli-account`, `aicli-badge`) and `data-status`/`data-state` attributes to
+  style against.
+- `ConversationList` reads `GET /profiles` and shows Model and Effort pickers for the chosen profile
+  (Effort only when the CLI has levels). `AccountManager` (with `createAccountsClient`) manages the
+  accounts of `transport/accountapi`; see [accounts.md](accounts.md).
 - Every React module is marked `"use client"`, so they work in the Next.js App Router. Import
   from `@aicli/ui/client` alone for a non-React view.
 - All requests, including the event stream, go through `fetch` with your headers; no token is ever
@@ -164,10 +212,11 @@ fields are rejected.
 
 | Method and path | Body or query | Result |
 |---|---|---|
-| `POST /conversations` | `{profile, title?}` (title ≤ 255 chars) | `201` conversation |
+| `GET /profiles` | | `{items: [{profile, models, efforts}]}` |
+| `POST /conversations` | `{profile, title?, model?, effort?}` (title ≤ 255 chars) | `201` conversation |
 | `GET /conversations` | `cursor`, `limit` 1–100 (default 20) | `{items, nextCursor?}` |
 | `GET /conversations/{id}` | | conversation |
-| `POST /conversations/{id}/messages` | `{message ≤ 32 KiB, clientMessageId ^[A-Za-z0-9_-]{1,64}$}` | `202` turn; `200` if the key was seen |
+| `POST /conversations/{id}/messages` | `{message ≤ 32 KiB, clientMessageId ^[A-Za-z0-9_-]{1,64}$, model?, effort?}` | `202` turn; `200` if the key was seen |
 | `POST /conversations/{id}/turns/{turnId}/cancel` | | `202`; idempotent |
 | `GET /conversations/{id}/events` | `after` ≥ 0, `limit` 1–500 (default 200) | `{items}` |
 | `GET /conversations/{id}/stream` | header `Last-Event-ID` | `text/event-stream`, open across turns |
@@ -177,12 +226,12 @@ Errors: `{"error":{"code","message"}}`. Codes: `unauthenticated` 401, `forbidden
 `origin_not_allowed` 403, `not_found` 404 (also for conversations you may not see),
 `turn_in_progress` / `turn_not_running` / `not_resumable` 409, `message_too_large` 413,
 `unsupported_media_type` 415, `rate_limited` 429, `unknown_field` / `invalid_field` /
-`invalid_query` / `profile_not_allowed` 400, `internal` 500.
+`invalid_query` / `profile_not_allowed` / `option_not_allowed` 400, `internal` 500.
 
 Event kinds: `user.message`, `turn.started`, `assistant.text`, `tool.use`, `tool.result`,
 `turn.completed`, `turn.failed`, `turn.cancelled`. A `turn.failed` carries `meta.failure`:
 `quota_exceeded` (+ `retry_after_seconds` when known), `auth_invalid`, `awaiting_input`,
-`session_expired`, `interrupted` or `run_failed`.
+`session_expired`, `interrupted`, `run_failed` or `no_account` (with `Config.Accounts`).
 
 ## Security checklist for hosts
 

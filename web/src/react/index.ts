@@ -1,3 +1,5 @@
+export { AccountManager, formatRemaining } from "./AccountManager";
+export type { AccountManagerProps } from "./AccountManager";
 export { AicliProvider, useClient } from "./AicliProvider";
 export { Conversation } from "./Conversation";
 export type { ConversationProps } from "./Conversation";

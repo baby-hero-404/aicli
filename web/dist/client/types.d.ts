@@ -5,6 +5,9 @@ export interface Conversation {
   id: string;
   title?: string;
   profile: string;
+  /** The conversation's default model and effort; absent means the CLI's own default. */
+  model?: string;
+  effort?: string;
   /** False once the CLI session can no longer be continued; history stays readable. */
   resumable: boolean;
   /** The running turn, if any. */
@@ -32,7 +35,10 @@ export interface ConversationEvent {
   kind: EventKind;
   text?: string;
   tool?: ToolInfo;
-  /** For turn.failed: `failure` (for example "quota_exceeded") and, when known, `retry_after_seconds`. */
+  /**
+   * For turn.failed: `failure` (for example "quota_exceeded") and, when known, `retry_after_seconds`.
+   * On the final event of a turn run on a pooled account: `account_id`.
+   */
   meta?: Record<string, string>;
 }
 export interface ConversationPage {
@@ -40,6 +46,14 @@ export interface ConversationPage {
   nextCursor?: string;
 }
 export type ExportFormat = "md" | "json";
+/** What a client may choose for one allowlisted profile. */
+export interface ProfileOptions {
+  profile: string;
+  /** Allowed models; the CLI default (no model) is always allowed. */
+  models: string[];
+  /** The CLI's reasoning-effort levels, lowest first; empty when it has none. */
+  efforts: string[];
+}
 export interface ClientOptions {
   /** URL prefix where the host mounted the API, for example "/api/aicli". */
   baseUrl: string;

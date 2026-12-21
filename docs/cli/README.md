@@ -43,6 +43,19 @@ positional prompt does **not** load the file). With `PromptViaStdin: true` and
 no setup, cleanup or capture, the CLI is started directly and the prompt is
 handed over in memory: no shell and no prompt file.
 
+### Model and reasoning effort
+
+`run.Request.Model` and `run.Request.Effort` go through the adapter (`WithModel`, `WithEffort`); an
+effort the CLI does not list in `Capabilities().Efforts` is refused before anything starts.
+
+| CLI | Model flag | Effort | Levels |
+| --- | --- | --- | --- |
+| Claude Code | `--model` | `--effort` | low, medium, high |
+| Codex | `-m` (after `exec`) | `-c model_reasoning_effort="…"` | low, medium, high |
+| Antigravity (`agy`) | `--model` (before `-p`) | `--effort` (before `-p`) | low, medium, high, xhigh, max |
+
+Clients pick from these through the conversation API (`GET /profiles`); they never pass raw flags.
+
 ### Credentials, output verification and hygiene
 
 - **Never mount anything from the host user's `HOME` into a sandbox.** Stage

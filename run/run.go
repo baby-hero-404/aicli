@@ -134,6 +134,9 @@ type Request struct {
 	// reports SchemaApplied false.
 	Model        string
 	OutputSchema json.RawMessage
+	// Effort sets the CLI's reasoning effort: one of the levels its adapter declares
+	// (cli.Capabilities.Efforts), else ErrInvalidRequest. Empty keeps the CLI's default.
+	Effort string
 	// MaxOutputBytes, if > 0, kills the run that writes more than this to stdout or stderr
 	// (see sandbox.CommandRequest.MaxOutputBytes).
 	MaxOutputBytes int64
@@ -266,6 +269,16 @@ func (r *Runner) registry() (*cli.Registry, error) {
 		return nil, fmt.Errorf("run: built-in CLI registry: %w", err)
 	}
 	return reg, nil
+}
+
+// Capabilities returns the per-run choices (model, effort levels) of the profile ref's CLI;
+// false for an unknown ref or an unusable registry.
+func (r *Runner) Capabilities(ref string) (cli.Capabilities, bool) {
+	reg, err := r.registry()
+	if err != nil {
+		return cli.Capabilities{}, false
+	}
+	return reg.Capabilities(ref)
 }
 
 // layout returns where the runtime places req's workspace and HOME.
@@ -578,6 +591,11 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	if req.Model != "" && !modelRe.MatchString(req.Model) {
 		return nil, fmt.Errorf("%w: model name %q is not acceptable", ErrInvalidRequest, req.Model)
 	}
+	if req.Effort != "" {
+		if caps, ok := reg.Capabilities(req.Profile); !ok || !slices.Contains(caps.Efforts, req.Effort) {
+			return nil, fmt.Errorf("%w: effort %q is not supported by profile %q", ErrInvalidRequest, req.Effort, req.Profile)
+		}
+	}
 	if len(req.OutputSchema) > 0 {
 		var obj map[string]any
 		if json.Unmarshal(req.OutputSchema, &obj) != nil || obj == nil {
@@ -655,15 +673,21 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		args = append(args, a)
 	}
 	schemaApplied := false
-	if req.Model != "" || len(req.OutputSchema) > 0 {
+	if req.Model != "" || req.Effort != "" || len(req.OutputSchema) > 0 {
 		mp, ma, known := reg.Lookup(req.Profile)
 		if !known {
-			return nil, fmt.Errorf("%w: Model and OutputSchema need a known profile, got %q", ErrInvalidRequest, req.Profile)
+			return nil, fmt.Errorf("%w: Model, Effort and OutputSchema need a known profile, got %q", ErrInvalidRequest, req.Profile)
 		}
 		if req.Model != "" {
 			var err error
 			if args, err = ma.WithModel(args, req.Model); err != nil {
 				return nil, fmt.Errorf("%w: model: %v", ErrInvalidRequest, err)
+			}
+		}
+		if req.Effort != "" {
+			var err error
+			if args, err = ma.WithEffort(args, req.Effort); err != nil {
+				return nil, fmt.Errorf("%w: effort: %v", ErrInvalidRequest, err)
 			}
 		}
 		if len(req.OutputSchema) > 0 && mp.OutputSchemaFlag != "" {

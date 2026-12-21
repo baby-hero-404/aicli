@@ -11,7 +11,7 @@ func (a *api) create(w http.ResponseWriter, r *http.Request, p conversation.Prin
 	if !a.decode(w, r, &req) {
 		return
 	}
-	c, err := a.svc.Create(r.Context(), p, req.Profile, req.Title)
+	c, err := a.svc.CreateWith(r.Context(), p, conversation.CreateInput{Profile: req.Profile, Title: req.Title, Model: req.Model, Effort: req.Effort})
 	if err != nil {
 		a.serviceError(w, err)
 		return
@@ -50,4 +50,23 @@ func (a *api) get(w http.ResponseWriter, r *http.Request, p conversation.Princip
 		return
 	}
 	a.json(w, http.StatusOK, toConversation(c))
+}
+
+// profiles lists the allowlisted profiles with the models and efforts a client may choose.
+func (a *api) profiles(w http.ResponseWriter, _ *http.Request, _ conversation.Principal) {
+	opts := a.svc.Options()
+	out := make([]profileDTO, len(opts))
+	for i, o := range opts {
+		out[i] = profileDTO{Profile: o.Profile, Models: nonNil(o.Models), Efforts: nonNil(o.Efforts)}
+	}
+	a.json(w, http.StatusOK, struct {
+		Items []profileDTO `json:"items"`
+	}{out})
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }

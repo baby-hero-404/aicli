@@ -57,6 +57,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"AppendEventsConcurrentSeqIsGapFree", testAppendConcurrent},
 		{"ListEventsPagination", testListEvents},
 		{"EventsAreIsolatedFromCallerMutation", testEventAliasing},
+		{"ModelEffortAndAccountArePersisted", testOptionsPersisted},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { tt.fn(t, newStore(t)) })
@@ -419,5 +420,29 @@ func testEventAliasing(t *testing.T, s conversation.Store) {
 	again, _ := s.ListEvents(ctx, "c1", 0, 10)
 	if again[0].Tool.Summary != "s" {
 		t.Error("stored event changed after the caller mutated a returned event")
+	}
+}
+
+// testOptionsPersisted: the model and effort of a conversation and of a turn, and the account a
+// turn ran on, survive a round trip.
+func testOptionsPersisted(t *testing.T, s conversation.Store) {
+	ctx := context.Background()
+	c := conv("c1", "alice", 0)
+	c.Model, c.Effort = "m1", "high"
+	must(t, s.CreateConversation(ctx, c))
+	if gc, _ := s.GetConversation(ctx, "c1"); gc.Model != "m1" || gc.Effort != "high" {
+		t.Errorf("conversation = %+v", gc)
+	}
+	tr := turn("t1", "c1", "m1")
+	tr.Model, tr.Effort = "m2", "low"
+	tr, err := s.ClaimTurn(ctx, tr)
+	must(t, err)
+	if tr.Model != "m2" || tr.Effort != "low" {
+		t.Errorf("claimed turn = %+v", tr)
+	}
+	tr.AccountID = "acc-1"
+	must(t, s.FinishTurn(ctx, withStatus(tr, conversation.TurnCompleted), "", true))
+	if got, _ := s.GetTurn(ctx, "t1"); got.Model != "m2" || got.Effort != "low" || got.AccountID != "acc-1" {
+		t.Errorf("turn = %+v", got)
 	}
 }

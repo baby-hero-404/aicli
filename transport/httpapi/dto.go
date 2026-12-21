@@ -14,6 +14,8 @@ type conversationDTO struct {
 	ID           string    `json:"id"`
 	Title        string    `json:"title,omitempty"`
 	Profile      string    `json:"profile"`
+	Model        string    `json:"model,omitempty"`
+	Effort       string    `json:"effort,omitempty"`
 	Resumable    bool      `json:"resumable"`
 	ActiveTurnID string    `json:"activeTurnId,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
@@ -22,7 +24,7 @@ type conversationDTO struct {
 
 func toConversation(c conversation.Conversation) conversationDTO {
 	return conversationDTO{
-		ID: c.ID, Title: c.Title, Profile: c.Profile, Resumable: c.Resumable,
+		ID: c.ID, Title: c.Title, Profile: c.Profile, Model: c.Model, Effort: c.Effort, Resumable: c.Resumable,
 		ActiveTurnID: c.ActiveTurnID, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 }
@@ -73,11 +75,21 @@ func toEvent(e conversation.Event) eventDTO {
 type createRequest struct {
 	Profile string `json:"profile"`
 	Title   string `json:"title"`
+	Model   string `json:"model"`
+	Effort  string `json:"effort"`
 }
 
 type sendRequest struct {
 	Message         string `json:"message"`
 	ClientMessageID string `json:"clientMessageId"`
+	Model           string `json:"model"`
+	Effort          string `json:"effort"`
+}
+
+type profileDTO struct {
+	Profile string   `json:"profile"`
+	Models  []string `json:"models"`
+	Efforts []string `json:"efforts"`
 }
 
 type errorBody struct {

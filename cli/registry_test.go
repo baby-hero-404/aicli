@@ -439,3 +439,70 @@ func TestReplaceFlagPair(t *testing.T) {
 		t.Errorf("input modified: %q", in)
 	}
 }
+
+// S1.1-S1.3, S1.5: model and effort per CLI, and agy's -p keeps its value.
+func TestAdapter_ModelAndEffort(t *testing.T) {
+	reg := registry(t)
+	tests := []struct {
+		name, ref     string
+		args          []string
+		model, effort string
+		want          []string
+	}{
+		{"claude", "claude_code", []string{"-p", "prompt", "--output-format", "json"}, "sonnet", "high",
+			[]string{"-p", "prompt", "--output-format", "json", "--model", "sonnet", "--effort", "high"}},
+		{"claude replaces", "claude_code", []string{"--model", "opus", "-p", "x"}, "sonnet", "",
+			[]string{"--model", "sonnet", "-p", "x"}},
+		{"agy before -p", "antigravity", []string{"--dangerously-skip-permissions", "-p", "prompt", "--output-format", "json"}, "m1", "max",
+			[]string{"--dangerously-skip-permissions", "--model", "m1", "--effort", "max", "-p", "prompt", "--output-format", "json"}},
+		{"agy without -p", "antigravity", []string{"--output-format", "json"}, "m1", "",
+			[]string{"--output-format", "json", "--model", "m1"}},
+		{"codex", "openai_codex", []string{"exec", "--json", "-"}, "gpt-x", "low",
+			[]string{"exec", "-c", `model_reasoning_effort="low"`, "-m", "gpt-x", "--json", "-"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, a, ok := reg.Lookup(tc.ref)
+			if !ok {
+				t.Fatal("unknown ref")
+			}
+			args := tc.args
+			var err error
+			if tc.model != "" {
+				if args, err = a.WithModel(args, tc.model); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.effort != "" {
+				if args, err = a.WithEffort(args, tc.effort); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Equal(args, tc.want) {
+				t.Errorf("args = %q, want %q", args, tc.want)
+			}
+		})
+	}
+	caps, ok := reg.Capabilities("antigravity")
+	if !ok || !caps.Model || !slices.Equal(caps.Efforts, []string{"low", "medium", "high", "xhigh", "max"}) {
+		t.Errorf("agy capabilities = %+v, %v", caps, ok)
+	}
+	caps.Efforts[0] = "changed"
+	if again, _ := reg.Capabilities("antigravity"); again.Efforts[0] != "low" {
+		t.Error("Capabilities must return a copy")
+	}
+	if _, ok := reg.Capabilities("nope"); ok {
+		t.Error("unknown ref has no capabilities")
+	}
+	if _, err := (cli.Base{}).WithEffort(nil, "low"); !errors.Is(err, cli.ErrUnsupported) {
+		t.Errorf("Base.WithEffort = %v", err)
+	}
+}
+
+func TestInsertBeforeFlag(t *testing.T) {
+	in := []string{"a", "-p", "x"}
+	got := cli.InsertBeforeFlag(in, "-p", []string{"--k", "v"})
+	if !slices.Equal(got, []string{"a", "--k", "v", "-p", "x"}) || !slices.Equal(in, []string{"a", "-p", "x"}) {
+		t.Errorf("got %q, input %q", got, in)
+	}
+}

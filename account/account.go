@@ -44,6 +44,15 @@ type Account struct {
 	ModelCooldowns map[string]time.Time
 	// LastSelectedAt is set by Acquire.
 	LastSelectedAt time.Time
+
+	// Owner is the opaque ID of the user the account belongs to ("" for one an administrator or
+	// the system created). Scope says who may lease it (see Subject.CanUse); empty means
+	// ScopeGlobal, which is how records written before scopes existed behave. Groups are the
+	// groups of a ScopeGroup account. Label is a display name.
+	Owner  string
+	Scope  Scope
+	Groups []string
+	Label  string
 	// Revision changes only when the credentials or their trust change (see Store).
 	Revision uint64
 
@@ -106,6 +115,15 @@ type AcquireRequest struct {
 	// AccountID pins one account (an explicit choice or the owner of a session to resume).
 	AccountID string
 	LeaseTTL  time.Duration
+	// Subject, when set, limits the request to the accounts it may use (Subject.CanUse); the
+	// others are invisible: never leased, never counted, and pinning one is ErrNotFound. Nil
+	// means no visibility check, as before scopes existed.
+	Subject *Subject
+	// Routing orders the candidates of a request with a Subject (see Routing).
+	Routing Routing
+	// Prefer names an account to take first when it is eligible (the account of a
+	// conversation's previous turn); it is a preference, not a pin.
+	Prefer string
 }
 
 // Outcome is what a run did to its account.
@@ -181,6 +199,13 @@ const (
 
 var idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
+// Limits of the descriptive fields.
+const (
+	MaxLabelRunes = 64
+	MaxOwnerBytes = 256
+	MaxGroups     = 32
+)
+
 // ValidID reports whether id is acceptable as an account ID (and as a file name).
 func ValidID(id string) bool { return idRe.MatchString(id) }
 
@@ -196,6 +221,9 @@ func ValidateForPut(acc Account, creds *Credentials, mode PutMode, hasFiles bool
 	}
 	if acc.MaxConcurrent < 0 {
 		return acc, fmt.Errorf("%w: MaxConcurrent must not be negative", ErrInvalidAccount)
+	}
+	if err := validateAccess(acc); err != nil {
+		return acc, err
 	}
 	switch {
 	case mode == PutUpdate && creds != nil:

@@ -6,7 +6,7 @@ Start here if you are an agent deciding whether and how to use this repository.
 
 - [Agent guide](docs/agents.md): which entry point to use, exact commands that were run, how to read results, rules and pitfalls
 - [aicli-run](docs/aicli-run.md): flags, outputs, sessions and resume
-- [Accounts](docs/accounts.md): account store, aicli-auth, leases, encryption at rest
+- [Accounts](docs/accounts.md): account store, access scopes and routing, HTTP account API, aicli-auth, leases, encryption at rest
 - [CLI adapters](docs/cli/adapters.md): adding a CLI
 - [Per-CLI notes](docs/cli/README.md): Codex, Claude Code, Antigravity
 - [Migration to v0.4](docs/migration-v0.4.md): behavior changes and known limits

@@ -1,7 +1,8 @@
 # Migrating from v0.3.x to v0.4
 
 What changes for code that calls aicli (an evaluation harness wrapper, a Go service adapter) and
-for people who run its commands. Nothing here needs a database change.
+for people who run its commands. Only the multi-account and model/effort additions (last section)
+add fields a host store must persist.
 
 ## Build
 
@@ -83,3 +84,21 @@ only where nobody else controls your `PATH` directories.
 `examples/go-server` now allows only the `antigravity` profile by default. Pass `--profiles` to
 enable tool-running profiles such as `openai_codex` or `claude_code`, and only behind your own
 authentication.
+
+## Multi-account access, model and effort (additive)
+
+Existing code keeps working; these are new fields and options. See the
+[spec set](openspecs/multi-account-management/proposal.md).
+
+- **`cli.Adapter` gained `WithEffort` and `Capabilities()`.** An adapter that embeds `cli.Base` gets
+  "unsupported" and no levels; one that does not must add both methods.
+- **`account.Store` implementations** persist `Account.Owner`, `Scope`, `Groups`, `Label` and honor
+  `AcquireRequest.Subject`, `Routing` and `Prefer`; rerun `storetest`. Stored records without the
+  new fields read as `global`, so nothing becomes private by accident.
+- **`conversation.Store` implementations** persist `Conversation.Model`, `Conversation.Effort`,
+  `Turn.Model`, `Turn.Effort` and `Turn.AccountID` (add nullable columns; empty means the CLI
+  default); rerun `storetest`.
+- **New failure code** `no_account` (only with `Config.Accounts`), and `400 option_not_allowed`
+  for a model or effort that is not allowlisted. Clients that switch on these codes should add them.
+- `aicli-auth` gained `--owner`, `--scope`, `--groups`, `--label` and the `set` command; `list` has
+  three more columns, so scripts that parse it by position need updating.

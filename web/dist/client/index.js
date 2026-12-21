@@ -1,5 +1,7 @@
 import { ApiError } from "./types.js";
-import { createClient, newClientMessageId, readError } from "./api.js";
+import { readError } from "./http.js";
+import { createAccountsClient } from "./accounts.js";
+import { createClient, newClientMessageId } from "./api.js";
 import { SseParser } from "./sse.js";
 import { streamEvents } from "./events.js";
-export { ApiError, SseParser, createClient, newClientMessageId, readError, streamEvents };
+export { ApiError, SseParser, createAccountsClient, createClient, newClientMessageId, readError, streamEvents };

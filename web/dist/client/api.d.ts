@@ -1,4 +1,5 @@
-import { ApiError, ClientOptions, Conversation, ConversationEvent, ConversationPage, ExportFormat, Turn } from "./types.js";
+import { ClientOptions, Conversation, ConversationEvent, ConversationPage, ExportFormat, ProfileOptions, Turn } from "./types.js";
+import { readError } from "./http.js";
 export interface SendResult {
   turn: Turn;
   /** True when the server had already seen this clientMessageId and started nothing new. */
@@ -11,10 +12,17 @@ export interface ExportedFile {
 }
 export interface Client {
   readonly options: Readonly<ClientOptions>;
+  profiles: {
+    /** The profiles a client may pick, with the models and effort levels each allows. */
+    list(signal?: AbortSignal): Promise<ProfileOptions[]>;
+  };
   conversations: {
+    /** `model` and `effort` must be among the profile's options; empty means the CLI default. */
     create(input: {
       profile: string;
       title?: string;
+      model?: string;
+      effort?: string;
     }, signal?: AbortSignal): Promise<Conversation>;
     list(input?: {
       cursor?: string;
@@ -27,6 +35,8 @@ export interface Client {
     send(id: string, input: {
       message: string;
       clientMessageId?: string;
+      model?: string;
+      effort?: string;
     }, signal?: AbortSignal): Promise<SendResult>;
   };
   turns: {
@@ -49,7 +59,6 @@ export interface Client {
 }
 /** Creates an API client. It never throws on construction. */
 export declare function createClient(options: ClientOptions): Client;
-/** Turns an error response into an ApiError, using the server's error envelope when present. */
-export declare function readError(res: Response): Promise<ApiError>;
 /** A fresh idempotency key: letters, digits, "-" and "_", at most 64 characters. */
 export declare function newClientMessageId(): string;
+export { readError };

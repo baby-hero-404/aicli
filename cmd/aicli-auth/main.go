@@ -19,10 +19,13 @@
 //	                              runs the profile's auth check with the account's login
 //	enable --id ID | disable --id ID | clear-cooldown --id ID
 //	remove --id ID [--force]
+//	set --id ID [--label L] [--scope S] [--groups a,b] [--owner U] [--priority N]
+//	                              changes access settings, display name or priority
 //	encrypt                       rewrites every plaintext record encrypted (needs
 //	                              AICLI_ACCOUNT_PASSPHRASE_FILE; records already encrypted stay)
 //
-// Account flags: --priority N (lower first), --models a,b (empty: any), --max-concurrent N.
+// Account flags: --priority N (lower first), --models a,b (empty: any), --max-concurrent N,
+// --owner U, --scope private|group|global (default global), --groups a,b, --label L.
 //
 // The store is a directory (default $HOME/.aicli/accounts, or AICLI_ACCOUNT_STORE, or --store),
 // readable by this user only. Its files are encrypted when AICLI_ACCOUNT_PASSPHRASE_FILE names a
@@ -177,6 +180,8 @@ func dispatch(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 		return c.clearCooldown(cmdArgs)
 	case "remove":
 		return c.remove(cmdArgs)
+	case "set":
+		return c.set(cmdArgs)
 	case "encrypt":
 		return c.encrypt(cmdArgs)
 	}

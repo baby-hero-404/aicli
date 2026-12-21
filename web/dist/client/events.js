@@ -1,5 +1,5 @@
 import { ApiError } from "./types.js";
-import { readError } from "./api.js";
+import { readError } from "./http.js";
 import { SseParser } from "./sse.js";
 // src/client/events.ts
 /** Statuses that retrying cannot fix: the stream stops and the promise rejects. */

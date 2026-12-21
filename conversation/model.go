@@ -52,6 +52,8 @@ const (
 	// FailInterrupted: the process or server went away mid-turn.
 	FailInterrupted FailureCode = "interrupted"
 	FailRunFailed   FailureCode = "run_failed"
+	// FailNoAccount: accounts are configured and none the principal may use has a working login.
+	FailNoAccount FailureCode = "no_account"
 )
 
 // Conversation is a sequence of turns with one CLI profile.
@@ -61,6 +63,10 @@ type Conversation struct {
 	Owner   Principal
 	Profile string
 	Title   string
+	// Model and Effort are the conversation's defaults, chosen at creation from the Service's
+	// allowlist; empty means the CLI's own default.
+	Model  string
+	Effort string
 	// Resumable is false once the CLI session can no longer be continued. History stays
 	// readable and exportable.
 	Resumable bool
@@ -82,7 +88,12 @@ type Turn struct {
 	ConversationID string
 	// ClientMessageID is the caller's idempotency key, unique within a conversation.
 	ClientMessageID string
-	Status          TurnStatus
+	// Model and Effort are what the turn ran with: its own choice, else the conversation's.
+	Model  string
+	Effort string
+	// AccountID is the account the turn's login came from, when the Service uses accounts.
+	AccountID string
+	Status    TurnStatus
 	// Failure is set when Status is TurnFailed.
 	Failure FailureCode
 	// RetryAfter is set with FailQuotaExceeded when the CLI said when quota returns.

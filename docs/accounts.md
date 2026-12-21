@@ -66,6 +66,74 @@ API-key account all release against the revision they acquired.
 - **A lost lease** (`Renew` fails or says the lease is gone) cancels the run, stores nothing and
   returns `ErrLeaseLost`: the state of the login is unknown, so there is no failover.
 
+## Who may use an account
+
+aicli keeps no users. The host authenticates a request and describes the caller as an
+`account.Subject{UserID, Groups, IsAdmin}`; aicli only compares those strings with the account's
+access fields:
+
+| Field | Meaning |
+|---|---|
+| `Owner` | user ID of the owner; required for `ScopePrivate` |
+| `Scope` | `private` (the owner only), `group` (members of any of `Groups`), `global` (everyone). Empty is `global`, so accounts stored before these fields existed stay shared |
+| `Groups` | the groups of a `group` account (at most 32, each like an account ID) |
+| `Label` | display name (at most 64 printable characters) |
+
+- `Subject.CanUse(a)`: may lease it. `IsAdmin` does **not** widen this: an administrator manages
+  every account but does not spend another user's private quota.
+- `Subject.CanManage(a)`: may change, re-login, check or remove it: the owner, or an administrator.
+- `Policy{AllowUserPublish}`: when false (the default) only an administrator moves an account to
+  `group` or `global`; when true a user may publish their own account, to groups they belong to.
+  `Policy.CheckChange` enforces it, and a user's account always stays owned by that user.
+
+A run that passes a subject (`AcquireRequest.Subject`, `RunOptions.Subject`,
+`OneShotRequest.Subject`) only sees accounts it may use; an account pinned by ID that it may not use
+is `ErrNotFound`, so the API does not reveal that it exists. Without a subject every account is
+eligible, as before. With a subject, `Pool.Routing` orders the candidates:
+
+- `RoutingTiered` (the default): the subject's own private accounts, then group, then global;
+  `Priority` and least-recently-used order each tier.
+- `RoutingFlat`: `Priority` alone.
+
+`RunOptions.Prefer` (or `AcquireRequest.Prefer`) puts one account first when it is eligible, and
+otherwise falls through to the normal order. Conversations use it to stay on one account (below).
+
+`account.Check(ctx, store, runner, CheckRequest{...})` is the auth check `aicli-auth check` and the
+HTTP API both use.
+
+## Managing accounts over HTTP: `transport/accountapi`
+
+`accountapi.New(Config)` serves a JSON API to manage a store from a browser. The host supplies
+`Authenticate func(*http.Request) (account.Subject, error)`, the `Policy`, the `Profiles` offered for
+new accounts and the per-profile `Models` (the same map as `conversation.Config.Models`).
+
+| Route | Does |
+|---|---|
+| `GET /providers` | providers with their profiles, login methods, models and efforts |
+| `GET /accounts` | accounts the caller may use or manage, the subject and the policy |
+| `POST /accounts` | create from imported files or an API key (`id` optional: `<vendor>-<8 hex>`) |
+| `PATCH /accounts/{id}` | label, priority, models, enabled, scope, groups, owner (admin) |
+| `PUT /accounts/{id}/credentials` | replace the login (files or key) |
+| `POST /accounts/reorder` | set priorities 10, 20, … in the given order |
+| `POST /accounts/{id}/check` | run the auth check (needs `Checker` and `CheckBase`) |
+| `POST /accounts/{id}/clear-cooldown` | drop cooldowns |
+| `DELETE /accounts/{id}` | remove (refused while leased) |
+| `POST /login/ticket` | a ticket for a login terminal (needs `PTYLogin`) |
+
+- An account the caller may neither use nor manage is `404`; one they may use but not manage is `403`
+  for every change. A user only sees full details (models, cooldowns, errors) of accounts they manage.
+- Credentials are write-only: no response carries a login file or a key. Imported files are limited
+  to the profile's `CredentialFiles`; an API key must be printable ASCII, at most 4096 bytes.
+- The handler checks `Origin` like `transport/httpapi` (`AllowedOrigins`, `AllowNoOrigin`) and caps
+  request bodies (`MaxBodyBytes`, 1 MiB).
+- A browser login is two pieces: `POST /login/ticket` here, and a `capture/wsgorilla.Handler` the
+  host mounts with `OnComplete: api.CompleteLogin`, `Banner: api.LoginBanner` and the scope
+  `accountapi.TicketScope`. `examples/go-server` mounts both under `/api/pool/`.
+
+The React component `AccountManager` in `@aicli/ui/react` is a ready UI for this API (tabs for my,
+group and global accounts, plus other users' for an administrator; reorder, check, re-login, clear
+cooldown, access and models). Create its client with `createAccountsClient` from `@aicli/ui/client`.
+
 ## Writing a `Store`
 
 Implement `account.Store`, then run the scenarios every store must pass:
@@ -81,6 +149,11 @@ tested without sleeping. The behavior to keep: each method atomic per account; `
 eligibility, stamps `LastSelectedAt` and adds the lease in one step; a `Release` of an unknown or
 expired lease returns `ErrLeaseLost` and changes nothing; `List` shows a record it cannot parse as
 `Corrupt` and `Acquire` skips it; returned credentials are copies.
+
+A store must also persist `Owner`, `Scope`, `Groups` and `Label`, and honor `AcquireRequest`'s
+`Subject` (skip what `Subject.CanUse` refuses; a pinned account it refuses is `ErrNotFound`),
+`Routing` (`Subject.Tier` before `Priority` when tiered) and `Prefer` (first when eligible).
+`storetest` covers all three.
 
 ## `account/filestore`
 
@@ -124,7 +197,8 @@ Set `AICLI_ACCOUNT_PASSPHRASE_FILE` to a file holding the passphrase (a regular 
 aicli-auth login      --profile openai_codex --id work           # codex login in a private temporary HOME
 aicli-auth add-key    --profile openai_codex --id ci < keyfile   # an API key, read from stdin only
 aicli-auth import-dir --profile openai_codex --id old --dir /abs/dir
-aicli-auth list
+aicli-auth list                                                  # with SCOPE, OWNER and LABEL columns
+aicli-auth set        --id work --scope group --groups team --label "Team key" --priority 5
 aicli-auth check      --id work                                  # run the profile's auth check
 aicli-auth disable|enable|clear-cooldown --id work
 aicli-auth remove     --id work [--force]
@@ -138,6 +212,10 @@ aicli-auth encrypt                                         # encrypt every recor
   written. It needs a profile with a `LoginCommand` and known `CredentialFiles` (today: Codex and Claude; the interactive Claude flow is not recorded live, and agy needs `import-dir`);
   others exit 2 before anything is created.
 - `add-key` takes the key from standard input only, never from an argument or the terminal.
+- `login`, `add-key` and `import-dir` take `--owner`, `--scope private|group|global`, `--groups a,b`
+  and `--label`; `--replace` keeps the stored values of those not given. `set` changes them (and
+  `--priority`) without touching the login. `--scope private` needs `--owner`; `--scope group` needs
+  `--groups`. The CLI is an operator tool: it applies no `Policy`.
 - `check` leases the account (a check can refresh an OAuth token, so it must not run beside a real
   run; it waits up to 30 s for a busy account), runs the profile's auth check in a container, keeps a
   refreshed login, and prints `ok` (exit 0), `auth_invalid`, `error`, `busy`, `disabled` (exit 1).

@@ -611,3 +611,44 @@ func TestEncryptCommand(t *testing.T) {
 		t.Errorf("list without the passphrase: exit %d, %q %q", code, out.String(), errOut.String())
 	}
 }
+
+// S9: access flags on create, set, and the list columns.
+func TestAccessFlagsAndSet(t *testing.T) {
+	r := newRig(t)
+	r.stdin = apiKey
+	if code := r.run("add-key", "--profile", "claude_code", "--id", "mine", "--owner", "alice", "--scope", "private", "--label", "Work"); code != exitOK {
+		t.Fatalf("add-key exit %d: %s", code, r.errOut.String())
+	}
+	acc, _ := r.get("mine")
+	if acc.Owner != "alice" || acc.Scope != account.ScopePrivate || acc.Label != "Work" {
+		t.Errorf("stored = %+v", acc)
+	}
+	r.stdin = apiKey
+	if code := r.run("add-key", "--profile", "claude_code", "--id", "bad", "--scope", "private"); code != exitUsageErr {
+		t.Errorf("private without owner: exit %d", code)
+	}
+	if _, _, err := r.store.Get(context.Background(), "bad"); !errors.Is(err, account.ErrNotFound) {
+		t.Errorf("an invalid account was stored: %v", err)
+	}
+	if code := r.run("set", "--id", "mine", "--scope", "group", "--groups", "backend,ops", "--priority", "4"); code != exitOK {
+		t.Fatalf("set exit %d: %s", code, r.errOut.String())
+	}
+	acc, _ = r.get("mine")
+	if acc.Scope != account.ScopeGroup || len(acc.Groups) != 2 || acc.Priority != 4 || acc.Owner != "alice" || acc.Label != "Work" {
+		t.Errorf("after set = %+v", acc)
+	}
+	if code := r.run("set", "--id", "mine", "--scope", "everyone"); code != exitUsageErr {
+		t.Errorf("bad scope: exit %d", code)
+	}
+	if code := r.run("set", "--id", "mine"); code != exitUsageErr {
+		t.Errorf("set without changes: exit %d", code)
+	}
+	if code := r.run("list"); code != exitOK {
+		t.Fatal(r.errOut.String())
+	}
+	for _, want := range []string{"SCOPE", "OWNER", "LABEL", "group:backend,ops", "alice", "Work"} {
+		if !strings.Contains(r.out.String(), want) {
+			t.Errorf("list lacks %q:\n%s", want, r.out.String())
+		}
+	}
+}

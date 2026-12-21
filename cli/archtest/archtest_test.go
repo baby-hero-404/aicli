@@ -17,7 +17,7 @@ import (
 // The core packages must not name a CLI: every vendor-specific behavior sits behind cli.Adapter.
 // A string literal equal to a built-in profile ref, a built-in tool name or the output-format
 // flag means a branch on the vendor crept back in.
-var coreDirs = []string{"run", "rules", "account", "toolchain"}
+var coreDirs = []string{"run", "rules", "account", "toolchain", "transport"}
 
 var toolNames = []string{"agy", "claude", "codex"}
 

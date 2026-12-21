@@ -1,0 +1,161 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import axe from "axe-core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAccountsClient, type Account, type AccountList, type Provider } from "../client";
+import { jsonResponse } from "../client/testutil";
+import { AccountManager, formatRemaining } from "./index";
+
+afterEach(cleanup);
+
+const providers: Provider[] = [
+  {
+    provider: "cli:claude", label: "claude", profiles: ["claude_code"], credentialFiles: [".claude/.credentials.json"],
+    methods: { pty: true, import: true, apiKey: true }, models: ["sonnet", "opus"], efforts: ["low", "high"],
+  },
+  {
+    provider: "cli:antigravity", label: "antigravity", profiles: ["antigravity"], credentialFiles: [".gemini/token"],
+    methods: { pty: true, import: true, apiKey: false }, models: [], efforts: [],
+  },
+];
+
+const mk = (a: Partial<Account> & { id: string }): Account => ({
+  priority: 10, state: "ok", canManage: true, mine: true, provider: "cli:claude", scope: "private", ...a,
+});
+
+/** An account API in memory; `calls` records method, path and body. */
+function fakeApi(list: Partial<AccountList> = {}) {
+  const state: AccountList = {
+    items: [
+      mk({ id: "a1", label: "Work", priority: 10 }),
+      mk({ id: "a2", priority: 20, state: "cooldown", cooldownUntil: new Date(Date.now() + 90_000).toISOString() }),
+      mk({ id: "team", scope: "group", groups: ["team"], mine: false, canManage: false, provider: "cli:antigravity" }),
+      mk({ id: "pool", scope: "global", mine: false, canManage: false }),
+    ],
+    subject: { userId: "alice", groups: ["team"], isAdmin: false },
+    policy: { allowUserPublish: false },
+    ...list,
+  };
+  const calls: { method: string; path: string; body?: unknown }[] = [];
+  const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const path = String(input).replace("/api/pool", "");
+    const method = init.method ?? "GET";
+    const body = typeof init.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+    calls.push({ method, path, ...(body !== undefined ? { body } : {}) });
+    if (path === "/providers") return jsonResponse({ items: providers });
+    if (path === "/accounts" && method === "GET") return jsonResponse(state);
+    if (path === "/accounts" && method === "POST") {
+      const a = mk({ id: "new", label: (body as { label?: string }).label ?? "" });
+      state.items.push(a);
+      return jsonResponse(a, 201);
+    }
+    if (path === "/accounts/reorder") {
+      const ids = (body as { ids: string[] }).ids;
+      ids.forEach((id, i) => {
+        const a = state.items.find((x) => x.id === id);
+        if (a) a.priority = (i + 1) * 10;
+      });
+      return jsonResponse({ items: [] });
+    }
+    if (path === "/login/ticket") return jsonResponse({ ticket: "tk-1", accountId: "claude-1" });
+    if (path.endsWith("/check")) return jsonResponse({ status: "auth_invalid" });
+    if (method === "DELETE") {
+      state.items = state.items.filter((a) => !path.endsWith("/" + a.id));
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse(state.items[0]);
+  }) as typeof fetch;
+  return { client: createAccountsClient({ baseUrl: "/api/pool", fetch: fetchFn }), calls, state };
+}
+
+describe("<AccountManager>", () => {
+  it("sorts the user's accounts into tabs and shows state, countdown and only allowed actions", async () => {
+    const user = userEvent.setup();
+    const { client } = fakeApi();
+    const { container } = render(<AccountManager client={client} />);
+    await screen.findByText("Work");
+    expect(screen.getByRole("tab", { name: "My accounts (2)" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("tab", { name: /Other users/ })).toBeNull();
+    expect(screen.getByText(/Cooling down · 1 min 3\d s/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clear cooldown" })).toBeTruthy();
+    // Publishing is not allowed: no access selector.
+    expect(screen.queryByRole("combobox", { name: /Access of/ })).toBeNull();
+    let results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
+    expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+
+    await user.click(screen.getByRole("tab", { name: "Global pool (1)" }));
+    expect(screen.getByText("pool")).toBeTruthy();
+    expect(screen.queryByRole("group", { name: /Actions for/ })).toBeNull();
+    results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
+    expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
+  });
+
+  it("reorders with the arrows, checks, and deletes after a confirmation", async () => {
+    const user = userEvent.setup();
+    const { client, calls } = fakeApi();
+    render(<AccountManager client={client} />);
+    await screen.findByText("Work");
+    expect((screen.getByRole("button", { name: "Move Work up" }) as HTMLButtonElement).disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Move Work down" }));
+    await waitFor(() => expect(calls.find((c) => c.path === "/accounts/reorder")?.body).toEqual({ ids: ["a2", "a1"] }));
+
+    const work = within(await screen.findByRole("group", { name: "Actions for Work" }));
+    await user.click(work.getByRole("button", { name: "Check" }));
+    await screen.findByText("Check Work: auth_invalid");
+
+    await user.click(work.getByRole("button", { name: "Delete" }));
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    await user.click(work.getByRole("button", { name: "Confirm delete" }));
+    await waitFor(() => expect(screen.queryByText("Work")).toBeNull());
+  });
+
+  it("adds an account with an API key, and hands a terminal login to the host", async () => {
+    const user = userEvent.setup();
+    const { client, calls } = fakeApi();
+    const onStartLogin = vi.fn();
+    const { rerender } = render(<AccountManager client={client} />);
+    await screen.findByText("Work");
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    let form = within(screen.getByRole("form", { name: "Add account" }));
+    expect(form.queryByRole("radio", { name: "Sign in in a terminal" })).toBeNull(); // no host terminal
+    await user.click(form.getByRole("radio", { name: "API key" }));
+    await user.type(form.getByLabelText("Name"), "CI key");
+    await user.type(form.getByLabelText("API key", { selector: "input[type=password]" }), "sk-123");
+    await user.click(form.getByRole("checkbox", { name: "opus" }));
+    await user.click(form.getByRole("button", { name: "Save" }));
+    await screen.findByText("Added CI key");
+    expect(calls.find((c) => c.method === "POST" && c.path === "/accounts")?.body).toEqual({
+      profile: "claude_code", label: "CI key", scope: "private", models: ["opus"], apiKey: "sk-123",
+    });
+
+    rerender(<AccountManager client={client} onStartLogin={onStartLogin} />);
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    form = within(screen.getByRole("form", { name: "Add account" }));
+    await user.selectOptions(form.getByLabelText("Provider"), "cli:antigravity");
+    expect(form.queryByRole("radio", { name: "API key" })).toBeNull();
+    await user.click(form.getByRole("button", { name: "Open terminal" }));
+    await waitFor(() => expect(onStartLogin).toHaveBeenCalledWith({ ticket: "tk-1", accountId: "claude-1", profile: "antigravity" }));
+  });
+
+  it("offers access choices when publishing is allowed, and an admin tab for other users", async () => {
+    const user = userEvent.setup();
+    const { client, calls } = fakeApi({
+      subject: { userId: "root", groups: ["team"], isAdmin: true },
+      policy: { allowUserPublish: false },
+    });
+    render(<AccountManager client={client} />);
+    await screen.findByText("Work");
+    expect(screen.getByRole("tab", { name: /Other users/ })).toBeTruthy();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Access of Work" }), "global");
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ scope: "global" }));
+  });
+});
+
+describe("formatRemaining", () => {
+  it.each([
+    [0, "0 s"],
+    [12_000, "12 s"],
+    [200_000, "3 min 20 s"],
+    [3_900_000, "1 h 5 min"],
+  ])("%i ms → %s", (ms, want) => expect(formatRemaining(ms)).toBe(want));
+});

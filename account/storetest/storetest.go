@@ -8,6 +8,8 @@ package storetest
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -134,6 +136,9 @@ func Run(t *testing.T, newStore Factory) {
 		{"remove", remove},
 		{"concurrent acquire of one file account", concurrentAcquire},
 		{"returned values are copies", copies},
+		{"access metadata round trip and validation", accessMetadata},
+		{"a subject sees only the accounts it may use", subjectVisibility},
+		{"tiered and flat routing, preference", routing},
 	}
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
@@ -623,5 +628,103 @@ func copies(t *testing.T, f *fixture) {
 	acc, again, _ := f.s.Get(f.ctx, "a")
 	if string(again.Files[".codex/auth.json"]) != "secret" || len(again.Files) != 1 || acc.Models[0] != "m" {
 		t.Errorf("the store was changed through a returned value: %+v %+v", acc, again)
+	}
+}
+
+// accessMetadata: S2.1, S2.2.
+func accessMetadata(t *testing.T, f *fixture) {
+	f.put("legacy", nil, keyCreds("k0"))
+	if a := f.get("legacy"); a.Scope != "" || a.EffectiveScope() != account.ScopeGlobal || a.Owner != "" {
+		t.Errorf("a record without scope = %+v, want global and no owner", a)
+	}
+	f.put("mine", func(a *account.Account) {
+		a.Owner, a.Scope, a.Label = "alice", account.ScopePrivate, "Alice's work login"
+	}, keyCreds("k1"))
+	f.put("team", func(a *account.Account) {
+		a.Scope, a.Groups = account.ScopeGroup, []string{"backend", "ops"}
+	}, keyCreds("k2"))
+	if a := f.get("mine"); a.Owner != "alice" || a.Scope != account.ScopePrivate || a.Label != "Alice's work login" {
+		t.Errorf("mine = %+v", a)
+	}
+	team := f.get("team")
+	if len(team.Groups) != 2 || team.Groups[0] != "backend" {
+		t.Errorf("team groups = %v", team.Groups)
+	}
+	team.Groups[0] = "changed"
+	if f.get("team").Groups[0] != "backend" {
+		t.Error("Groups must be a copy")
+	}
+	bad := []func(*account.Account){
+		func(a *account.Account) { a.Scope = "everyone" },
+		func(a *account.Account) { a.Scope = account.ScopePrivate },
+		func(a *account.Account) { a.Scope = account.ScopeGroup },
+		func(a *account.Account) { a.Scope, a.Groups = account.ScopeGlobal, []string{"x"} },
+		func(a *account.Account) { a.Scope, a.Groups = account.ScopeGroup, []string{"bad group"} },
+		func(a *account.Account) { a.Label = "line\nbreak" },
+		func(a *account.Account) { a.Label = strings.Repeat("x", account.MaxLabelRunes+1) },
+		func(a *account.Account) { a.Owner = strings.Repeat("o", account.MaxOwnerBytes+1) },
+	}
+	for i, mutate := range bad {
+		acc := account.Account{ID: fmt.Sprintf("bad%d", i), Provider: provider}
+		mutate(&acc)
+		if _, err := f.s.Put(f.ctx, acc, keyCreds("k"), account.PutCreate); !errors.Is(err, account.ErrInvalidAccount) {
+			t.Errorf("case %d: Put err = %v, want ErrInvalidAccount", i, err)
+		}
+	}
+}
+
+// subjectVisibility: S3.2, S3.3.
+func subjectVisibility(t *testing.T, f *fixture) {
+	alice := &account.Subject{UserID: "alice"}
+	bob := &account.Subject{UserID: "bob", Groups: []string{"backend"}}
+	f.put("a1", func(a *account.Account) { a.Owner, a.Scope = "alice", account.ScopePrivate }, fileCreds("a"))
+	f.put("t1", func(a *account.Account) { a.Scope, a.Groups = account.ScopeGroup, []string{"backend"} }, fileCreds("t"))
+
+	// Bob cannot see a1: pinning it is "not found", and it is never leased or counted.
+	if _, err := f.acquire(account.AcquireRequest{AccountID: "a1", Subject: bob}); !errors.Is(err, account.ErrNotFound) {
+		t.Errorf("bob pins a1: %v, want ErrNotFound", err)
+	}
+	l := f.mustAcquire(account.AcquireRequest{Subject: bob})
+	if l.Account.ID != "t1" {
+		t.Errorf("bob got %s, want t1", l.Account.ID)
+	}
+	if na := f.noAccount(account.AcquireRequest{Subject: bob}); !na.Busy {
+		t.Errorf("bob with t1 leased = %+v, want Busy", na)
+	}
+	// Alice is not in backend: only a1.
+	la := f.mustAcquire(account.AcquireRequest{Subject: alice})
+	if la.Account.ID != "a1" {
+		t.Errorf("alice got %s, want a1", la.Account.ID)
+	}
+	// An admin uses accounts by the same rules.
+	if na := f.noAccount(account.AcquireRequest{Subject: &account.Subject{UserID: "root", IsAdmin: true}}); na.Kind != account.KindAuth {
+		t.Errorf("admin = %+v, want auth (nothing usable)", na)
+	}
+	// Without a subject everything is visible, as before.
+	if _, err := f.acquire(account.AcquireRequest{AccountID: "a1"}); err == nil || errors.Is(err, account.ErrNotFound) {
+		t.Errorf("no subject pins a1 (leased): %v, want busy", err)
+	}
+}
+
+// routing: S3.4.
+func routing(t *testing.T, f *fixture) {
+	alice := &account.Subject{UserID: "alice", Groups: []string{"backend"}}
+	f.put("g1", func(a *account.Account) { a.Priority = 1 }, keyCreds("g"))
+	f.put("t1", func(a *account.Account) {
+		a.Priority, a.Scope, a.Groups = 2, account.ScopeGroup, []string{"backend"}
+	}, keyCreds("t"))
+	f.put("a1", func(a *account.Account) { a.Priority, a.Owner, a.Scope = 5, "alice", account.ScopePrivate }, keyCreds("a"))
+
+	if l := f.mustAcquire(account.AcquireRequest{Subject: alice}); l.Account.ID != "a1" {
+		t.Errorf("tiered: got %s, want a1 (own private first)", l.Account.ID)
+	}
+	if l := f.mustAcquire(account.AcquireRequest{Subject: alice, Routing: account.RoutingFlat}); l.Account.ID != "g1" {
+		t.Errorf("flat: got %s, want g1 (lowest priority)", l.Account.ID)
+	}
+	if l := f.mustAcquire(account.AcquireRequest{Subject: alice, Prefer: "t1"}); l.Account.ID != "t1" {
+		t.Errorf("prefer: got %s, want t1", l.Account.ID)
+	}
+	if l := f.mustAcquire(account.AcquireRequest{Prefer: "missing"}); l.Account.ID != "g1" {
+		t.Errorf("no subject, unknown preference: got %s, want g1 (priority order unchanged)", l.Account.ID)
 	}
 }

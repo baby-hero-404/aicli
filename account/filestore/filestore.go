@@ -278,6 +278,9 @@ func (s *Store) Acquire(ctx context.Context, req account.AcquireRequest) (*accou
 			if err != nil {
 				return nil, err
 			}
+			if !rec.Visible(req) {
+				continue // another user's account does not exist for this request
+			}
 			all = append(all, rec)
 			if rec.Eligible(req, s.now()) {
 				ok = append(ok, rec)
@@ -289,7 +292,7 @@ func (s *Store) Acquire(ctx context.Context, req account.AcquireRequest) (*accou
 		if len(ok) == 0 {
 			return nil, ledger.Classify(all, req, s.now())
 		}
-		ledger.Rank(ok)
+		ledger.Rank(ok, req)
 		for _, cand := range ok {
 			var lease *account.Lease
 			err := s.locked(ctx, cand.Account.ID, func() error {

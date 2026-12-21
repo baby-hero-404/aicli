@@ -87,12 +87,19 @@ func (s *Store) Acquire(_ context.Context, req account.AcquireRequest) (*account
 	defer s.mu.Unlock()
 	now := s.now()
 	if req.AccountID != "" {
-		if _, err := s.get(req.AccountID); err != nil {
+		r, err := s.get(req.AccountID)
+		if err != nil {
 			return nil, err
+		}
+		if !r.Visible(req) {
+			return nil, fmt.Errorf("%w: %s", account.ErrNotFound, req.AccountID)
 		}
 	}
 	var all, ok []*ledger.Record
 	for _, r := range s.recs {
+		if !r.Visible(req) {
+			continue
+		}
 		all = append(all, r)
 		if r.Eligible(req, now) {
 			ok = append(ok, r)
@@ -101,7 +108,7 @@ func (s *Store) Acquire(_ context.Context, req account.AcquireRequest) (*account
 	if len(ok) == 0 {
 		return nil, ledger.Classify(all, req, now)
 	}
-	ledger.Rank(ok)
+	ledger.Rank(ok, req)
 	return ok[0].Take(req, now), nil
 }
 

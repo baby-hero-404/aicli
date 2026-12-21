@@ -5,5 +5,6 @@ import { ExportMenu, saveBlob } from "./ExportMenu.js";
 import { MessageInput } from "./MessageInput.js";
 import { TurnStatus } from "./TurnStatus.js";
 import { Conversation } from "./Conversation.js";
+import { AccountManager, formatRemaining } from "./AccountManager.js";
 import { ConversationList } from "./ConversationList.js";
-export { AicliProvider, Conversation, ConversationList, ExportMenu, MessageInput, MessageList, TurnStatus, addEvent, buildTurns, failureMessage, runningTurn, saveBlob, sessionExpired, useClient };
+export { AccountManager, AicliProvider, Conversation, ConversationList, ExportMenu, MessageInput, MessageList, TurnStatus, addEvent, buildTurns, failureMessage, formatRemaining, runningTurn, saveBlob, sessionExpired, useClient };

@@ -14,7 +14,8 @@ Embed `cli.Base` for safe defaults ("not supported") and override what your CLI 
 | `Name` | the key a `profile.Profile.CLI` refers to |
 | `OutputFormat(args)`, `Decoder(format)` | what stdout holds and the decoder (`run/stream.Decoder`) that turns a line into events; no decoder keeps plain-text classification |
 | `StreamingArgs(profile, args)` | the arguments with the CLI's event stream switched on |
-| `WithModel`, `WithOutputSchema` | model and JSON-Schema flags |
+| `WithModel`, `WithEffort`, `WithOutputSchema` | model, reasoning-effort and JSON-Schema flags |
+| `Capabilities()` | `{Model bool, Efforts []string}`: whether `WithModel` works and the effort levels `WithEffort` accepts. `run.Request.Effort` and the conversation allowlist only let these through |
 | `ResumeInvocation(args, id)` | the argument form that continues a session |
 | `StdinPrompt` | argv and stdin bytes when the prompt arrives on stdin |
 | `EncodeTurn`, `ResultLine`, `WaitsForReady`, `IsReadyLine` | warm sessions (a long-lived process fed one turn per line) |

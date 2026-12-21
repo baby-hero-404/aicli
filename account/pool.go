@@ -44,6 +44,8 @@ type Pool struct {
 	// replace it.
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
+	// Routing orders the accounts of a call made for a Subject (see Routing).
+	Routing Routing
 	// OnLease, if set, is called with each lease right after it is taken and before the CLI
 	// starts, so a caller can register the lent credentials for redaction. It must not keep
 	// the lease's credentials.
@@ -111,14 +113,17 @@ func jitter(d time.Duration) time.Duration {
 // later target is used while an earlier one is busy. When every target is busy it waits and tries
 // again until ctx ends. Otherwise it fails at once with the most useful *NoAccountError: quota
 // (with the earliest RetryAfter) if any target was cooling down, else auth.
-func (p *Pool) acquire(ctx context.Context, targets []Target, accountID string) (*Lease, Target, error) {
+func (p *Pool) acquire(ctx context.Context, targets []Target, o RunOptions) (*Lease, Target, error) {
 	reqs := make([]AcquireRequest, len(targets))
 	for i, t := range targets {
 		provider, err := providerOf(t.Profile)
 		if err != nil {
 			return nil, Target{}, err
 		}
-		reqs[i] = AcquireRequest{Provider: provider, Model: t.Model, AccountID: accountID, LeaseTTL: p.ttl()}
+		reqs[i] = AcquireRequest{
+			Provider: provider, Model: t.Model, AccountID: o.AccountID, LeaseTTL: p.ttl(),
+			Subject: o.Subject, Routing: p.Routing, Prefer: o.Prefer,
+		}
 	}
 	wait := backoffStart
 	for {
@@ -248,6 +253,11 @@ type OneShotRequest struct {
 	Env            map[string]string
 	Timeout        time.Duration // the budget of the whole call including waits and failovers
 	MaxOutputBytes int64
+	// Effort is the reasoning effort (run.OneShotRequest.Effort); every target's profile must
+	// accept it.
+	Effort string
+	// Subject, when set, limits the call to the accounts it may use (see AcquireRequest).
+	Subject *Subject
 }
 
 // OneShot runs one stateless call on the first target that has an account, and on quota or a
@@ -269,7 +279,7 @@ func (p *Pool) OneShot(ctx context.Context, req OneShotRequest) (*run.OneShotRes
 	start := p.now()
 
 	for attempt := 1; ; attempt++ {
-		lease, target, err := p.acquire(ctx, p.Targets, "")
+		lease, target, err := p.acquire(ctx, p.Targets, RunOptions{Subject: req.Subject})
 		if err != nil {
 			return p.exhausted(ctx, err, start)
 		}
@@ -277,7 +287,7 @@ func (p *Pool) OneShot(ctx context.Context, req OneShotRequest) (*run.OneShotRes
 		err = p.lend(ctx, lease, target.Model, func(ctx context.Context, files, env map[string]string) (leased, error) {
 			var callErr error
 			res, callErr = p.Runner.OneShot(ctx, run.OneShotRequest{
-				Profile: target.Profile, Prompt: req.Prompt, Model: target.Model, OutputSchema: req.OutputSchema,
+				Profile: target.Profile, Prompt: req.Prompt, Model: target.Model, Effort: req.Effort, OutputSchema: req.OutputSchema,
 				CredentialFiles: files, CredentialEnv: env, Env: req.Env,
 				Timeout: time.Until(deadline), MaxOutputBytes: req.MaxOutputBytes,
 			})
@@ -338,16 +348,30 @@ func (p *Pool) exhausted(ctx context.Context, err error, start time.Time) (*run.
 	return nil, err
 }
 
-// Run runs one agentic or resumed turn on an account. It leases once and never replays a started
-// turn on another account or model: whatever the CLI did on the first one is not undone. A
-// non-empty accountID pins the account (an explicit choice, or the owner of a session being
-// resumed). Request.CredentialFiles and CredentialEnv must be empty: the account supplies them.
-// With no account to lease it returns a *NoAccountError. It returns the ID of the account used.
+// Run is RunWith pinned to accountID ("" lets the pool choose).
 func (p *Pool) Run(ctx context.Context, req run.Request, accountID string) (*run.Result, string, error) {
+	return p.RunWith(ctx, req, RunOptions{AccountID: accountID})
+}
+
+// RunOptions chooses the account of a RunWith call.
+type RunOptions struct {
+	// AccountID pins one account (an explicit choice, or the owner of a session being resumed).
+	AccountID string
+	// Prefer is taken first when it is eligible, else the pool chooses (a sticky preference).
+	Prefer string
+	// Subject limits the call to the accounts it may use; nil means no limit.
+	Subject *Subject
+}
+
+// RunWith runs one agentic or resumed turn on an account. It leases once and never replays a
+// started turn on another account or model: whatever the CLI did on the first one is not undone.
+// Request.CredentialFiles and CredentialEnv must be empty: the account supplies them. With no
+// account to lease it returns a *NoAccountError. It returns the ID of the account used.
+func (p *Pool) RunWith(ctx context.Context, req run.Request, o RunOptions) (*run.Result, string, error) {
 	if len(req.CredentialFiles) > 0 || len(req.CredentialEnv) > 0 {
 		return nil, "", fmt.Errorf("%w: the pool supplies the credentials", run.ErrInvalidRequest)
 	}
-	lease, _, err := p.acquire(ctx, []Target{{Profile: req.Profile, Model: req.Model}}, accountID)
+	lease, _, err := p.acquire(ctx, []Target{{Profile: req.Profile, Model: req.Model}}, o)
 	if err != nil {
 		return nil, "", err
 	}

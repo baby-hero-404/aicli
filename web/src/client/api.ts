@@ -1,12 +1,15 @@
+import { makeHttp, readError } from "./http";
 import {
-  ApiError,
   type ClientOptions,
   type Conversation,
   type ConversationEvent,
   type ConversationPage,
   type ExportFormat,
+  type ProfileOptions,
   type Turn,
 } from "./types";
+
+export { readError };
 
 export interface SendResult {
   turn: Turn;
@@ -22,8 +25,13 @@ export interface ExportedFile {
 
 export interface Client {
   readonly options: Readonly<ClientOptions>;
+  profiles: {
+    /** The profiles a client may pick, with the models and effort levels each allows. */
+    list(signal?: AbortSignal): Promise<ProfileOptions[]>;
+  };
   conversations: {
-    create(input: { profile: string; title?: string }, signal?: AbortSignal): Promise<Conversation>;
+    /** `model` and `effort` must be among the profile's options; empty means the CLI default. */
+    create(input: { profile: string; title?: string; model?: string; effort?: string }, signal?: AbortSignal): Promise<Conversation>;
     list(input?: { cursor?: string; limit?: number }, signal?: AbortSignal): Promise<ConversationPage>;
     get(id: string, signal?: AbortSignal): Promise<Conversation>;
   };
@@ -31,7 +39,7 @@ export interface Client {
     /** `clientMessageId` makes a retry safe; one is generated when omitted. */
     send(
       id: string,
-      input: { message: string; clientMessageId?: string },
+      input: { message: string; clientMessageId?: string; model?: string; effort?: string },
       signal?: AbortSignal,
     ): Promise<SendResult>;
   };
@@ -58,39 +66,10 @@ export interface Client {
 
 /** Creates an API client. It never throws on construction. */
 export function createClient(options: ClientOptions): Client {
-  const base = options.baseUrl.replace(/\/+$/, "");
-  const doFetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
-
-  async function request(path: string, init: RequestInit): Promise<Response> {
-    const extra = options.getHeaders ? await options.getHeaders() : {};
-    const headers = new Headers(init.headers);
-    for (const [k, v] of Object.entries(extra)) headers.set(k, v);
-    const req: RequestInit = { ...init, headers };
-    if (options.credentials) req.credentials = options.credentials;
-    return doFetch(base + path, req);
-  }
-
-  async function fail(res: Response): Promise<never> {
+  const { request, json, post, get } = makeHttp(options);
+  const fail = async (res: Response): Promise<never> => {
     throw await readError(res);
-  }
-
-  async function json<T>(path: string, init: RequestInit): Promise<{ data: T; res: Response }> {
-    const res = await request(path, init);
-    if (!res.ok) return fail(res);
-    return { data: (await res.json()) as T, res };
-  }
-
-  const post = (body: unknown, signal?: AbortSignal): RequestInit => ({
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify(body),
-    ...(signal ? { signal } : {}),
-  });
-  const get = (signal?: AbortSignal): RequestInit => ({
-    method: "GET",
-    headers: { Accept: "application/json" },
-    ...(signal ? { signal } : {}),
-  });
+  };
   const enc = encodeURIComponent;
   const query = (params: Record<string, string | number | undefined>): string => {
     const q = new URLSearchParams();
@@ -102,6 +81,9 @@ export function createClient(options: ClientOptions): Client {
   return {
     options,
     request,
+    profiles: {
+      list: async (signal) => (await json<{ items: ProfileOptions[] }>("/profiles", get(signal))).data.items,
+    },
     conversations: {
       create: async (input, signal) => (await json<Conversation>("/conversations", post(input, signal))).data,
       list: async (input = {}, signal) =>
@@ -110,7 +92,9 @@ export function createClient(options: ClientOptions): Client {
     },
     messages: {
       send: async (id, input, signal) => {
-        const body = { message: input.message, clientMessageId: input.clientMessageId ?? newClientMessageId() };
+        const body: Record<string, string> = { message: input.message, clientMessageId: input.clientMessageId ?? newClientMessageId() };
+        if (input.model) body.model = input.model;
+        if (input.effort) body.effort = input.effort;
         const { data, res } = await json<Turn>(`/conversations/${enc(id)}/messages`, post(body, signal));
         return { turn: data, duplicate: res.status === 200 };
       },
@@ -144,20 +128,6 @@ export function createClient(options: ClientOptions): Client {
       return { blob: await res.blob(), filename };
     },
   };
-}
-
-/** Turns an error response into an ApiError, using the server's error envelope when present. */
-export async function readError(res: Response): Promise<ApiError> {
-  let code = "http_" + res.status;
-  let message = res.statusText || "request failed";
-  try {
-    const body = (await res.json()) as { error?: { code?: string; message?: string } };
-    if (body.error?.code) code = body.error.code;
-    if (body.error?.message) message = body.error.message;
-  } catch {
-    /* not JSON: keep the defaults */
-  }
-  return new ApiError(res.status, code, message);
 }
 
 /** A fresh idempotency key: letters, digits, "-" and "_", at most 64 characters. */

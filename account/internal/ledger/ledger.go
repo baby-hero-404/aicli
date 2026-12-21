@@ -33,6 +33,7 @@ func (r Record) Clone() Record {
 	out.Creds = r.Creds.Clone()
 	out.Leases = slices.Clone(r.Leases)
 	out.Account.Models = slices.Clone(r.Account.Models)
+	out.Account.Groups = slices.Clone(r.Account.Groups)
 	if r.Account.ModelCooldowns != nil {
 		out.Account.ModelCooldowns = make(map[string]time.Time, len(r.Account.ModelCooldowns))
 		for k, v := range r.Account.ModelCooldowns {
@@ -65,10 +66,15 @@ func (r *Record) View(now time.Time) account.Account {
 	return a
 }
 
+// Visible reports whether req's subject may use the account at all; true without a subject.
+func (r *Record) Visible(req account.AcquireRequest) bool {
+	return req.Subject == nil || req.Subject.CanUse(r.Account)
+}
+
 // matches reports whether the account is usable for req apart from its lease slots.
 func (r *Record) matches(req account.AcquireRequest, now time.Time) bool {
 	a := &r.Account
-	if a.Provider != req.Provider || (req.AccountID != "" && a.ID != req.AccountID) {
+	if !r.Visible(req) || a.Provider != req.Provider || (req.AccountID != "" && a.ID != req.AccountID) {
 		return false
 	}
 	if req.Model != "" && len(a.Models) > 0 && !slices.Contains(a.Models, req.Model) {
@@ -94,10 +100,20 @@ func (r *Record) Eligible(req account.AcquireRequest, now time.Time) bool {
 	return r.matches(req, now) && r.healthy(req, now) && r.free(now)
 }
 
-// Rank orders candidates: Priority ascending, then least recently selected, then ID.
-func Rank(recs []*Record) {
+// Rank orders candidates for req: the preferred account first; with a subject and
+// RoutingTiered, the subject's tier (own private, group, global); then Priority ascending, least
+// recently selected, ID.
+func Rank(recs []*Record, req account.AcquireRequest) {
 	sort.SliceStable(recs, func(i, j int) bool {
 		a, b := &recs[i].Account, &recs[j].Account
+		if req.Prefer != "" && (a.ID == req.Prefer) != (b.ID == req.Prefer) {
+			return a.ID == req.Prefer
+		}
+		if req.Subject != nil && req.Routing == account.RoutingTiered {
+			if ta, tb := req.Subject.Tier(*a), req.Subject.Tier(*b); ta != tb {
+				return ta < tb
+			}
+		}
 		if a.Priority != b.Priority {
 			return a.Priority < b.Priority
 		}
@@ -272,6 +288,7 @@ func Put(cur *Record, acc account.Account, creds *account.Credentials, mode acco
 		return nil, err
 	}
 	acc.Models = slices.Clone(acc.Models)
+	acc.Groups = slices.Clone(acc.Groups)
 	next.Apply(acc, creds, mode)
 	return &next, nil
 }

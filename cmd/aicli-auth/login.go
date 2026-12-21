@@ -25,6 +25,8 @@ type accountFlags struct {
 	priority       int
 	models         string
 	maxConcurrent  int
+	owner, scope   string
+	groups, label  string
 	fs             *flag.FlagSet
 	explicit       map[string]bool
 }
@@ -37,6 +39,34 @@ func (a *accountFlags) register(fs *flag.FlagSet) {
 	fs.IntVar(&a.priority, "priority", 0, "lower is used first")
 	fs.StringVar(&a.models, "models", "", "comma-separated models this account may serve (default: any)")
 	fs.IntVar(&a.maxConcurrent, "max-concurrent", 0, "simultaneous leases for an API-key account (0: unlimited); login files always allow 1")
+	registerAccess(fs, &a.owner, &a.scope, &a.groups, &a.label)
+}
+
+// registerAccess registers the access and display flags.
+func registerAccess(fs *flag.FlagSet, owner, scope, groups, label *string) {
+	fs.StringVar(owner, "owner", "", "user ID of the owner (required with --scope private)")
+	fs.StringVar(scope, "scope", "", "who may use the account: private, group or global (default global)")
+	fs.StringVar(groups, "groups", "", "comma-separated groups of a group account")
+	fs.StringVar(label, "label", "", "display name")
+}
+
+// splitList returns the non-empty, trimmed items of a comma-separated list.
+func splitList(raw string) []string {
+	var out []string
+	for _, m := range strings.Split(raw, ",") {
+		if m = strings.TrimSpace(m); m != "" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// checkAccess reports invalid access settings as a usage error, before any login is asked for.
+func checkAccess(acc account.Account) error {
+	if _, err := account.ValidateForPut(acc, nil, account.PutUpdate, false); err != nil {
+		return usagef("%v", err)
+	}
+	return nil
 }
 
 // resolve checks the common flags and returns the profile and the account to store.
@@ -56,16 +86,12 @@ func (a *accountFlags) resolve() (profile.Profile, account.Account, error) {
 	if !account.ValidID(a.id) {
 		return p, account.Account{}, usagef("invalid account ID %q", a.id)
 	}
-	var models []string
-	for _, m := range strings.Split(a.models, ",") {
-		if m = strings.TrimSpace(m); m != "" {
-			models = append(models, m)
-		}
-	}
-	return p, account.Account{
+	acc := account.Account{
 		ID: a.id, Provider: p.CredentialProvider, Profile: a.profileRef,
-		Priority: a.priority, Models: models, MaxConcurrent: a.maxConcurrent,
-	}, nil
+		Priority: a.priority, Models: splitList(a.models), MaxConcurrent: a.maxConcurrent,
+		Owner: a.owner, Scope: account.Scope(a.scope), Groups: splitList(a.groups), Label: a.label,
+	}
+	return p, acc, checkAccess(acc)
 }
 
 // exists reports whether the account is already stored, and refuses a create over an existing
@@ -102,6 +128,15 @@ func (c *cmdEnv) put(s account.Store, acc account.Account, creds account.Credent
 			}
 			if !af.explicit["max-concurrent"] {
 				acc.MaxConcurrent = cur.MaxConcurrent
+			}
+			if !af.explicit["owner"] {
+				acc.Owner = cur.Owner
+			}
+			if !af.explicit["scope"] && !af.explicit["groups"] {
+				acc.Scope, acc.Groups = cur.Scope, cur.Groups
+			}
+			if !af.explicit["label"] {
+				acc.Label = cur.Label
 			}
 		}
 	}
