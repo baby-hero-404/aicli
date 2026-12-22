@@ -1,7 +1,9 @@
 package sandbox
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -48,6 +50,9 @@ type CommandRequest struct {
 	// request's profile lists and may not collide with Env, SecretEnv or a protected name.
 	// Values are never logged by aicli.
 	CredentialEnv map[string]string
+	// LeaseID, if set, names the lease CredentialFiles were lent under. A Reclaimer finds the run
+	// by it after a crash. Whoever sets it calls Reclaimer.Discard once changed files are stored.
+	LeaseID string
 	// CredentialProfile identifies the built-in credential allowlist for a custom
 	// invocation. It never authorizes execution on an unconfined runtime.
 	CredentialProfile string
@@ -183,12 +188,25 @@ type CommandRequest struct {
 	// is then closed (EOF), so the command sees exactly these bytes. Nil leaves stdin closed
 	// and empty, as before. Runtimes that cannot supply stdin refuse a request that sets it.
 	Stdin []byte
+	// StdinStream is Stdin for a command that must be answered while it runs (read its replies
+	// from Output): what the reader returns is passed on at once, and its EOF closes the input.
+	// Set at most one of the two. Run does not wait for a blocked Read when the command ends
+	// first, so the caller must end its reader once Run has returned.
+	StdinStream io.Reader
 
 	// CacheScope namespaces the package-install caches mounted by Manager when it has
 	// a cache root (see WithCacheRoot): runs with the same scope share caches, runs with
 	// different scopes never do. Use a project or organization ID to keep tenants apart;
 	// empty means DefaultCacheScope. Must be a plain name ([A-Za-z0-9._-], max 64).
 	CacheScope string
+}
+
+// StdinReader returns what the command reads on stdin: StdinStream, or the bytes of Stdin.
+func (r CommandRequest) StdinReader() io.Reader {
+	if r.StdinStream != nil {
+		return r.StdinStream
+	}
+	return bytes.NewReader(r.Stdin)
 }
 
 // DefaultIdleTimeout is the idle-activity timeout applied when
@@ -294,7 +312,14 @@ type BinaryResolver interface {
 	BinaryIdentity(ctx context.Context, req CommandRequest, command string) (string, error)
 }
 
+// ErrNotStopped is part of a Run error when the runtime could not confirm that the command it
+// started is gone. The command may still be using the credential files it was given.
+var ErrNotStopped = errors.New("sandbox: could not confirm that the command stopped")
+
 // Runtime executes sandboxed commands. sandbox/docker provides the Docker implementation.
+//
+// When Run fails after the command started (a cancelled ctx, a lost connection), the result, if
+// any, is returned beside the error with the output seen and the credential files rewritten so far.
 type Runtime interface {
 	Run(ctx context.Context, req CommandRequest) (*CommandResult, error)
 	RunInteractive(ctx context.Context, req CommandRequest, stdin io.Reader, stdout, stderr io.Writer) error

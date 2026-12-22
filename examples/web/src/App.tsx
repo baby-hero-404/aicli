@@ -1,11 +1,21 @@
 import { createAccountsClient, createClient } from "@aicli/ui/client";
-import { AccountManager, AicliProvider, Conversation, ConversationList } from "@aicli/ui/react";
+import {
+  AccountManager,
+  AicliProvider,
+  AskPanel,
+  Conversation,
+  ConversationList,
+  ModelCatalogView,
+  RoutingSettingsEditor,
+  type TaskOption,
+} from "@aicli/ui/react";
 import { useEffect, useMemo, useState } from "react";
 import { LoginModal } from "./LoginModal";
 
 // What the demo server (examples/go-server) accepts as identity. A real host would send its own
 // credentials here instead, for example `Authorization: Bearer …`.
 const DEMO_USER_HEADER = "X-Demo-User";
+
 interface Status {
   files: string[] | null;
   profiles: string[];
@@ -14,8 +24,14 @@ interface Status {
   admin?: boolean;
 }
 
-// The example server's demo identities: alice and bob share the group "team"; admin manages all.
+// The example server's demo identities: alice and bob share the group "team"; admin manages all
+// accounts and may edit the routing policy.
 const DEMO_USERS = ["alice", "bob", "admin"];
+
+// Tasks exposed by examples/go-server (aicli.Config.Workspace).
+const WORKSPACE_TASKS: readonly TaskOption[] = [{ key: "workspace", label: "Workspace" }];
+
+type View = "chat" | "ask" | "settings" | "accounts" | "models" | "checks";
 
 interface Check {
   name: string;
@@ -47,9 +63,9 @@ function FeatureChecks({ user }: { user: string }) {
   return (
     <section className="feature-checks">
       <div className="check-content">
-        <h2>Try aicli locally</h2>
-        <p>Pick a profile and start a conversation. Send a second message to resume the session.
-          CLI replies are simulated. No credentials are needed.</p>
+        <h2>Try aicli locally (simulated)</h2>
+        <p>Start a conversation or use the Ask tab to route a prompt through <code>aicli.Client</code>.
+          All CLI replies and model lists are simulated. No Docker or credentials are needed.</p>
         <div className="scenarios">
           <span><code>/tools</code> Show a tool call</span>
           <span><code>/slow</code> Cancel within 15 seconds</span>
@@ -84,15 +100,15 @@ function FeatureChecks({ user }: { user: string }) {
 }
 
 export function App() {
-  const [name, setName] = useState("demo");
+  const [name, setName] = useState("alice");
   // HTTP header values must be byte strings, including when a name uses Unicode.
   const user = encodeURIComponent(name.trim());
   const [selected, setSelected] = useState<string | undefined>();
-  const [loginOpen, setLoginOpen] = useState(false);
   const [status, setStatus] = useState<Status>();
   const [revision, setRevision] = useState(0);
+  const [choicesRevision, setChoicesRevision] = useState(0);
   const [offline, setOffline] = useState(false);
-  const [view, setView] = useState<"chat" | "accounts">("chat");
+  const [view, setView] = useState<View>("chat");
   const [ptyLogin, setPtyLogin] = useState<{ ticket: string; accountId: string; profile: string } | null>(null);
 
   useEffect(() => {
@@ -132,6 +148,17 @@ export function App() {
     setPtyLogin(null);
   }
 
+  function changeView(next: View) {
+    if ((next === "chat" || next === "ask") && (view === "accounts" || view === "models")) {
+      // AccountManager and ModelCatalogView do not expose a refresh callback, so reload choices when returning.
+      setChoicesRevision((n) => n + 1);
+    }
+    setView(next);
+  }
+
+  const pickerKey = `${user}:${revision}:${choicesRevision}`;
+  const noAccounts = Boolean(status && !status.files?.length);
+
   return (
     <div className="app">
       <header className="app-header">
@@ -140,18 +167,16 @@ export function App() {
           <span className="app-badge">{status ? (status.demo ? "Simulated" : "Docker") : "v0.4"}</span>
         </div>
         <div className="app-header-actions">
-          {status?.demo && selected && (
-            <button type="button" className="app-login-btn" onClick={() => setSelected(undefined)}>Feature checks</button>
-          )}
-          {status && !status.demo && !status.store && (
-            <button type="button" className="app-login-btn" onClick={() => setLoginOpen(true)}>
-              CLI Login {status.files?.length ? `(${status.files.length})` : ""}
-            </button>
-          )}
-          {status?.store && (
-            <div className="app-view-switch" role="group" aria-label="View">
-              <button type="button" aria-pressed={view === "chat"} onClick={() => setView("chat")}>Chat</button>
-              <button type="button" aria-pressed={view === "accounts"} onClick={() => setView("accounts")}>Accounts</button>
+          {status && (
+            <div className="app-view-switch" role="group" aria-label="Features">
+              <button type="button" aria-pressed={view === "chat"} onClick={() => changeView("chat")}>Chat</button>
+              <button type="button" aria-pressed={view === "ask"} onClick={() => changeView("ask")}>Ask</button>
+              <button type="button" aria-pressed={view === "settings"} onClick={() => changeView("settings")}>Settings</button>
+              <button type="button" aria-pressed={view === "accounts"} onClick={() => changeView("accounts")}>Accounts</button>
+              <button type="button" aria-pressed={view === "models"} onClick={() => changeView("models")}>Models</button>
+              {status.demo && (
+                <button type="button" aria-pressed={view === "checks"} onClick={() => changeView("checks")}>Checks</button>
+              )}
             </div>
           )}
           <div className="app-roles" role="group" aria-label="Demo identity">
@@ -161,7 +186,7 @@ export function App() {
           </div>
           <label className="app-user">
             <span>User</span>
-            <input value={name} placeholder="demo" onChange={(e) => switchUser(e.target.value)} />
+            <input value={name} placeholder="alice" onChange={(e) => switchUser(e.target.value)} />
           </label>
         </div>
       </header>
@@ -176,53 +201,92 @@ export function App() {
         <div className="app-unauthenticated" role="status">
           {offline ? "Cannot reach the example server. Check the server and reload." : "Connecting…"}
         </div>
-      ) : status.store && view === "accounts" ? (
+      ) : view === "accounts" ? (
         <main className="app-accounts">
           <AccountManager
-            key={user}
+            key={`${user}:${revision}`}
             client={accounts}
             refreshKey={revision}
             {...(status.demo ? {} : { onStartLogin: setPtyLogin })}
           />
         </main>
+      ) : view === "models" ? (
+        <main className="app-accounts">
+          <ModelCatalogView key={`${user}:${revision}`} client={accounts} refreshKey={revision} />
+        </main>
+      ) : status.demo && view === "checks" ? (
+        <main className="app-checks-view">
+          <FeatureChecks key={user} user={user} />
+        </main>
       ) : (
         <AicliProvider key={user} client={client}>
-          <main className="app-main">
-            <ConversationList
-              profiles={status.profiles}
-              {...(selected ? { selectedId: selected } : {})}
-              onSelect={setSelected}
-            />
-            {selected ? (
-              <Conversation conversationId={selected} />
-            ) : status.demo ? (
-              <FeatureChecks user={user} />
-            ) : (
-              <div className="app-empty-pane">
-                <div className="app-empty-card">
-                  <h2>Start a conversation</h2>
-                  <p>Pick a profile and click New conversation. {status.store && "Manage accounts in the Accounts view."}</p>
+          {view === "ask" ? (
+            <main className="app-panel-view">
+              {status.demo && (
+                <p className="app-demo-banner">Simulated mode: answers and model choices are fake and never call a real CLI.</p>
+              )}
+              {noAccounts ? (
+                <div className="app-empty-pane">
+                  <div className="app-empty-card">
+                    <h2>No accounts yet</h2>
+                    <p>Go to <strong>Accounts</strong>, sign in to a CLI, then return to <strong>Chat</strong> or <strong>Ask</strong>.</p>
+                    <button type="button" className="app-login-btn" onClick={() => changeView("accounts")}>Open Accounts</button>
+                  </div>
                 </div>
-              </div>
-            )}
-          </main>
+              ) : (
+                <AskPanel key={pickerKey} tasks={WORKSPACE_TASKS} />
+              )}
+            </main>
+          ) : view === "settings" ? (
+            <main className="app-panel-view app-settings-view">
+              {status.demo && (
+                <p className="app-demo-banner">Simulated mode: preferences and policy are stored in memory only.</p>
+              )}
+              <RoutingSettingsEditor key={`pref:${pickerKey}`} scope="preferences" />
+              <RoutingSettingsEditor key={`policy:${pickerKey}`} scope="policy" />
+            </main>
+          ) : (
+            <main className="app-main">
+              <ConversationList
+                key={pickerKey}
+                tasks={WORKSPACE_TASKS}
+                {...(selected ? { selectedId: selected } : {})}
+                onSelect={setSelected}
+              />
+              {selected ? (
+                <Conversation key={selected} conversationId={selected} />
+              ) : noAccounts ? (
+                <div className="app-empty-pane">
+                  <div className="app-empty-card">
+                    <h2>Sign in to a CLI first</h2>
+                    <p>No accounts are available yet. Go to <strong>Accounts</strong>, add an account and sign in, then come back to <strong>Chat</strong>.</p>
+                    <button type="button" className="app-login-btn" onClick={() => changeView("accounts")}>Go to Accounts</button>
+                  </div>
+                </div>
+              ) : status.demo ? (
+                <FeatureChecks user={user} />
+              ) : (
+                <div className="app-empty-pane">
+                  <div className="app-empty-card">
+                    <h2>Start a conversation</h2>
+                    <p>Choose an optional model or tier and click <strong>New conversation</strong>. Use <strong>Ask</strong> for a single prompt or <strong>Settings</strong> to tune routing.</p>
+                  </div>
+                </div>
+              )}
+            </main>
+          )}
         </AicliProvider>
-      )}
-      {loginOpen && status && !status.demo && !status.store && (
-        <LoginModal
-          user={user}
-          profiles={status.profiles}
-          onClose={() => setLoginOpen(false)}
-          onSaved={() => setRevision((n) => n + 1)}
-        />
       )}
       {ptyLogin && status && (
         <LoginModal
           user={user}
-          profiles={[ptyLogin.profile]}
+          profiles={status.profiles}
           preset={ptyLogin}
           onClose={() => setPtyLogin(null)}
-          onSaved={() => setRevision((n) => n + 1)}
+          onSaved={() => {
+            setRevision((n) => n + 1);
+            setChoicesRevision((n) => n + 1);
+          }}
         />
       )}
     </div>

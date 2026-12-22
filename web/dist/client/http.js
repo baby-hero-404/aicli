@@ -61,6 +61,7 @@ async function readError(res) {
 		if (body.error?.code) code = body.error.code;
 		if (body.error?.message) message = body.error.message;
 	} catch {}
-	return new ApiError(res.status, code, message);
+	const wait = Number(res.headers.get("Retry-After") ?? "");
+	return new ApiError(res.status, code, message, Number.isFinite(wait) && wait > 0 ? wait : void 0);
 }
 export { makeHttp, readError };

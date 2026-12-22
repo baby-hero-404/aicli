@@ -5,9 +5,10 @@
 // quota and login failures read, and how it is installed. The core (run, rules, account,
 // toolchain) never names a CLI, which an architecture test enforces.
 //
-// Built-in adapters live in cli/codex, cli/claude and cli/agy and are registered by
-// cli/builtin. A caller can add a CLI by writing an Adapter (embedding Base for the defaults)
-// and a profile.Profile and passing both to NewRegistry; no aicli file changes. aicli cannot
-// verify a CLI it does not ship, so a caller-supplied profile's NoTools claim is never trusted
-// by sandbox/host.
+// Adapter is the small mandatory part; model selection, effort, streaming, resume and the rest are
+// optional interfaces a consumer asks for, so an adapter never pretends to support something.
+//
+// The set of CLIs is closed: cli/{codex,claude,agy} hold the adapters, each with its profiles and
+// decoder beside it, and cli/builtin assembles them. There is no registration from outside. Adding
+// a CLI means adding its package and listing it in cli/builtin and cli/profileset.
 package cli

@@ -2,6 +2,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/cli/builtin"
+	"github.com/baby-hero-404/aicli/internal/sealed"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/rules"
 	"github.com/baby-hero-404/aicli/run/stream"
@@ -16,9 +18,12 @@ import (
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
 )
 
-// fakeAdapter is a CLI aicli has never heard of: it prints "TEXT:<x>" lines, resumes with
+// fakeAdapter is a CLI no aicli package names, which shows that Runner reaches one only through
+// its capabilities: it prints "TEXT:<x>" lines, resumes with
 // "--again ID", and says "out of juice" when it hits a limit.
-type fakeAdapter struct{ cli.Base }
+type fakeAdapter struct{}
+
+func (fakeAdapter) ParseVersion(out []byte) (string, bool) { return cli.FirstVersion(out) }
 
 func (fakeAdapter) Name() string { return "fake" }
 
@@ -56,7 +61,7 @@ func (fakeDecoder) Decode(line []byte) ([]stream.Event, error) {
 
 func fakeRegistry(t *testing.T) *cli.Registry {
 	t.Helper()
-	reg, err := cli.NewRegistry(append(builtin.Adapters(), fakeAdapter{}),
+	reg, err := cli.NewRegistry(sealed.New(), append(builtin.Adapters(), fakeAdapter{}),
 		map[string]profile.Profile{
 			"fake":      {CLI: "fake", Command: "fake", Args: []string{"-p", "{prompt_file}"}},
 			"fake_text": {CLI: "fake", Command: "fake", Args: []string{"-p", "{prompt_file}"}, NoTools: true},
@@ -67,8 +72,8 @@ func fakeRegistry(t *testing.T) *cli.Registry {
 	return reg
 }
 
-// A caller adds a CLI by registering an adapter and a profile; the core needs no change.
-func TestRunner_OutOfTreeCLI(t *testing.T) {
+// Adding a CLI to the set needs no change in run.
+func TestRunner_NewCLINeedsNoCoreChange(t *testing.T) {
 	reg := fakeRegistry(t)
 
 	t.Run("streams decoded events and resumes through the adapter", func(t *testing.T) {
@@ -106,7 +111,7 @@ func TestRunner_OutOfTreeCLI(t *testing.T) {
 			t.Errorf("auth = %+v", auth)
 		}
 	})
-	t.Run("a caller-supplied profile is never trusted as no-tools by the runtime", func(t *testing.T) {
+	t.Run("a profile outside the built-in set is never trusted as no-tools by the runtime", func(t *testing.T) {
 		rt := &sandboxmock.Runtime{}
 		if _, err := (&Runner{Runtime: rt, CLIs: reg}).Run(context.Background(), Request{
 			Profile: "fake_text", Command: "fake", Args: []string{"-p", "{prompt_file}"}, Prompt: "p", Workspace: t.TempDir(),
@@ -115,6 +120,22 @@ func TestRunner_OutOfTreeCLI(t *testing.T) {
 		}
 		if got := rt.Requests()[0].Profile; got != "" {
 			t.Errorf("CommandRequest.Profile = %q, want empty: sandbox/host only knows built-in profiles", got)
+		}
+	})
+	t.Run("a capability the CLI lacks is refused before launch", func(t *testing.T) {
+		rt := &sandboxmock.Runtime{}
+		for name, change := range map[string]func(*Request){
+			"model":  func(r *Request) { r.Model = "m1" },
+			"effort": func(r *Request) { r.Effort = "high" },
+		} {
+			req := Request{Profile: "fake", Command: "fake", Prompt: "p", Workspace: t.TempDir()}
+			change(&req)
+			if _, err := (&Runner{Runtime: rt, CLIs: reg}).Run(context.Background(), req); !errors.Is(err, ErrInvalidRequest) {
+				t.Errorf("%s: err = %v, want ErrInvalidRequest", name, err)
+			}
+		}
+		if n := len(rt.Requests()); n != 0 {
+			t.Errorf("%d processes started", n)
 		}
 	})
 	t.Run("the default registry does not know it", func(t *testing.T) {

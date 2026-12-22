@@ -22,6 +22,8 @@ func state(a account.Account, now time.Time) string {
 		return "disabled"
 	case a.AuthInvalid:
 		return "auth_invalid"
+	case a.Uncertain:
+		return "uncertain"
 	case now.Before(a.CooldownUntil):
 		return "cooldown until " + a.CooldownUntil.UTC().Format(time.RFC3339)
 	}
@@ -228,6 +230,7 @@ func (c *cmdEnv) encrypt(args []string) error {
 	if c.d.getenv(filestore.PassphraseFileEnv) == "" {
 		return usagef("encrypt: set %s to a file holding the passphrase (mode 0600)", filestore.PassphraseFileEnv)
 	}
+	c.models = "" // records change their form only
 	s, err := c.open()
 	if err != nil {
 		return err

@@ -1,7 +1,9 @@
 "use client";
-import { useClient } from "./AicliProvider.js";
+import { ApiError } from "../client/types.js";
+import { describe, describeRequest } from "./describe.js";
 import { cls } from "./MessageList.js";
-import { describe } from "./Conversation.js";
+import { useClient } from "./AicliProvider.js";
+import { RoutePicker, missingMessage, useChoices } from "./RoutePicker.js";
 import { useEffect, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 // src/react/ConversationList.tsx
@@ -10,7 +12,7 @@ import { jsx, jsxs } from "react/jsx-runtime";
 * models or effort levels for the chosen profile (GET /profiles), selectors for them appear;
 * a profile without them shows none.
 */
-function ConversationList({ profile, profiles, selectedId, onSelect, pageSize = 20, className }) {
+function ConversationList({ profile, profiles, tasks, selectedId, onSelect, pageSize = 20, className }) {
 	const client = useClient();
 	const options = profiles && profiles.length > 0 ? profiles : [profile ?? "antigravity"];
 	const [chosenProfile, setChosenProfile] = useState(profile ?? options[0]);
@@ -22,16 +24,22 @@ function ConversationList({ profile, profiles, selectedId, onSelect, pageSize = 
 	const [choices, setChoices] = useState([]);
 	const [model, setModel] = useState("");
 	const [effort, setEffort] = useState("");
+	const routed = tasks !== void 0;
+	const [chosenTask, setTask] = useState("");
+	const task = tasks?.find((t) => t.key === chosenTask)?.key ?? tasks?.[0]?.key ?? "";
+	const [route, setRoute] = useState({});
+	const routeChoices = useChoices("jobs", routed);
 	const current = choices.find((c) => c.profile === activeProfile);
 	const models = current?.models ?? [];
 	const efforts = current?.efforts ?? [];
 	const activeModel = models.includes(model) ? model : "";
 	const activeEffort = efforts.includes(effort) ? effort : "";
 	useEffect(() => {
+		if (routed) return;
 		const ac = new AbortController();
 		client.profiles.list(ac.signal).then((items) => setChoices(items), () => {});
 		return () => ac.abort();
-	}, [client]);
+	}, [client, routed]);
 	useEffect(() => {
 		const ac = new AbortController();
 		client.conversations.list({ limit: pageSize }, ac.signal).then((page) => {
@@ -63,8 +71,16 @@ function ConversationList({ profile, profiles, selectedId, onSelect, pageSize = 
 	}
 	async function create() {
 		setError(null);
+		const { selection, missing } = routeChoices.resolve(route);
+		if (missing.length > 0) {
+			setError(missingMessage(routeChoices, missing));
+			return;
+		}
 		try {
-			const c = await client.conversations.create({
+			const c = await client.conversations.create(routed ? {
+				task,
+				selection
+			} : {
 				profile: activeProfile,
 				...activeModel ? { model: activeModel } : {},
 				...activeEffort ? { effort: activeEffort } : {}
@@ -72,7 +88,8 @@ function ConversationList({ profile, profiles, selectedId, onSelect, pageSize = 
 			setItems((prev) => [c, ...prev]);
 			onSelect(c.id);
 		} catch (err) {
-			setError(describe(err));
+			if (err instanceof ApiError && err.code === "choice_expired") routeChoices.reload();
+			setError(describeRequest(err));
 		}
 	}
 	return /* @__PURE__ */ jsxs("nav", {
@@ -82,7 +99,22 @@ function ConversationList({ profile, profiles, selectedId, onSelect, pageSize = 
 			/* @__PURE__ */ jsxs("div", {
 				className: "aicli-list-controls",
 				children: [
-					options.length > 1 && /* @__PURE__ */ jsx("select", {
+					tasks && tasks.length > 1 && /* @__PURE__ */ jsx("select", {
+						"aria-label": "Task",
+						className: "aicli-task-select",
+						value: task,
+						onChange: (e) => setTask(e.target.value),
+						children: tasks.map((t) => /* @__PURE__ */ jsx("option", {
+							value: t.key,
+							children: t.label
+						}, t.key))
+					}),
+					routed && /* @__PURE__ */ jsx(RoutePicker, {
+						choices: routeChoices,
+						value: route,
+						onChange: setRoute
+					}),
+					!routed && options.length > 1 && /* @__PURE__ */ jsx("select", {
 						"aria-label": "Profile",
 						className: "aicli-profile-select",
 						value: activeProfile,
@@ -120,6 +152,7 @@ function ConversationList({ profile, profiles, selectedId, onSelect, pageSize = 
 					}),
 					/* @__PURE__ */ jsx("button", {
 						type: "button",
+						disabled: routed && !task,
 						onClick: () => void create(),
 						children: "New conversation"
 					})
@@ -143,6 +176,7 @@ function ConversationList({ profile, profiles, selectedId, onSelect, pageSize = 
 						className: "aicli-list-profile",
 						children: [
 							c.profile,
+							tasks?.find((t) => t.key === c.task)?.label ?? c.task,
 							c.model,
 							c.effort
 						].filter(Boolean).join(" · ")

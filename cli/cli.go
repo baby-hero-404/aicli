@@ -42,104 +42,134 @@ type StateRequest struct {
 	Model string
 }
 
-// Adapter holds every behavior that differs between CLIs. Embed Base for safe defaults and
-// override what differs. Implementations must be safe for concurrent use.
+// Adapter identifies one CLI. It is the only part every CLI must have; everything else is an
+// optional capability below, which a consumer asks for with a type assertion:
+//
+//	m, ok := adapter.(cli.ModelSelector)
+//
+// A capability an adapter does not implement is unsupported; there are no stand-ins that pretend
+// to succeed. Implementing one says how it is done, not that it was verified on the installed
+// version. Implementations must be safe for concurrent use.
 type Adapter interface {
 	// Name is the key a Profile.CLI refers to ("codex", "claude", "agy").
 	Name() string
 	// OutputFormat reports what the CLI prints for args.
 	OutputFormat(args []string) Format
+	// ParseVersion extracts the version from `<cli> --version` output.
+	ParseVersion(out []byte) (string, bool)
+}
+
+// ModelSelector selects a model per run.
+type ModelSelector interface {
+	// WithModel returns args that select model.
+	WithModel(args []string, model string) ([]string, error)
+}
+
+// EffortSelector sets the reasoning effort per run.
+type EffortSelector interface {
+	// Efforts lists the accepted levels, lowest first. The result is the caller's own copy.
+	Efforts() []string
+	// WithEffort returns args that set effort, one of Efforts; the caller checks that.
+	WithEffort(args []string, effort string) ([]string, error)
+}
+
+// Streamer switches a run to the CLI's live event stream.
+type Streamer interface {
+	StreamingArgs(p profile.Profile, args []string) ([]string, error)
+}
+
+// OutputDecoder decodes the CLI's machine-readable output.
+type OutputDecoder interface {
 	// Decoder returns the decoder for output of format f, or false when there is none; the
 	// run then keeps plain-text classification.
 	Decoder(f Format) (stream.Decoder, bool)
-	// StreamingArgs returns args switched to the CLI's event stream, or ErrUnsupported.
-	StreamingArgs(p profile.Profile, args []string) ([]string, error)
-	// WithModel returns args that select model, or ErrUnsupported.
-	WithModel(args []string, model string) ([]string, error)
-	// WithEffort returns args that set the reasoning effort, or ErrUnsupported. effort is one of
-	// Capabilities().Efforts; the caller checks that.
-	WithEffort(args []string, effort string) ([]string, error)
-	// Capabilities reports which per-run choices the CLI accepts.
-	Capabilities() Capabilities
-	// WithOutputSchema returns args that pass a JSON Schema, or ErrUnsupported.
+}
+
+// SchemaDeliverer passes a JSON Schema for the final answer to the CLI.
+type SchemaDeliverer interface {
 	WithOutputSchema(p profile.Profile, args []string, schema string) ([]string, error)
-	// ResumeInvocation returns args that continue sessionID, or an error wrapping
-	// ErrResumeUnsupported / ErrInvalidArgs.
+}
+
+// Resumer continues an earlier session. Go through Registry.ResumeInvocation, which refuses
+// profiles that must stay stateless.
+type Resumer interface {
+	// ResumeInvocation returns args that continue sessionID, or an error wrapping ErrInvalidArgs.
 	ResumeInvocation(args []string, sessionID string) ([]string, error)
-	// StdinPrompt returns the argv and the stdin bytes for a run whose prompt is delivered on
-	// stdin. ref is the profile ref the run was registered under. The default keeps args and
-	// sends the prompt text.
+}
+
+// StdinPrompter is for a CLI that needs its own argv or framing when the prompt is delivered on
+// stdin. Without it the arguments stay as they are and stdin is the prompt text.
+type StdinPrompter interface {
+	// StdinPrompt returns the argv and the stdin bytes. ref is the profile ref the run was
+	// registered under.
 	StdinPrompt(ref string, p profile.Profile, args []string, prompt string) (argv []string, stdin []byte, err error)
-	// EncodeTurn returns the one NDJSON line a warm session expects for prompt, or ErrUnsupported.
+}
+
+// WarmStarter serves a turn on a process that is already running.
+type WarmStarter interface {
+	// EncodeTurn returns the one NDJSON line the process expects for prompt.
 	EncodeTurn(prompt string) ([]byte, error)
-	// ResultLine reports whether line ends a warm-session turn.
+	// ResultLine reports whether line ends the turn.
 	ResultLine(line []byte) bool
-	// WaitsForReady reports whether a warm session prints a readiness line before its first
-	// turn; IsReadyLine recognizes it.
-	WaitsForReady() bool
+}
+
+// ReadySignaler is for a WarmStarter whose process prints a readiness line before its first turn.
+type ReadySignaler interface {
 	IsReadyLine(line []byte) bool
-	// PrepareState writes the files the CLI needs into the run's state directory.
+}
+
+// StatePreparer writes the files a CLI needs into the run's private state directory.
+type StatePreparer interface {
 	PrepareState(ref string, p profile.Profile, req StateRequest, hostStateDir string) error
-	// ParseVersion extracts the version from `<cli> --version` output.
-	ParseVersion(out []byte) (string, bool)
-	// DetectQuota reports a rate or usage limit in combined output and, when the CLI states
-	// one, how long until it resets.
+}
+
+// QuotaClassifier recognizes the CLI's own rate and usage limit messages.
+type QuotaClassifier interface {
+	// DetectQuota reports a limit in combined output and, when the CLI states one, how long
+	// until it resets.
 	DetectQuota(combined string, exitCode int) (exceeded bool, resetAfter time.Duration)
+}
+
+// AuthClassifier recognizes the CLI's own login failures.
+type AuthClassifier interface {
 	// DetectAuthInvalid reports whether window (the tail of the output) matches a signature
 	// verified against the real binary, meaning the login is dead.
 	DetectAuthInvalid(window string) bool
-	// Tool describes how toolchain installs the CLI; false means it cannot be installed that way.
-	Tool() (toolchain.ToolSpec, bool)
+}
+
+// Installer describes how toolchain installs the CLI. A description installs nothing.
+type Installer interface {
+	Tool() toolchain.ToolSpec
 }
 
 // Capabilities is what a caller may choose per run of a CLI. Model names are host
 // configuration (they change faster than the CLI); effort levels are what the CLI accepts.
 type Capabilities struct {
-	// Model is true when WithModel is implemented.
+	// Model is true when the CLI is a ModelSelector.
 	Model bool
 	// Efforts lists the accepted reasoning-effort levels, lowest first; nil means the CLI has no
 	// effort setting.
 	Efforts []string
 }
 
-// Base implements Adapter with safe defaults; embed it and override what differs. Name has no
-// default.
-type Base struct{}
-
-func (Base) OutputFormat([]string) Format                  { return FormatText }
-func (Base) Decoder(Format) (stream.Decoder, bool)         { return nil, false }
-func (Base) WaitsForReady() bool                           { return false }
-func (Base) IsReadyLine([]byte) bool                       { return false }
-func (Base) ResultLine([]byte) bool                        { return false }
-func (Base) EncodeTurn(string) ([]byte, error)             { return nil, ErrUnsupported }
-func (Base) DetectAuthInvalid(string) bool                 { return false }
-func (Base) Tool() (toolchain.ToolSpec, bool)              { return toolchain.ToolSpec{}, false }
-func (Base) ParseVersion(out []byte) (string, bool)        { return FirstVersion(out) }
-func (Base) DetectQuota(string, int) (bool, time.Duration) { return false, 0 }
-
-func (Base) StreamingArgs(profile.Profile, []string) ([]string, error) {
-	return nil, ErrUnsupported
+// CapabilitiesOf reports what a's CLI lets a caller choose per run.
+func CapabilitiesOf(a Adapter) Capabilities {
+	var c Capabilities
+	_, c.Model = a.(ModelSelector)
+	if e, ok := a.(EffortSelector); ok {
+		c.Efforts = e.Efforts()
+	}
+	return c
 }
 
-func (Base) WithModel([]string, string) ([]string, error) { return nil, ErrUnsupported }
-
-func (Base) WithEffort([]string, string) ([]string, error) { return nil, ErrUnsupported }
-
-func (Base) Capabilities() Capabilities { return Capabilities{} }
-
-func (Base) WithOutputSchema(profile.Profile, []string, string) ([]string, error) {
-	return nil, ErrUnsupported
+// DecoderFor returns the decoder for what a's CLI prints for args, or false when it has none.
+func DecoderFor(a Adapter, args []string) (stream.Decoder, bool) {
+	d, ok := a.(OutputDecoder)
+	if !ok {
+		return nil, false
+	}
+	return d.Decoder(a.OutputFormat(args))
 }
-
-func (Base) ResumeInvocation([]string, string) ([]string, error) {
-	return nil, ErrResumeUnsupported
-}
-
-func (Base) StdinPrompt(_ string, _ profile.Profile, args []string, prompt string) ([]string, []byte, error) {
-	return slices.Clone(args), []byte(prompt), nil
-}
-
-func (Base) PrepareState(string, profile.Profile, StateRequest, string) error { return nil }
 
 var versionToken = regexp.MustCompile(`\d+\.\d+\.\d+`)
 

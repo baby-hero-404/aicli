@@ -1,4 +1,4 @@
-import type { ConversationEvent } from "../client";
+import type { ConversationEvent, Route } from "../client";
 
 /** One tool call as shown in the transcript. */
 export interface ToolView {
@@ -27,7 +27,11 @@ export interface TurnView {
   /** Failure code when status is "failed", for example "quota_exceeded". */
   failure?: string;
   retryAfterSeconds?: number;
+  /** The server's sentence about the failure. */
+  reason?: string;
   usage?: TurnUsage;
+  /** What answered, on a routed conversation. */
+  route?: Route;
 }
 
 /**
@@ -92,6 +96,8 @@ export function buildTurns(events: readonly ConversationEvent[]): TurnView[] {
         t.status = "completed";
         const usage = parseUsage(e.meta);
         if (usage) t.usage = usage;
+        const route = parseRoute(e.meta);
+        if (route) t.route = route;
         break;
       }
       case "turn.cancelled":
@@ -100,6 +106,7 @@ export function buildTurns(events: readonly ConversationEvent[]): TurnView[] {
       case "turn.failed": {
         t.status = "failed";
         if (e.meta?.failure) t.failure = e.meta.failure;
+        if (e.meta?.reason) t.reason = e.meta.reason;
         const secs = Number(e.meta?.retry_after_seconds);
         if (Number.isFinite(secs) && secs > 0) t.retryAfterSeconds = secs;
         break;
@@ -121,9 +128,36 @@ export function sessionExpired(turns: readonly TurnView[]): boolean {
   return turns.some((t) => t.failure === "session_expired");
 }
 
+/** Sentences for the error kinds of a server that chooses routes; the same whether a request or a turn failed. */
+const KINDS: Record<string, string> = {
+  choice_expired: "The available models have changed. Check your choice and send again.",
+  selection_conflict: "These choices do not go together. Change one of them.",
+  no_eligible_route: "Nothing that you may use matches these choices.",
+  unsupported_capability: "The chosen provider cannot do this. Choose another one.",
+  unsupported_effort: "The chosen model does not have this effort level.",
+  model_unavailable: "The chosen model is not available any more. Choose another one.",
+  login_unavailable: "No AI account you may use has a working login. Add one or ask an administrator.",
+  attempts_exhausted: "Several accounts were tried and none could answer.",
+  busy: "All accounts are in use right now. Try again in a moment.",
+  catalog_unavailable: "There is no usable list of models yet. Refresh the models of an account, then try again.",
+  summary_unavailable: "The conversation could not be summarized, so it was not moved.",
+  transfer_refused: "This conversation cannot be moved safely. It stays where it is.",
+  auth_failed: "The AI account needs to sign in again.",
+  cli_failed: "The AI tool failed. Its output is not shown here.",
+  output_limit: "The answer was too long and was stopped.",
+  timeout: "It took too long and was stopped.",
+  conflict: "Something changed in the meantime. Reload and try again.",
+};
+
+/** The sentence for an error kind, or undefined for a code that is none. */
+export function kindMessage(code: string): string | undefined {
+  return Object.hasOwn(KINDS, code) ? KINDS[code] : undefined;
+}
+
 /** A short, user-facing sentence for a failure code. */
 export function failureMessage(code: string | undefined, retryAfterSeconds?: number): string {
   switch (code) {
+    case "quota_exhausted":
     case "quota_exceeded":
       return retryAfterSeconds
         ? `The AI usage quota is used up. It should be available again in about ${formatDuration(retryAfterSeconds)}.`
@@ -139,8 +173,27 @@ export function failureMessage(code: string | undefined, retryAfterSeconds?: num
     case "no_account":
       return "No AI account you may use has a working login. Add one or ask an administrator.";
     default:
-      return "The run failed.";
+      return (code && kindMessage(code)) || "The run failed.";
   }
+}
+
+/** One line for a route: provider, model and effort. */
+export function describeRoute(r: Route): string {
+  return [r.provider, r.model && r.model !== r.rawModel ? `${r.model} (${r.rawModel})` : r.rawModel, r.effort || r.rawEffort]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function parseRoute(meta?: Record<string, string>): Route | undefined {
+  if (!meta?.provider || !meta.raw_model) return undefined;
+  return {
+    provider: meta.provider,
+    rawModel: meta.raw_model,
+    ...(meta.model ? { model: meta.model } : {}),
+    ...(meta.tier ? { tier: meta.tier } : {}),
+    ...(meta.effort ? { rawEffort: meta.effort } : {}),
+    ...(meta.reported_model ? { reportedModel: meta.reported_model } : {}),
+  };
 }
 
 function parseUsage(meta?: Record<string, string>): TurnUsage | undefined {

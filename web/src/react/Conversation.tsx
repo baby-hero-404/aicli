@@ -7,13 +7,16 @@ import {
   type Conversation as ConversationInfo,
   type ConversationEvent,
   type ExportFormat,
+  type RouteChoice,
   type StreamStatus,
 } from "../client";
 import { useClient } from "./AicliProvider";
+import { describe } from "./describe";
 import { ExportMenu, saveBlob } from "./ExportMenu";
 import { MessageInput } from "./MessageInput";
 import { cls, MessageList } from "./MessageList";
-import { addEvent, buildTurns, runningTurn, sessionExpired } from "./model";
+import { addEvent, buildTurns, describeRoute, runningTurn, sessionExpired } from "./model";
+import { missingMessage, RoutePicker, useChoices, type Choices } from "./RoutePicker";
 import { TurnStatus } from "./TurnStatus";
 
 export interface ConversationProps {
@@ -24,7 +27,8 @@ export interface ConversationProps {
 /**
  * A chat view for one conversation: history, live output, sending, cancelling and exporting.
  * It opens a single event stream when mounted and keeps it across turns; switching
- * `conversationId` starts over with the new conversation.
+ * `conversationId` starts over with the new conversation. On a routed conversation it also shows the
+ * route, lets a message choose another model or effort, and moves the conversation to another provider.
  */
 export function Conversation({ conversationId, className }: ConversationProps) {
   // Keyed so that all state resets when the conversation changes.
@@ -39,6 +43,8 @@ function ConversationView({ conversationId, className }: ConversationProps) {
   const [error, setError] = useState<string | null>(null);
   const [pendingTurn, setPendingTurn] = useState<string | null>(null);
   const [cancellingTurn, setCancellingTurn] = useState<string | null>(null);
+  const [choice, setChoice] = useState<RouteChoice>({});
+  const choices = useChoices("jobs", info?.route !== undefined);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -61,16 +67,39 @@ function ConversationView({ conversationId, className }: ConversationProps) {
   const awaitingFirstEvent = pendingTurn !== null && !turns.some((t) => t.id === pendingTurn);
   const working = running !== undefined || awaitingFirstEvent;
   const expired = sessionExpired(turns) || info?.resumable === false;
+  const lastFinished = turns.findLast((t) => t.status !== "running")?.id;
+  const routed = info?.route !== undefined;
+
+  // A turn can change the route: it carries out a switch, or moves by itself when quota ran out.
+  useEffect(() => {
+    if (!routed || !lastFinished) return;
+    const ac = new AbortController();
+    const timer = setTimeout(() => {
+      client.conversations.get(conversationId, ac.signal).then(setInfo, () => {});
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      ac.abort();
+    };
+  }, [client, conversationId, routed, lastFinished]);
+
   const canSend = connection === "open" && !working && !expired;
 
   async function send(message: string) {
     setError(null);
+    const { selection, missing } = choices.resolve(choice);
+    if (missing.length > 0) {
+      setError(missingMessage(choices, missing));
+      throw new Error("the choice is gone"); // lets the input put the text back
+    }
     try {
-      const { turn } = await client.messages.send(conversationId, { message });
+      const { turn } = await client.messages.send(conversationId, { message, selection });
       setPendingTurn(turn.id);
+      setChoice((now) => (now === choice ? {} : now)); // it was for this message only
     } catch (err) {
+      if (err instanceof ApiError && err.code === "choice_expired") choices.reload();
       setError(describe(err));
-      throw err; // lets the input put the text back
+      throw err;
     }
   }
 
@@ -98,6 +127,7 @@ function ConversationView({ conversationId, className }: ConversationProps) {
     <section className={cls("aicli-conversation", className)} aria-label={info?.title || "Conversation"}>
       <div className="aicli-toolbar">
         {info?.profile && <span className="aicli-conversation-profile">{info.profile}</span>}
+        {info?.route && <span className="aicli-route">{describeRoute(info.route)}</span>}
         <ExportMenu onExport={exportAs} disabled={turns.length === 0} />
       </div>
       <MessageList turns={turns} />
@@ -112,33 +142,76 @@ function ConversationView({ conversationId, className }: ConversationProps) {
           {error}
         </p>
       )}
+      {info?.route && !expired && (
+        <details className="aicli-route-options">
+          <summary>Model for the next message</summary>
+          {info.switchTo ? (
+            <p>The next message goes to {info.switchTo}.</p>
+          ) : (
+            <>
+              <RoutePicker choices={choices} value={choice} onChange={setChoice} provider={info.route.provider} hide={["fallbacks", ...(info.locks ?? [])]} disabled={working} />
+              <SwitchProvider info={info} choices={choices} disabled={working} onSwitched={setInfo} />
+            </>
+          )}
+        </details>
+      )}
       <MessageInput onSend={send} disabled={!canSend} {...(hint ? { hint } : {})} />
     </section>
   );
 }
 
-/** A user-facing sentence for an error; details of unexpected failures are not shown. */
-export function describe(err: unknown): string {
-  if (err instanceof ApiError) {
-    switch (err.code) {
-      case "turn_in_progress":
-        return "A message is already being processed. Wait for it to finish.";
-      case "rate_limited":
-        return "You are sending too fast. Wait a moment and try again.";
-      case "not_resumable":
-        return "This conversation can no longer be continued.";
-      case "message_too_large":
-        return "That message is too long.";
-      case "unauthenticated":
-        return "You are signed out. Sign in again to continue.";
-      case "not_found":
-      case "forbidden":
-        return "This conversation does not exist, or you do not have access to it.";
-      case "turn_not_running":
-        return "The turn had already finished.";
-      default:
-        return err.status >= 500 ? "The server had a problem. Try again in a moment." : err.message;
+/** Asks for another provider, after saying what that provider will be given. */
+function SwitchProvider({ info, choices, disabled, onSwitched }: { info: ConversationInfo; choices: Choices; disabled: boolean; onSwitched: (c: ConversationInfo) => void }) {
+  const client = useClient();
+  const [open, setOpen] = useState(false);
+  const [choice, setChoice] = useState<RouteChoice>({});
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const current = info.route?.provider ?? "";
+  if (!choices.list?.providers.some((p) => p.name !== current && !p.unavailable)) return null;
+  if (!open) {
+    return (
+      <button type="button" disabled={disabled} onClick={() => setOpen(true)}>
+        Switch provider…
+      </button>
+    );
+  }
+
+  async function confirm() {
+    const { selection, missing } = choices.resolve(choice);
+    if (missing.length > 0) {
+      setError(missingMessage(choices, missing));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      onSwitched(await client.conversations.switchProvider(info.id, selection));
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "choice_expired") choices.reload();
+      setError(err instanceof ApiError && err.code === "forbidden" ? "This conversation may not be shown to that provider." : describe(err));
+      setBusy(false);
     }
   }
-  return "Something went wrong. Check your connection and try again.";
+
+  return (
+    <div role="group" aria-label="Switch provider" className="aicli-switch">
+      <RoutePicker choices={choices} value={choice} onChange={setChoice} exclude={[current]} hide={["fallbacks"]} disabled={busy} />
+      <p>
+        {choice.provider ?? "The other provider"} will get a summary of this conversation and the latest messages, and can work on the same files.
+      </p>
+      {error && (
+        <p role="alert" className="aicli-error">
+          {error}
+        </p>
+      )}
+      <button type="button" disabled={busy || disabled || !choice.provider} onClick={() => void confirm()}>
+        Switch
+      </button>
+      <button type="button" disabled={busy} onClick={() => setOpen(false)}>
+        Stay with {current}
+      </button>
+    </div>
+  );
 }
+

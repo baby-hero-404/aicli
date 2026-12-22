@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	runner "github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/notoolstest"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -46,7 +46,7 @@ func verifyNoTools(ctx context.Context, args []string, out io.Writer, newRuntime
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
-	p, ok := profile.Lookup(*ref)
+	p, ok := profileset.Lookup(*ref)
 	switch {
 	case *ref == "":
 		return fmt.Errorf("%w: --profile is required", errUsage)

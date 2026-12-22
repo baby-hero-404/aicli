@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/account"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 )
@@ -182,7 +183,7 @@ func (h *Handler) replaceCredentials(w http.ResponseWriter, r *http.Request, s a
 	if !h.decode(w, r, &req) {
 		return
 	}
-	p, ok := profile.Lookup(acc.Profile)
+	p, ok := profileset.Lookup(acc.Profile)
 	if !ok || p.CredentialProvider != acc.Provider {
 		h.fail(w, http.StatusConflict, "unknown_profile", "the account's profile is unknown")
 		return

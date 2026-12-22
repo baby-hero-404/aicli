@@ -27,7 +27,7 @@ still compiles everywhere).
 
 ### One-shot text input
 
-Use `p, ok := profile.Lookup(ref)` after checking your allowlist. Set `run.Request.Profile` to
+Use `p, ok := profileset.Lookup(ref)` (package `cli/profileset`) after checking your allowlist. Set `run.Request.Profile` to
 `ref`, `Command` to `p.Command`, `Args` to `p.Args` unchanged, `Prompt` to the text, and
 `PromptViaStdin: true`. Give each run its own empty workspace and task ID. Do not accept
 environment variables, CLI arguments, session paths or shell snippets from clients.
@@ -111,7 +111,8 @@ lost with the run directory. The runtime detects this after the run and returns
    its store: the wrapper adds read-only mounts, which the host cannot do (an empty store is fine).
 3. Let `conversation` / your API offer only the `_notools` profiles.
 4. Give `RunRoot` to this server alone and run the janitor with `Orphans: hostRuntime`: it removes
-   run directories (and the credential files in them) left by a crash.
+   run directories (and the credential files in them) left by a crash. An account whose login files
+   such a run held needs a new sign-in: this runtime cannot recover it.
 5. Set `AllowedRoots` to your data directories.
 6. Keep `AllowTools` off unless the machine is trusted and single-user. It logs a warning at start.
 

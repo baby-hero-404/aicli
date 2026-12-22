@@ -16,6 +16,7 @@ const (
 	StateBusy        = "busy"
 	StateCooldown    = "cooldown"
 	StateAuthInvalid = "auth_invalid"
+	StateUncertain   = "uncertain"
 	StateDisabled    = "disabled"
 	StateCorrupt     = "corrupt"
 )
@@ -28,6 +29,8 @@ func state(a account.Account, now time.Time) string {
 		return StateDisabled
 	case a.AuthInvalid:
 		return StateAuthInvalid
+	case a.Uncertain:
+		return StateUncertain
 	case now.Before(a.CooldownUntil):
 		return StateCooldown
 	case a.MaxConcurrent > 0 && a.ActiveLeases >= a.MaxConcurrent:

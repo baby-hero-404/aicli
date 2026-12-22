@@ -29,7 +29,7 @@ func agyReq(t *testing.T) Request {
 
 func fixture(t *testing.T, name string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("stream", "agy", "testdata", name))
+	b, err := os.ReadFile(filepath.Join("..", "cli", "agy", "agystream", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +383,7 @@ func TestRun_FailureSignaturesStillDetectedWhenTheRunFailed(t *testing.T) {
 
 func streamFixture(t *testing.T, cli, name string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("stream", cli, "testdata", name))
+	b, err := os.ReadFile(filepath.Join("..", "cli", cli, cli+"stream", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}

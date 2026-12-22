@@ -4,10 +4,12 @@
 package conformance
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +40,7 @@ func Run(t *testing.T, rt sandbox.Runtime, opts Options) {
 		{"work directory inside the workspace", s.workDir},
 		{"state directory is readable outside the workspace", s.stateDir},
 		{"stdin reaches the process and is closed", s.stdin},
+		{"stdin can be a dialogue", s.stdinStream},
 		{"no stdin means closed stdin", s.noStdin},
 		{"process that traps SIGTERM is killed after the grace", s.trapKill},
 		{"output past MaxOutputBytes fails the run", s.outputLimit},
@@ -290,6 +293,43 @@ func (s *suite) stdin(t *testing.T) {
 	req.Stdin = []byte("x")
 	if res := s.run(t, req); res.ExitCode != 0 || res.Stdout != "read-eof" {
 		t.Errorf("stdin must reach EOF so the process can finish: %+v", res)
+	}
+}
+
+func (s *suite) stdinStream(t *testing.T) {
+	// A dialogue: the second line is only sent once the first was answered.
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	req, _ := s.request(t, `while read -r l; do echo "got $l"; done; echo eof`)
+	req.StdinStream = pr
+	answers, out := io.Pipe()
+	req.Output = out
+	go func() {
+		sc := bufio.NewScanner(answers)
+		_, _ = io.WriteString(pw, "one\n")
+		for sc.Scan() {
+			switch sc.Text() {
+			case "got one":
+				_, _ = io.WriteString(pw, "two\n")
+			case "got two":
+				_ = pw.Close()
+			}
+		}
+	}()
+	res := s.run(t, req)
+	_ = out.Close()
+	if res.ExitCode != 0 || res.Stdout != "got one\ngot two\neof" {
+		t.Errorf("dialogue: %+v", res)
+	}
+
+	// A command that ends by itself does not wait for a reader that is still open.
+	open, w := io.Pipe()
+	defer w.Close()
+	defer open.Close()
+	req, _ = s.request(t, `echo done`)
+	req.StdinStream = open
+	if res := s.run(t, req); res.ExitCode != 0 || res.Stdout != "done" {
+		t.Errorf("open stream: %+v", res)
 	}
 }
 

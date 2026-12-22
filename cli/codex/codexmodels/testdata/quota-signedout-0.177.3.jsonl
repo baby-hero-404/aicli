@@ -1,0 +1,3 @@
+{"id":1,"result":{"userAgent":"aicli/0.177.3 (Debian 12.0.0; x86_64) unknown (aicli; 0)","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
+{"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"host","installationId":"00000000-0000-0000-0000-000000000000","environmentId":null},"emittedAtMs":1797919002790}
+{"error":{"code":-32600,"message":"codex account authentication required to read rate limits"},"id":2}

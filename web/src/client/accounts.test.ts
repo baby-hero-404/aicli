@@ -53,6 +53,21 @@ describe("createAccountsClient", () => {
     for (const c of calls) expect(c.headers.get("Authorization")).toBe("Bearer t");
   });
 
+  it("lists and refreshes model catalogs", async () => {
+    const { client, calls } = setup((url) => {
+      if (url.endsWith("/models")) return jsonResponse({ items: [{ accountId: "a1", available: false, lastError: "unverified", models: [] }], simulated: false });
+      return jsonResponse({ accountId: "a1", available: false, lastError: "unverified", models: [] });
+    });
+    const list = await client.models();
+    expect(list.items[0]?.lastError).toBe("unverified");
+    const refreshed = await client.refreshModels("a 1");
+    expect(refreshed.accountId).toBe("a1");
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "GET /api/pool/models",
+      "POST /api/pool/accounts/a%201/discovery",
+    ]);
+  });
+
   it("turns an error envelope into an ApiError", async () => {
     const { client } = setup(() => jsonResponse({ error: { code: "forbidden", message: "only the owner" } }, 403));
     const err = await client.update("a1", { scope: "global" }).catch((e: unknown) => e);

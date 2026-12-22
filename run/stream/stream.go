@@ -1,6 +1,6 @@
 // Package stream defines the CLI-neutral event contract for live CLI output and the plumbing
 // decoders share. A Decoder turns one line of a CLI's machine-readable output into zero or more
-// Events; decoders for specific CLIs live in sub-packages (stream/agy). The package imports
+// Events; decoders for specific CLIs live beside their adapter (cli/agy/agystream). The package imports
 // nothing from aicli so that both run and the decoders can depend on it.
 package stream
 
@@ -59,6 +59,8 @@ type Event struct {
 	// SessionID is the CLI's own conversation/session ID when the line carried one. It never
 	// leaves the server.
 	SessionID string `json:"-"`
+	// Model is the model the CLI said it runs, when the line said so. Never serialized.
+	Model string `json:"-"`
 	// Final marks an assistant.text whose Text is the whole final answer: it replaces any reply
 	// text before it (a structured answer that follows preamble text). Never serialized.
 	Final bool `json:"-"`

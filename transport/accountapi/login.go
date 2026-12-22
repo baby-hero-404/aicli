@@ -12,7 +12,7 @@ import (
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/capture"
 	"github.com/baby-hero-404/aicli/capture/ticket"
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 )
 
 type ticketRequest struct {
@@ -157,8 +157,10 @@ func (h *Handler) LoginBanner(t ticket.Ticket) string {
 	var in loginIntent
 	cmd := "the CLI's login command"
 	if json.Unmarshal([]byte(t.Value), &in) == nil {
-		if p, ok := profile.Lookup(in.Profile); ok {
+		if p, ok := profileset.Lookup(in.Profile); ok {
 			switch {
+			case len(p.RemoteLoginCommand) > 0:
+				cmd = strings.Join(p.RemoteLoginCommand, " ")
 			case len(p.LoginCommand) > 0:
 				cmd = strings.Join(p.LoginCommand, " ")
 			case p.Command != "":

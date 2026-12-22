@@ -10,13 +10,34 @@ export type {
   AccountState,
   AccountSubject,
   AccountsClient,
+  CatalogModel,
   CheckStatus,
+  ModelCatalog,
+  ModelCatalogList,
   Provider,
   ProviderMethods,
+  WeakCatalogModel,
+  WeakModelCatalog,
 } from "./accounts";
-export type { Client, ExportedFile, SendResult } from "./api";
+export type { Client, ExportedFile, NewConversation, NewMessage, SendResult, SettingsScope } from "./api";
 export { streamEvents } from "./events";
 export type { StreamOptions, StreamStatus } from "./events";
+export { selectKeys } from "./routing";
+export type {
+  AskResult,
+  Choice,
+  ChoiceList,
+  Distribution,
+  ModelChoice,
+  ProviderChoice,
+  Route,
+  RouteChoice,
+  RoutingField,
+  RoutingFields,
+  RoutingPatch,
+  RoutingSettings,
+  Selection,
+} from "./routing";
 export { SseParser } from "./sse";
 export type { SseMessage } from "./sse";
 export { ApiError } from "./types";

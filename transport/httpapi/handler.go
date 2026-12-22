@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,17 +12,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/baby-hero-404/aicli"
+	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/conversation"
+	"github.com/baby-hero-404/aicli/routing"
 	"github.com/baby-hero-404/aicli/transport/internal/httpx"
 )
 
 // Config configures the handler.
 type Config struct {
-	// Service runs the conversations. Required.
+	// Client serves prompts, jobs and conversations that choose their provider and model, and the
+	// settings behind that. Its Identity must be aicli.SubjectFromContext, or read the same value.
+	// Subject identifies the caller from the request (cookie, bearer token, ...); an error, or a subject
+	// without a UserID, becomes 401. Client and Subject go together.
+	Client  *aicli.Client
+	Subject func(*http.Request) (account.Subject, error)
+
+	// Service runs conversations that are tied to one profile. It is required without Client, and
+	// excludes it.
 	Service *conversation.Service
-	// Authenticate identifies the caller from the request (cookie, bearer token, ...) or
-	// returns an error, which becomes 401. Required. The principal it returns is passed to
-	// the Service's Authorizer.
+	// Authenticate is Subject for Service. The principal it returns is passed to the Service's
+	// Authorizer.
 	Authenticate func(*http.Request) (conversation.Principal, error)
 
 	// AllowedOrigins are the exact Origin values browsers may call from (for example
@@ -59,10 +70,16 @@ var idPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // NewHandler returns the API handler. Mount it under a prefix with http.StripPrefix.
 func NewHandler(cfg Config) (http.Handler, error) {
-	if cfg.Service == nil {
-		return nil, errors.New("httpapi: Service is required")
-	}
-	if cfg.Authenticate == nil {
+	switch {
+	case cfg.Client != nil && (cfg.Service != nil || cfg.Authenticate != nil):
+		return nil, errors.New("httpapi: Client and Service exclude each other")
+	case cfg.Client != nil && cfg.Subject == nil:
+		return nil, errors.New("httpapi: Subject is required with Client")
+	case cfg.Client != nil:
+		cfg.Service = cfg.Client.ConversationService()
+	case cfg.Service == nil:
+		return nil, errors.New("httpapi: Client or Service is required")
+	case cfg.Authenticate == nil:
 		return nil, errors.New("httpapi: Authenticate is required")
 	}
 	if cfg.MaxBodyBytes <= 0 {
@@ -88,11 +105,18 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		sends: newWindow(cfg.SendsPerMinute, time.Minute), streams: newCounter(cfg.MaxStreamsPerPrincipal),
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /profiles", a.route(a.profiles))
-	mux.HandleFunc("POST /conversations", a.route(a.create))
-	mux.HandleFunc("GET /conversations", a.route(a.list))
-	mux.HandleFunc("GET /conversations/{id}", a.route(a.get))
-	mux.HandleFunc("POST /conversations/{id}/messages", a.route(a.send))
+	if cfg.Client != nil {
+		a.routed(mux)
+	} else {
+		mux.HandleFunc("GET /profiles", a.route(a.profiles))
+		mux.HandleFunc("POST /conversations", a.route(a.create))
+		mux.HandleFunc("GET /conversations", a.route(a.list))
+		mux.HandleFunc("GET /conversations/{id}", a.route(a.get))
+		mux.HandleFunc("POST /conversations/{id}/messages", a.route(a.send))
+	}
+	if a.svc == nil {
+		return mux, nil
+	}
 	mux.HandleFunc("POST /conversations/{id}/turns/{turnID}/cancel", a.route(a.cancel))
 	mux.HandleFunc("GET /conversations/{id}/events", a.route(a.events))
 	mux.HandleFunc("GET /conversations/{id}/stream", a.route(a.stream))
@@ -111,7 +135,7 @@ func (a *api) route(h handlerFunc) http.HandlerFunc {
 			a.fail(w, http.StatusForbidden, "origin_not_allowed", "origin not allowed")
 			return
 		}
-		p, err := a.cfg.Authenticate(r)
+		p, r, err := a.identify(r)
 		if err != nil || p == "" {
 			a.fail(w, http.StatusUnauthorized, "unauthenticated", "authentication required")
 			return
@@ -120,7 +144,23 @@ func (a *api) route(h handlerFunc) http.HandlerFunc {
 	}
 }
 
+// identify returns the caller, and the request with them in its context.
+func (a *api) identify(r *http.Request) (conversation.Principal, *http.Request, error) {
+	if a.cfg.Client == nil {
+		p, err := a.cfg.Authenticate(r)
+		return p, r, err
+	}
+	s, err := a.cfg.Subject(r)
+	return conversation.Principal(s.UserID), r.WithContext(aicli.ContextWithSubject(r.Context(), s)), err
+}
+
 func (a *api) fail(w http.ResponseWriter, status int, code, msg string) {
+	if a.cfg.Client != nil {
+		switch code { // with a Client every code is a routing.Kind, except origin_not_allowed
+		case "invalid_query", "invalid_field", "unknown_field", "message_too_large", "unsupported_media_type":
+			code = string(routing.KindInvalidRequest)
+		}
+	}
 	a.json(w, status, errorBody{Error: errorDetail{Code: code, Message: msg}})
 }
 
@@ -136,6 +176,10 @@ func (a *api) json(w http.ResponseWriter, status int, v any) {
 // serviceError maps a Service error to a response. Unexpected errors are logged and reported
 // without detail.
 func (a *api) serviceError(w http.ResponseWriter, err error) {
+	if a.cfg.Client != nil {
+		a.clientError(w, aicli.ConversationError(context.Background(), err))
+		return
+	}
 	switch {
 	case errors.Is(err, conversation.ErrNotFound):
 		a.fail(w, http.StatusNotFound, "not_found", "not found")

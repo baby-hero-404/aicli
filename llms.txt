@@ -5,6 +5,7 @@
 Start here if you are an agent deciding whether and how to use this repository.
 
 - [Agent guide](docs/agents.md): which entry point to use, exact commands that were run, how to read results, rules and pitfalls
+- [The client](docs/routing.md): prompts, jobs and conversations without naming a CLI, from Go, the terminal, HTTP and React
 - [aicli-run](docs/aicli-run.md): flags, outputs, sessions and resume
 - [Accounts](docs/accounts.md): account store, access scopes and routing, HTTP account API, aicli-auth, leases, encryption at rest
 - [CLI adapters](docs/cli/adapters.md): adding a CLI

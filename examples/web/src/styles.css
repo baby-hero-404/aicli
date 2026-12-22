@@ -171,6 +171,10 @@ textarea {
   color: var(--text-muted);
 }
 
+.app-empty-card button {
+  margin-top: 1rem;
+}
+
 /* Sidebar: ConversationList */
 .aicli-list {
   display: flex;
@@ -892,7 +896,7 @@ textarea {
 }
 .aicli-badge[data-state="ok"] { color: var(--success); }
 .aicli-badge[data-state="cooldown"], .aicli-badge[data-state="busy"] { color: var(--warning); }
-.aicli-badge[data-state="auth_invalid"], .aicli-badge[data-state="corrupt"] { color: var(--danger); }
+.aicli-badge[data-state="auth_invalid"], .aicli-badge[data-state="uncertain"], .aicli-badge[data-state="corrupt"] { color: var(--danger); }
 .aicli-accounts .aicli-danger { border-color: var(--danger); color: var(--danger); }
 .aicli-account-form {
   background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; padding: 1rem;
@@ -908,3 +912,409 @@ textarea {
 }
 .aicli-account-form textarea { font-family: var(--font-mono); min-height: 6rem; }
 .aicli-account-form-actions { display: flex; gap: 0.5rem; }
+
+/* ---- Models & discovery ---- */
+.app-checks-view { flex: 1; overflow: auto; }
+.aicli-model-catalog { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 1rem; }
+.aicli-model-catalog button {
+  font: inherit; font-size: 0.8125rem; padding: 0.3rem 0.6rem; border-radius: 6px;
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); cursor: pointer;
+}
+.aicli-model-catalog button:disabled { opacity: 0.5; cursor: not-allowed; }
+.aicli-catalog-heading { margin: 0; font-size: 1.05rem; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.aicli-catalog-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.65rem; }
+.aicli-models {
+  margin-top: 0.25rem; padding-top: 0.5rem; border-top: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 0.4rem; font-size: 0.8125rem;
+}
+.aicli-models-head { display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+.aicli-models-title { font-weight: 600; color: var(--text-muted); }
+.aicli-models-version { font-size: 0.75rem; color: var(--text-muted); }
+.aicli-models-refresh { margin-left: auto; }
+.aicli-models-note, .aicli-models-reason { margin: 0; font-size: 0.8rem; color: var(--text-muted); }
+.aicli-models-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.aicli-model-item { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; padding: 0.2rem 0.4rem; border-radius: 6px; background: var(--surface-subtle); }
+.aicli-model-name { font-weight: 500; }
+.aicli-models-meta { font-size: 0.75rem; color: var(--text-muted); font-family: var(--font-mono); }
+.aicli-models-weak { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.45rem 0.6rem; border-radius: 6px; border: 1px dashed var(--border-strong); background: var(--bg); }
+.aicli-badge[data-simulated="true"] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--surface-user); }
+.aicli-badge[data-available="false"] { color: var(--warning); }
+
+/* ---- Routed UI: RoutePicker, route bar, switch, AskPanel, RoutingSettingsEditor ---- */
+.app-panel-view {
+  flex: 1;
+  overflow: auto;
+  padding: 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.app-settings-view {
+  max-width: 64rem;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.app-demo-banner {
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+  padding: 0.55rem 0.85rem;
+  border-radius: 8px;
+  background: var(--surface-user);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--text);
+  font-size: 0.82rem;
+}
+
+.aicli-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.55rem;
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.aicli-picker legend {
+  padding: 0 0.35rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.aicli-picker-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.aicli-picker-field select {
+  width: 100%;
+  min-width: 0;
+  padding: 0.38rem 0.5rem;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.8rem;
+}
+
+.aicli-picker-field select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.aicli-picker-fallbacks {
+  grid-column: 1 / -1;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.aicli-picker-fallbacks summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.aicli-picker-fallbacks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.4rem 0.9rem 0 0;
+  color: var(--text);
+}
+
+.aicli-picker > .aicli-hint,
+.aicli-picker > .aicli-empty,
+.aicli-picker > .aicli-error {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.aicli-list .aicli-picker {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0.55rem;
+}
+
+.aicli-route {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text);
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.aicli-route-options {
+  width: 100%;
+  max-width: 52rem;
+  margin: 0 auto 0.5rem;
+  padding: 0.5rem 1.25rem;
+  font-size: 0.82rem;
+}
+
+.aicli-route-options summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 0.4rem;
+}
+
+.aicli-route-options > button {
+  margin-top: 0.5rem;
+  padding: 0.35rem 0.7rem;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.aicli-route-options > button:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+
+.aicli-switch {
+  margin-top: 0.65rem;
+  padding: 0.75rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.aicli-switch p {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.aicli-switch button {
+  align-self: flex-start;
+  padding: 0.38rem 0.75rem;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.aicli-switch button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.aicli-ask {
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.aicli-ask form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+.aicli-ask textarea {
+  width: 100%;
+  min-height: 6rem;
+  resize: vertical;
+  padding: 0.7rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  line-height: 1.5;
+}
+
+.aicli-ask textarea:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.aicli-ask button[type="submit"] {
+  align-self: flex-start;
+  padding: 0.48rem 1.1rem;
+  border-radius: 8px;
+  border: none;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.aicli-ask button[type="submit"]:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.aicli-ask button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.aicli-ask form button[type="button"] {
+  align-self: flex-start;
+  padding: 0.35rem 0.85rem;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.aicli-ask .aicli-assistant {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+
+.aicli-settings {
+  width: 100%;
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1.1rem;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  overflow-x: auto;
+}
+
+.aicli-settings h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.aicli-settings p[role="status"] {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--success);
+}
+
+.aicli-settings table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  text-align: left;
+}
+
+.aicli-settings :is(th, td) {
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.aicli-settings thead {
+  background: var(--surface-subtle);
+}
+
+.aicli-settings tbody th {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.aicli-settings td .aicli-badge {
+  margin-left: 0.4rem;
+}
+
+.aicli-settings input,
+.aicli-settings select {
+  max-width: 18rem;
+  width: 100%;
+  padding: 0.32rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  font-size: 0.8rem;
+}
+
+.aicli-settings td button {
+  margin-left: 0.35rem;
+  padding: 0.28rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.aicli-settings button[type="submit"] {
+  margin-top: 0.75rem;
+  padding: 0.45rem 1rem;
+  border-radius: 8px;
+  border: none;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.aicli-settings button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 720px) {
+  .app-header-actions {
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 0.5rem;
+  }
+  .app-view-switch {
+    flex-wrap: wrap;
+  }
+  .app-panel-view {
+    padding: 0.85rem;
+  }
+  .aicli-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .aicli-route-options {
+    padding: 0.4rem 0.75rem;
+  }
+  .aicli-settings {
+    padding: 0.75rem;
+  }
+  .aicli-settings tbody th {
+    white-space: normal;
+  }
+  .aicli-settings input,
+  .aicli-settings select {
+    max-width: none;
+  }
+  .aicli-settings td button {
+    margin: 0.3rem 0 0;
+  }
+}

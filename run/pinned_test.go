@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/sandbox"
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
 )
@@ -27,7 +27,7 @@ func (r *resolverRuntime) BinaryIdentity(context.Context, sandbox.CommandRequest
 
 func codexNoToolsReq(t *testing.T) Request {
 	t.Helper()
-	p, _ := profile.Lookup("openai_codex_notools")
+	p, _ := profileset.Lookup("openai_codex_notools")
 	return Request{Profile: "openai_codex_notools", Command: p.Command, Args: p.Args, Prompt: "hi", PromptViaStdin: true, Workspace: t.TempDir(), TaskID: "pin"}
 }
 

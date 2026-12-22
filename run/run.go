@@ -12,7 +12,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +19,8 @@ import (
 
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/cli/builtin"
+	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/rules"
 	"github.com/baby-hero-404/aicli/run/stream"
@@ -114,6 +115,10 @@ type Request struct {
 	// from the runtime's output goroutine, one event at a time, and is not called after Run
 	// returns.
 	OnEvent func(stream.Event)
+	// OnSession, if set, is told the CLI's session ID as soon as the event stream names it, and again
+	// if a later event corrects it. When the run resumes a session it is only called for that one. It
+	// runs on the output goroutine, so the CLI waits for it.
+	OnSession func(id string)
 	// OnDecodedEvent observes events without changing argv. The final arguments determine
 	// whether stdout has a decoder (plain text produces no events); when it has one, the run
 	// is classified from the stream whether or not any callback is set (completed turn, no
@@ -137,6 +142,12 @@ type Request struct {
 	// Effort sets the CLI's reasoning effort: one of the levels its adapter declares
 	// (cli.Capabilities.Efforts), else ErrInvalidRequest. Empty keeps the CLI's default.
 	Effort string
+	// EffortListed says that the CLI itself lists Effort for Model, so it need not be one of the
+	// adapter's own levels.
+	EffortListed bool
+	// CLIVersion, when set, is the only CLI version that may get the prompt: any other fails with
+	// ErrVersionMismatch before anything is sent.
+	CLIVersion string
 	// MaxOutputBytes, if > 0, kills the run that writes more than this to stdout or stderr
 	// (see sandbox.CommandRequest.MaxOutputBytes).
 	MaxOutputBytes int64
@@ -147,7 +158,11 @@ type Request struct {
 	MaxCaptureBytes int64
 
 	// TaskID names the run for the sandbox runtime (workspace naming, logs).
-	TaskID      string
+	TaskID string
+	// LeaseID names the account lease CredentialFiles come from, so that the run can be found
+	// after a crash (see sandbox.Reclaimer). account.Pool sets it. Whoever sets it calls Discard
+	// after storing UpdatedCredentialFiles: until then the runtime may keep them, also in SessionDir.
+	LeaseID     string
 	LogsHostDir string
 	LogFilePath string
 	// LogWriter receives stdout and stderr as produced (see sandbox.CommandRequest.LogWriter).
@@ -212,6 +227,8 @@ type Result struct {
 	// QuotaCooldown is the parsed wait, when the CLI reported one.
 	QuotaExceeded bool
 	QuotaCooldown time.Duration
+	// QuotaScope is what the limit covers, when the CLI said it.
+	QuotaScope cli.QuotaScope
 	// AuthInvalid means the output matches a "not authenticated" signature;
 	// AuthInvalidConfirmed means it matched a profile-specific one (safe to treat as permanent).
 	AuthInvalid          bool
@@ -223,11 +240,15 @@ type Result struct {
 	Files map[string]string
 	// UpdatedCredentialFiles holds credential files the CLI rewrote during the run (a refreshed
 	// token), keyed by path relative to HOME. Persist them or the next run replays a stale one.
+	// They are returned even beside an error (a cancelled run); the rest of the result then says
+	// nothing about the run.
 	UpdatedCredentialFiles map[string]string
 	// SessionID is the CLI's own session/conversation ID as reported on the event stream. It
 	// is set when a decoder reports one. Treat it like a
 	// credential for the conversation: keep it server side.
 	SessionID string
+	// ReportedModel is the model the CLI said it ran, if its event stream names one.
+	ReportedModel string
 	// SessionMismatch is true when the run was asked to resume ResumeSessionID but the CLI
 	// started a different session (agy does this without any error for an unknown ID). The run
 	// was stopped, no events were forwarded from that point, and SessionID holds the unwanted
@@ -296,7 +317,7 @@ func (r *Runner) layout(req Request) (sandbox.Layout, error) {
 // without isolation use to decide whether a run is allowed, so anything that could change what
 // the CLI does must make it empty.
 func registryRun(req Request) string {
-	p, ok := profile.Lookup(req.Profile)
+	p, ok := profileset.Lookup(req.Profile)
 	if !ok || req.Command != p.Command || !slices.Equal(req.Args, p.Args) {
 		return ""
 	}
@@ -309,7 +330,7 @@ func registryRun(req Request) string {
 // registryPreflight is registryRun for Preflight, which runs the profile's auth check instead of
 // its arguments.
 func registryPreflight(req Request) string {
-	p, ok := profile.Lookup(req.Profile)
+	p, ok := profileset.Lookup(req.Profile)
 	if !ok || req.Command != p.Command || req.AuthCheckCommand != p.AuthCheckCommand {
 		return ""
 	}
@@ -430,7 +451,7 @@ func (r *Runner) Check(ctx context.Context, req Request) (*CheckResult, error) {
 	}
 	creds := credentialTargets(layout.Home, req.CredentialFiles)
 	base := sandbox.CommandRequest{
-		TaskID: req.TaskID, Workspace: req.Workspace, Image: req.Image,
+		TaskID: req.TaskID, LeaseID: req.LeaseID, Workspace: req.Workspace, Image: req.Image,
 		NetworkMode: req.NetworkMode, Timeout: preflightTimeout, CredentialFiles: creds,
 		SessionMounts: mounts, ToolVersions: req.ToolVersions, Profile: registryPreflight(req),
 		CredentialEnv: req.CredentialEnv, CredentialProfile: req.Profile,
@@ -459,6 +480,9 @@ func (r *Runner) Check(ctx context.Context, req Request) (*CheckResult, error) {
 	auth.Env = env
 	authRes, err := r.Runtime.Run(ctx, auth)
 	if err != nil {
+		if files := refreshedLogin(layout.Home, authRes); len(files) > 0 {
+			return &CheckResult{UpdatedCredentialFiles: files}, fmt.Errorf("run: auth check failed to run: %w", err)
+		}
 		return nil, fmt.Errorf("run: auth check failed to run: %w", err)
 	}
 	out := &CheckResult{ExitCode: authRes.ExitCode, UpdatedCredentialFiles: relativeToHome(layout.Home, authRes.UpdatedCredentialFiles)}
@@ -511,56 +535,74 @@ const (
 	versionProbeMaxOutput = 64 << 10
 )
 
-// verifyPinned checks, before anything is sent, that the CLI a profile pins to one version is
-// that version: it runs `<command> --version` through the runtime (an internal probe, so health
-// tracking ignores it), parses the answer with the adapter, and compares. A runtime that can
-// name the binary (sandbox.BinaryResolver) gets the answer cached per binary identity; any other
-// runtime is probed on every run.
-func (r *Runner) verifyPinned(ctx context.Context, req Request, ref string, prof profile.Profile, adapter cli.Adapter, layout sandbox.Layout) error {
-	probe := sandbox.CommandRequest{
+// verifyVersion checks, before anything is sent, that the CLI is the version want (see probeVersion).
+func (r *Runner) verifyVersion(ctx context.Context, req Request, ref, want string, adapter cli.Adapter, layout sandbox.Layout) error {
+	probe := versionProbe(req, ref, layout)
+	got, err := r.probeVersion(ctx, probe, ref, adapter)
+	switch {
+	case errors.Is(err, errNoVersion):
+		return fmt.Errorf("%w: %w", ErrVersionMismatch, err)
+	case err != nil:
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("%w: profile %q needs version %s, %q reports %s", ErrVersionMismatch, ref, want, req.Command, got)
+	}
+	return nil
+}
+
+// errNoVersion means that `<cli> --version` ran and did not tell a version.
+var errNoVersion = errors.New("run: the CLI did not report its version")
+
+func versionProbe(req Request, ref string, layout sandbox.Layout) sandbox.CommandRequest {
+	return sandbox.CommandRequest{
 		TaskID: req.TaskID, Workspace: req.Workspace, Image: req.Image, NetworkMode: req.NetworkMode,
 		Command: []string{req.Command, "--version"}, Env: map[string]string{"CI": "1", "HOME": layout.Home},
 		Timeout: versionProbeTimeout, ToolVersions: req.ToolVersions, Profile: ref,
 		InternalProbe: true, MaxOutputBytes: versionProbeMaxOutput,
 	}
+}
+
+// probeVersion runs `<command> --version` through the runtime (an internal probe, so health tracking
+// ignores it) and parses the answer with the adapter. A runtime that can name the binary
+// (sandbox.BinaryResolver) gets the answer cached per binary identity; any other runtime is probed
+// every time.
+func (r *Runner) probeVersion(ctx context.Context, probe sandbox.CommandRequest, ref string, adapter cli.Adapter) (string, error) {
+	command := probe.Command[0]
 	key := ""
 	if rr, ok := r.Runtime.(sandbox.BinaryResolver); ok {
-		if id, err := rr.BinaryIdentity(ctx, probe, req.Command); err == nil && id != "" {
+		if id, err := rr.BinaryIdentity(ctx, probe, command); err == nil && id != "" {
 			key = ref + "|" + id
 		}
 	}
-	got, cached := "", false
 	if key != "" {
 		r.verMu.Lock()
-		got, cached = r.verified[key]
+		got, cached := r.verified[key]
+		r.verMu.Unlock()
+		if cached {
+			return got, nil
+		}
+	}
+	res, err := r.Runtime.Run(ctx, probe)
+	if err != nil {
+		return "", fmt.Errorf("run: version probe of %q: %w", command, err)
+	}
+	if res.ExitCode != 0 || res.Killed || res.OutputLimitExceeded {
+		return "", fmt.Errorf("%w: %q --version exited %d", errNoVersion, command, res.ExitCode)
+	}
+	v, ok := adapter.ParseVersion([]byte(joinOutput(res.Stdout, res.Stderr)))
+	if !ok {
+		return "", fmt.Errorf("%w: no version in the output of %q --version", errNoVersion, command)
+	}
+	if key != "" {
+		r.verMu.Lock()
+		if r.verified == nil {
+			r.verified = map[string]string{}
+		}
+		r.verified[key] = v
 		r.verMu.Unlock()
 	}
-	if !cached {
-		res, err := r.Runtime.Run(ctx, probe)
-		if err != nil {
-			return fmt.Errorf("run: version probe of %q: %w", req.Command, err)
-		}
-		if res.ExitCode != 0 || res.Killed || res.OutputLimitExceeded {
-			return fmt.Errorf("%w: %q --version exited %d", ErrVersionMismatch, req.Command, res.ExitCode)
-		}
-		v, ok := adapter.ParseVersion([]byte(joinOutput(res.Stdout, res.Stderr)))
-		if !ok {
-			return fmt.Errorf("%w: no version in the output of %q --version", ErrVersionMismatch, req.Command)
-		}
-		got = v
-		if key != "" {
-			r.verMu.Lock()
-			if r.verified == nil {
-				r.verified = map[string]string{}
-			}
-			r.verified[key] = got
-			r.verMu.Unlock()
-		}
-	}
-	if got != prof.PinnedVersion {
-		return fmt.Errorf("%w: profile %q is pinned to %s, %q reports %s", ErrVersionMismatch, ref, prof.PinnedVersion, req.Command, got)
-	}
-	return nil
+	return v, nil
 }
 
 // Run executes the CLI and classifies the outcome. A non-nil error means the run could not be
@@ -588,10 +630,13 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	if err := checkCredentialEnv(reg, req); err != nil {
 		return nil, err
 	}
-	if req.Model != "" && !modelRe.MatchString(req.Model) {
+	if req.Model != "" && !model.ValidID(req.Model) {
 		return nil, fmt.Errorf("%w: model name %q is not acceptable", ErrInvalidRequest, req.Model)
 	}
-	if req.Effort != "" {
+	if req.EffortListed && !model.ValidID(req.Effort) {
+		return nil, fmt.Errorf("%w: effort is not acceptable", ErrInvalidRequest)
+	}
+	if req.Effort != "" && !req.EffortListed {
 		if caps, ok := reg.Capabilities(req.Profile); !ok || !slices.Contains(caps.Efforts, req.Effort) {
 			return nil, fmt.Errorf("%w: effort %q is not supported by profile %q", ErrInvalidRequest, req.Effort, req.Profile)
 		}
@@ -651,9 +696,11 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	if registered != "" && req.PromptViaStdin {
 		// The registered invocation may need its own argv for stdin input (agy's -p consumes a
 		// value; only stream-json reads stdin).
-		var err error
-		if baseArgs, input, err = adapter.StdinPrompt(registered, prof, req.Args, req.Prompt); err != nil {
-			return nil, fmt.Errorf("run: encode stdin: %w", err)
+		if sp, ok := adapter.(cli.StdinPrompter); ok {
+			var err error
+			if baseArgs, input, err = sp.StdinPrompt(registered, prof, req.Args, req.Prompt); err != nil {
+				return nil, fmt.Errorf("run: encode stdin: %w", err)
+			}
 		}
 	}
 	// A stdin run with nothing to script needs no shell and no prompt file: the CLI is started
@@ -679,23 +726,35 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 			return nil, fmt.Errorf("%w: Model, Effort and OutputSchema need a known profile, got %q", ErrInvalidRequest, req.Profile)
 		}
 		if req.Model != "" {
+			ms, ok := ma.(cli.ModelSelector)
+			if !ok {
+				return nil, fmt.Errorf("%w: model: %w", ErrInvalidRequest, cli.ErrUnsupported)
+			}
 			var err error
-			if args, err = ma.WithModel(args, req.Model); err != nil {
+			if args, err = ms.WithModel(args, req.Model); err != nil {
 				return nil, fmt.Errorf("%w: model: %v", ErrInvalidRequest, err)
 			}
 		}
 		if req.Effort != "" {
+			es, ok := ma.(cli.EffortSelector)
+			if !ok {
+				return nil, fmt.Errorf("%w: effort: %w", ErrInvalidRequest, cli.ErrUnsupported)
+			}
 			var err error
-			if args, err = ma.WithEffort(args, req.Effort); err != nil {
+			if args, err = es.WithEffort(args, req.Effort); err != nil {
 				return nil, fmt.Errorf("%w: effort: %v", ErrInvalidRequest, err)
 			}
 		}
 		if len(req.OutputSchema) > 0 && mp.OutputSchemaFlag != "" {
+			sd, ok := ma.(cli.SchemaDeliverer)
+			if !ok {
+				return nil, fmt.Errorf("%w: output schema: %w", ErrInvalidRequest, cli.ErrUnsupported)
+			}
 			value, err := schemaValue(mp, req.OutputSchema, hostState, layout.State)
 			if err != nil {
 				return nil, err
 			}
-			if args, err = ma.WithOutputSchema(mp, args, value); err != nil {
+			if args, err = sd.WithOutputSchema(mp, args, value); err != nil {
 				return nil, fmt.Errorf("%w: output schema: %v", ErrInvalidRequest, err)
 			}
 			schemaApplied = true
@@ -703,11 +762,12 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	}
 	sp, sa, known := reg.Lookup(req.Profile)
 	if req.OnEvent != nil {
-		if !known {
+		st, ok := sa.(cli.Streamer)
+		if !known || !ok {
 			return nil, errNoStreaming(req.Profile)
 		}
 		var err error
-		if args, err = sa.StreamingArgs(sp, args); err != nil {
+		if args, err = st.StreamingArgs(sp, args); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
 		}
 	}
@@ -719,8 +779,8 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	}
 	args = append(args, req.ExtraArgs...)
 	if known {
-		if dec, ok := sa.Decoder(sa.OutputFormat(args)); ok {
-			sink = &eventSink{decoder: dec, onEvent: onEvent, expected: req.ResumeSessionID, redactor: redactor}
+		if dec, ok := cli.DecoderFor(sa, args); ok {
+			sink = &eventSink{decoder: dec, onEvent: onEvent, expected: req.ResumeSessionID, redactor: redactor, onSession: req.OnSession}
 		} else if req.OnEvent != nil {
 			return nil, errNoStreaming(req.Profile)
 		}
@@ -736,8 +796,8 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	}
 	quoted := strings.Join(invocation, " ")
 
-	if adapter != nil {
-		if err := adapter.PrepareState(registered, prof, cli.StateRequest{Model: req.Model}, hostState); err != nil {
+	if sp, ok := adapter.(cli.StatePreparer); ok {
+		if err := sp.PrepareState(registered, prof, cli.StateRequest{Model: req.Model}, hostState); err != nil {
 			return nil, fmt.Errorf("run: prepare CLI state: %w", err)
 		}
 	}
@@ -775,9 +835,14 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	if len(req.ContextFiles) > 0 {
 		env["AICLI_CONTEXT_DIR"] = layout.State + "/context"
 	}
-	if registered != "" && prof.PinnedVersion != "" {
-		if err := r.verifyPinned(ctx, req, registered, prof, adapter, layout); err != nil {
-			return nil, err
+	if registered == "" && req.CLIVersion != "" {
+		return nil, fmt.Errorf("%w: a CLI version needs a registered profile", ErrInvalidRequest)
+	}
+	for _, want := range []string{prof.PinnedVersion, req.CLIVersion} {
+		if registered != "" && want != "" {
+			if err := r.verifyVersion(ctx, req, registered, want, adapter, layout); err != nil {
+				return nil, err
+			}
 		}
 	}
 	timeout := req.Timeout
@@ -787,7 +852,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	creds := credentialTargets(layout.Home, req.CredentialFiles)
 
 	sreq := sandbox.CommandRequest{
-		TaskID: req.TaskID, Workspace: req.Workspace, Image: req.Image,
+		TaskID: req.TaskID, LeaseID: req.LeaseID, Workspace: req.Workspace, Image: req.Image,
 		Command: command, Stdin: stdin, StateDir: hostState, Env: env, NetworkMode: req.NetworkMode,
 		Timeout: timeout, IdleTimeout: req.IdleTimeout, CredentialFiles: creds,
 		SessionMounts: mounts, ReadOnlyMounts: req.ReadOnlyMounts, LogsHostDir: req.LogsHostDir, LogFilePath: req.LogFilePath, LogWriter: req.LogWriter,
@@ -807,9 +872,12 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	}
 	out, err := r.Runtime.Run(ctx, sreq)
 	// The runtime stages a login into the session mount and does not remove it; whatever the
-	// run's outcome, the token must not stay in a directory the caller keeps between turns.
-	if cerr := removeStagedLogins(req.SessionDir, req.CredentialFiles); cerr != nil {
-		err = errors.Join(err, cerr)
+	// run's outcome, the token must not stay in a directory the caller keeps between turns. Only a
+	// file that may be the one copy of a login, or still in use, waits for the lease holder's Discard.
+	if !r.heldForLease(req, out, err) {
+		if cerr := removeStagedLogins(req.SessionDir, req.CredentialFiles); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
 	}
 	if sink != nil {
 		lines.Flush()
@@ -819,11 +887,18 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 			const msg = "run: the CLI started a different session than the one to resume"
 			return &Result{
 				SessionMismatch: true, SessionID: sink.sessionID, ErrorKind: ErrorKindSessionMismatch, Error: msg, SafeError: msg,
-			}, nil
+				UpdatedCredentialFiles: refreshedLogin(layout.Home, out),
+			}, notStopped(err)
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("run: sandbox run failed: %w", err)
+		// The CLI may have redeemed its token before it was stopped, so the new one must reach the
+		// caller although the run failed.
+		var res *Result
+		if files := refreshedLogin(layout.Home, out); len(files) > 0 {
+			res = &Result{ErrorKind: ErrorKindError, Error: "the run did not complete", SafeError: "the run did not complete", UpdatedCredentialFiles: files}
+		}
+		return res, fmt.Errorf("run: sandbox run failed: %w", err)
 	}
 	var st *streamState
 	if sink != nil {
@@ -841,7 +916,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	res.SchemaApplied = schemaApplied
 	res.Image, res.NetworkMode, res.ImageInfo = out.Image, out.NetworkMode, out.ImageInfo
 	if sink != nil {
-		res.SessionID = sink.sessionID
+		res.SessionID, res.ReportedModel = sink.sessionID, sink.model
 		res.SkippedLines = sink.skipped + lines.Dropped()
 		if req.ResumeSessionID != "" && sink.sessionID == "" {
 			res.SessionMismatch = true
@@ -853,6 +928,22 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// refreshedLogin returns the login files the CLI rewrote, keyed relative to home; out may be nil.
+func refreshedLogin(home string, out *sandbox.CommandResult) map[string]string {
+	if out == nil {
+		return nil
+	}
+	return relativeToHome(home, out.UpdatedCredentialFiles)
+}
+
+// notStopped returns err only when it says that the command may still be running.
+func notStopped(err error) error {
+	if errors.Is(err, sandbox.ErrNotStopped) {
+		return fmt.Errorf("run: %w", err)
+	}
+	return nil
 }
 
 // streamState is what the event stream of a structured run reported.
@@ -902,6 +993,10 @@ func classify(reg *cli.Registry, req Request, home string, out *sandbox.CommandR
 			quota, cooldown = reg.DetectQuotaExceeded(req.Profile, diagnostics, out.ExitCode)
 		}
 	}
+	scope := cli.QuotaScopeUnknown
+	if quota {
+		scope = reg.QuotaScope(req.Profile, diagnostics)
+	}
 	authInvalid := confidence != rules.AuthInvalidNone
 	confirmed := confidence == rules.AuthInvalidConfirmed
 	// Checked regardless of exit code: some CLIs print a question and exit 0.
@@ -915,7 +1010,7 @@ func classify(reg *cli.Registry, req Request, home string, out *sandbox.CommandR
 		Command:  RedactSecrets(quotedCommand),
 
 		LoopKilled: killed, IdleTimeoutHit: idle,
-		QuotaExceeded: quota, QuotaCooldown: cooldown,
+		QuotaExceeded: quota, QuotaCooldown: cooldown, QuotaScope: scope,
 		AuthInvalid: authInvalid, AuthInvalidConfirmed: confirmed,
 		AwaitingInput: awaiting, Files: files,
 		UpdatedCredentialFiles: relativeToHome(home, out.UpdatedCredentialFiles),
@@ -962,10 +1057,6 @@ func classify(reg *cli.Registry, req Request, home string, out *sandbox.CommandR
 	res.SafeError = res.Error
 	return res
 }
-
-// modelRe accepts the model names CLIs use (letters, digits, dot, dash, underscore, colon,
-// slash), starting with a letter or digit so a model can never be read as a flag.
-var modelRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$`)
 
 // schemaValue returns what the profile's schema flag takes: a path to schema.json in the state
 // directory ("file"), or the compact JSON ("inline", the default).
@@ -1132,6 +1223,16 @@ func shellQuote(s string) string {
 }
 
 func hasPromptFile(arg string) bool { return strings.Contains(arg, "{prompt_file}") }
+
+// heldForLease reports whether the runtime keeps the login files of a run that ended with out and err
+// for Reclaim and Discard.
+func (r *Runner) heldForLease(req Request, out *sandbox.CommandResult, err error) bool {
+	if req.LeaseID == "" || !errors.Is(err, sandbox.ErrNotStopped) && (out == nil || len(out.UpdatedCredentialFiles) == 0) {
+		return false
+	}
+	_, rerr := sandbox.ReclaimerOf(r.Runtime)
+	return rerr == nil
+}
 
 // removeStagedLogins deletes the login files the runtime staged into the session directory
 // (keys of files are relative to the sandbox HOME). os.Root keeps the removal inside dir even if

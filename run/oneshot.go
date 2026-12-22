@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/run/stream"
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 // Defaults of OneShot.
@@ -42,11 +44,16 @@ type OneShotRequest struct {
 	OutputSchema json.RawMessage
 	// Effort is the reasoning effort; see Request.Effort.
 	Effort string
+	// EffortListed and CLIVersion are as in Request.
+	EffortListed bool
+	CLIVersion   string
 	// CredentialFiles holds the login, HOME-relative path -> content (typically from an account
 	// lease). CredentialDir is an absolute directory holding the same files under the same
 	// relative paths, read once and never modified. At most one of them.
 	CredentialFiles map[string]string
 	CredentialDir   string
+	// LeaseID names the account lease the login comes from; see Request.LeaseID.
+	LeaseID string
 	// CredentialEnv holds API keys; names must be in the profile's CredentialEnv.
 	CredentialEnv map[string]string
 	// Env may only hold LANG and TZ.
@@ -77,7 +84,13 @@ type OneShotResult struct {
 	AuthInvalidConfirmed bool
 	// RetryAfter is set when the call hit a quota and the CLI said when it resets.
 	RetryAfter time.Time
-	Telemetry  *Telemetry
+	// QuotaScope is what that quota covers, when the CLI said it.
+	QuotaScope cli.QuotaScope
+	// TooLarge refines ErrorKind "error": the CLI wrote more than MaxOutputBytes.
+	TooLarge bool
+	// ReportedModel is the model the CLI said it ran, if it did.
+	ReportedModel string
+	Telemetry     *Telemetry
 	// ToolVersions are the tool releases the call ran with; UpdatedCredentialFiles the login
 	// files the CLI rewrote (a refreshed token). Never log the latter.
 	ToolVersions           map[string]string
@@ -148,8 +161,8 @@ func (r *Runner) OneShot(ctx context.Context, req OneShotRequest) (*OneShotResul
 	rr := Request{
 		Profile: req.Profile, Command: p.Command, Args: p.Args, Prompt: req.Prompt, PromptViaStdin: true,
 		Workspace: workspace, TaskID: "oneshot-" + hex.EncodeToString(idBytes[:]), Timeout: timeout,
-		CredentialFiles: files, CredentialEnv: req.CredentialEnv, Env: env,
-		Model: req.Model, Effort: req.Effort, OutputSchema: req.OutputSchema, MaxOutputBytes: maxOutput,
+		LeaseID: req.LeaseID, CredentialFiles: files, CredentialEnv: req.CredentialEnv, Env: env,
+		Model: req.Model, Effort: req.Effort, EffortListed: req.EffortListed, CLIVersion: req.CLIVersion, OutputSchema: req.OutputSchema, MaxOutputBytes: maxOutput,
 		OnEvent: func(e stream.Event) {
 			if e.Kind == stream.KindToolUse || e.Kind == stream.KindToolResult {
 				toolEvents = true
@@ -162,20 +175,30 @@ func (r *Runner) OneShot(ctx context.Context, req OneShotRequest) (*OneShotResul
 	res, err := r.Run(ctx, rr)
 	out := &OneShotResult{Duration: time.Since(start)}
 	if err != nil {
+		if res != nil {
+			out.UpdatedCredentialFiles = res.UpdatedCredentialFiles
+		}
 		switch {
 		case errors.Is(err, ErrInvalidRequest), errors.Is(err, ErrVersionMismatch):
 			return nil, err
+		case errors.Is(err, sandbox.ErrNotStopped):
+			out.ErrorKind, out.SafeError = ErrorKindError, "the CLI could not be stopped"
+			return out, err
 		case errors.Is(err, context.Canceled):
 			out.ErrorKind, out.SafeError = ErrorKindTimeout, "cancelled"
 			return out, context.Canceled
 		case errors.Is(err, context.DeadlineExceeded):
 			out.ErrorKind, out.SafeError = ErrorKindTimeout, "timed out"
 			return out, nil
+		case res != nil:
+			out.ErrorKind, out.SafeError = ErrorKindError, res.SafeError
+			return out, err
 		}
 		return nil, err
 	}
 	out.ExitCode, out.FinalMessage, out.SchemaApplied, out.TurnCompleted = res.ExitCode, res.FinalMessage, res.SchemaApplied, res.TurnCompleted
 	out.Telemetry, out.ToolVersions, out.UpdatedCredentialFiles = res.Telemetry, res.ToolVersions, res.UpdatedCredentialFiles
+	out.QuotaScope, out.TooLarge, out.ReportedModel = res.QuotaScope, res.OutputLimitExceeded, res.ReportedModel
 	switch {
 	case toolEvents:
 		out.ErrorKind, out.SafeError = ErrorKindError, "the CLI used a tool in a no-tools run"

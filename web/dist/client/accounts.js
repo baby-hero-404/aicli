@@ -9,6 +9,11 @@ function createAccountsClient(options) {
 		options,
 		providers: async (signal) => (await json("/providers", get(signal))).data.items,
 		list: async (signal) => (await json("/accounts", get(signal))).data,
+		models: async (signal) => (await json("/models", get(signal))).data,
+		refreshModels: async (id, signal) => (await json(`/accounts/${enc(id)}/discovery`, {
+			method: "POST",
+			...sig(signal)
+		})).data,
 		create: async (input, signal) => (await json("/accounts", post(input, signal))).data,
 		update: async (id, patch, signal) => (await json(`/accounts/${enc(id)}`, withBody("PATCH", patch, signal))).data,
 		replaceCredentials: async (id, login, signal) => (await json(`/accounts/${enc(id)}/credentials`, withBody("PUT", login, signal))).data,

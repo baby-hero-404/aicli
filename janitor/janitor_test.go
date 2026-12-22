@@ -264,3 +264,16 @@ func TestRunOnce_UnsafeFilesystemRootIsRefused(t *testing.T) {
 		t.Errorf("the refusal was not logged:\n%s", buf.String())
 	}
 }
+
+type fakeRefresher struct{ calls atomic.Int32 }
+
+func (f *fakeRefresher) RefreshDue(context.Context) (int, error) { f.calls.Add(1); return 1, nil }
+
+func TestModelListsAreRefreshed(t *testing.T) {
+	log, buf := newLogger()
+	f := &fakeRefresher{}
+	New(Config{Models: f, Logger: log}).RunOnce(context.Background())
+	if f.calls.Load() != 1 || !strings.Contains(buf.String(), "refreshed model lists") {
+		t.Errorf("%d calls, log %s", f.calls.Load(), buf.String())
+	}
+}

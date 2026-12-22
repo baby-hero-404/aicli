@@ -20,7 +20,8 @@ can point an untrusted model at without the limits below.
 | You want | Use | Notes |
 | --- | --- | --- |
 | One agent turn in a script, with files in a workspace | `aicli-run` | exit code + `run.json` + logs |
-| A stateless text answer, no tools, from Go code | `run.Runner.OneShot` with a `*_notools` profile | strict limits, sanitized result, failover through `account.Pool.OneShot` |
+| A prompt, job or conversation on whichever CLI and login can serve it | `aicli.Client`, or `aicli-run ask`, `run`, `conversation` | [routing.md](routing.md); read what works with a real CLI today |
+| A stateless text answer, no tools, from Go code, on a profile you name | `run.Runner.OneShot` with a `*_notools` profile | strict limits, sanitized result, failover through `account.Pool.OneShot` |
 | A multi-turn chat service with HTTP/SSE and a UI | `conversation` + `transport/httpapi` (+ `web/`, `examples/`) | owner-only, resumable sessions |
 | Several logins used in turn, quota failover | `account` + `aicli-auth` | leases; never replays a started agentic turn |
 | Pin or upgrade the CLI versions runs use | `aicli-tools` | read-only mounts into the container |
@@ -66,7 +67,7 @@ fixed sentence, not CLI output.
 ```bash
 aicli-auth import-dir --profile openai_codex --id work --dir /abs/dir-laid-out-like-HOME
 aicli-auth login --profile openai_codex --id work      # Codex: interactive login in a temporary HOME (Claude has a login command, its flow is not recorded live; agy uses import-dir)
-aicli-auth list ; aicli-auth check --id work           # ok | auth_invalid | error | busy | disabled
+aicli-auth list ; aicli-auth check --id work           # ok | auth_invalid | uncertain | error | busy | disabled
 export AICLI_ACCOUNT_PASSPHRASE_FILE=/abs/pass          # optional: encrypt the store (AES-256-GCM)
 aicli-auth encrypt
 ```

@@ -12,28 +12,67 @@ import (
 	"strings"
 	"time"
 
+	"github.com/baby-hero-404/aicli"
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/account/accountmock"
 	"github.com/baby-hero-404/aicli/capture/wsgorilla"
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli"
+	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
 )
 
+// demoVersion returns the CLI version simulated for profileRef. It matches the pinned versions
+// built into the profiles so run.Runner's version checks pass without modifying core.
+func demoVersion(profileRef string) string {
+	switch strings.TrimSuffix(profileRef, "_notools") {
+	case "claude_code":
+		return "2.1.348"
+	case "openai_codex":
+		return "0.177.3"
+	case "antigravity":
+		return "1.6.1"
+	default:
+		return "0.0.0-demo"
+	}
+}
+
+func demoVersionOutput(cmd string) string {
+	switch filepath.Base(cmd) {
+	case "claude":
+		return demoVersion("claude_code") + " (Claude Code)\n"
+	case "codex":
+		return "codex-cli " + demoVersion("openai_codex") + "\n"
+	case "agy":
+		return demoVersion("antigravity") + "\n"
+	default:
+		return "0.0.0-demo\n"
+	}
+}
+
 // demoRuntime replaces only the vendor process. The normal runner still builds
-// argv, stages the prompt and decodes native events for the conversation API.
+// argv, stages the prompt and decodes native events for aicli.Client.
 type demoRuntime struct{ sandbox.StubRuntime }
 
 func (demoRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox.CommandResult, error) {
+	if req.InternalProbe && len(req.Command) >= 2 && req.Command[len(req.Command)-1] == "--version" {
+		return &sandbox.CommandResult{Stdout: demoVersionOutput(req.Command[0]), NetworkMode: req.NetworkMode}, nil
+	}
 	if err := sandbox.ValidateRequest(req, sandbox.NetworkModeBridge); err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(filepath.Join(req.StateDir, "prompt.md"))
-	if err != nil {
-		return nil, err
+	var prompt string
+	if req.Stdin != nil {
+		prompt = strings.TrimSpace(string(req.Stdin))
+	} else {
+		b, err := os.ReadFile(filepath.Join(req.StateDir, "prompt.md"))
+		if err != nil {
+			return nil, err
+		}
+		prompt = strings.TrimSpace(string(b))
 	}
-	prompt := strings.TrimSpace(string(b))
 	id := "demo-" + req.TaskID
 	resumed := strings.Contains(strings.Join(req.Command, " "), id)
 	if prompt == "/expire" && resumed {
@@ -42,6 +81,9 @@ func (demoRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbo
 	answer := "First turn"
 	if resumed {
 		answer = "Session resumed"
+	}
+	if strings.HasSuffix(req.Profile, "_notools") {
+		answer = "Simulated reply"
 	}
 	answer += " · " + req.Profile + "\n"
 	switch prompt {
@@ -99,7 +141,7 @@ func demoLines(ref, id, answer, scenario string) []string {
 	quote := func(s string) string { b, _ := json.Marshal(s); return string(b) }
 	usage := `{"input_tokens":12,"output_tokens":8,"total_tokens":20}`
 	tools := scenario == "/tools"
-	switch ref {
+	switch strings.TrimSuffix(ref, "_notools") {
 	case "openai_codex":
 		lines := []string{`{"type":"thread.started","thread_id":` + quote(id) + `}`}
 		if tools {
@@ -204,7 +246,7 @@ func exampleChecks(ctx context.Context) []checkResult {
 func rotationCheck(ctx context.Context) string {
 	store := accountmock.New(nil)
 	const ref = "claude_code_notools"
-	p, _ := profile.Lookup(ref)
+	p, _ := profileset.Lookup(ref)
 	for i, id := range []string{"primary", "backup"} {
 		_, err := store.Put(ctx, account.Account{ID: id, Provider: p.CredentialProvider, Profile: ref, Priority: i}, &account.Credentials{Env: map[string]string{"ANTHROPIC_API_KEY": "fixture-" + id}}, account.PutCreate)
 		if err != nil {
@@ -243,7 +285,7 @@ func demoStore(ctx context.Context) (account.Store, error) {
 		{ID: "pool-agy", Profile: "antigravity", Scope: account.ScopeGlobal, Priority: 10, Label: "Shared Antigravity"},
 	}
 	for _, acc := range seed {
-		p, ok := profile.Lookup(acc.Profile)
+		p, ok := profileset.Lookup(acc.Profile)
 		if !ok || len(p.CredentialFiles) == 0 {
 			return nil, fmt.Errorf("demo: profile %q has no login file", acc.Profile)
 		}
@@ -254,4 +296,142 @@ func demoStore(ctx context.Context) (account.Store, error) {
 		}
 	}
 	return store, nil
+}
+
+// demoRunner wraps *run.Runner to supply simulated CLI version, evidence and model lists for
+// -demo mode only. It is never used with real CLIs or real credentials.
+type demoRunner struct {
+	runner *run.Runner
+}
+
+var _ aicli.Runner = (*demoRunner)(nil)
+
+func (d *demoRunner) Run(ctx context.Context, req run.Request) (*run.Result, error) {
+	return d.runner.Run(ctx, req)
+}
+
+func (d *demoRunner) OneShot(ctx context.Context, req run.OneShotRequest) (*run.OneShotResult, error) {
+	return d.runner.OneShot(ctx, req)
+}
+
+func (d *demoRunner) Adapter(profileRef string) cli.Adapter {
+	return d.runner.Adapter(profileRef)
+}
+
+func (*demoRunner) CLIVersion(_ context.Context, t run.CLITarget) (string, error) {
+	return demoVersion(t.Profile), nil
+}
+
+func (*demoRunner) Evidence(profileRef, version string) cli.Evidence {
+	if version != demoVersion(profileRef) {
+		return cli.Evidence{}
+	}
+	if strings.HasSuffix(profileRef, "_notools") {
+		return cli.Evidence{Text: true, Schema: true}
+	}
+	return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true, ResumeEffort: true}
+}
+
+func (*demoRunner) ModelEvidence(profileRef, version string) (cli.ModelEvidence, error) {
+	if version != demoVersion(profileRef) {
+		return cli.ModelEvidence{}, nil
+	}
+	return cli.ModelEvidence{
+		Safe: true,
+		Efforts: map[string]model.Effort{
+			"low":    model.EffortLow,
+			"medium": model.EffortMedium,
+			"high":   model.EffortHigh,
+			"xhigh":  model.EffortXHigh,
+			"max":    model.EffortMax,
+		},
+	}, nil
+}
+
+func (*demoRunner) ListModels(_ context.Context, req run.ModelsRequest) (*run.ModelsResult, error) {
+	models := demoModelsForProfile(req.Profile)
+	if models == nil {
+		return nil, cli.ModelProbeFailure(cli.ModelProbeUnsupported, "no simulated model list for this profile")
+	}
+	return &run.ModelsResult{
+		Version: demoVersion(req.Profile),
+		Listing: model.Listing{
+			Source: model.SourceLive,
+			Models: models,
+		},
+	}, nil
+}
+
+func demoRules() (model.Rules, error) {
+	return model.NewRules(
+		model.Rule{CLI: "claude", ID: "demo-claude-sonnet", Class: model.Class{Canonical: "demo-sonnet", Tier: model.Medium}},
+		model.Rule{CLI: "claude", ID: "demo-claude-opus", Class: model.Class{Canonical: "demo-opus", Tier: model.High}},
+		model.Rule{CLI: "codex", ID: "demo-codex-standard", Class: model.Class{Canonical: "demo-standard", Tier: model.Medium}},
+		model.Rule{CLI: "codex", ID: "demo-codex-mini", Class: model.Class{Canonical: "demo-mini", Tier: model.Low}},
+		model.Rule{CLI: "agy", ID: "demo-agy-default", Class: model.Class{Canonical: "demo-agy", Tier: model.Medium}},
+	)
+}
+
+func demoModelsForProfile(profile string) []model.Entry {
+	switch strings.TrimSuffix(profile, "_notools") {
+	case "claude_code":
+		return []model.Entry{
+			{
+				ID:            "demo-claude-sonnet",
+				Name:          "Demo Sonnet (simulated)",
+				Efforts:       model.Observe([]string{"low", "medium", "high"}),
+				DefaultEffort: model.Observe("medium"),
+				ContextWindow: model.Observe(int64(200000)),
+				InputTypes:    model.Observe([]string{"text"}),
+			},
+			{
+				ID:            "demo-claude-opus",
+				Name:          "Demo Opus (simulated)",
+				Efforts:       model.Observe([]string{"low", "medium", "high", "max"}),
+				DefaultEffort: model.Observe("high"),
+				ContextWindow: model.Observe(int64(200000)),
+				InputTypes:    model.Observe([]string{"text"}),
+			},
+			{
+				ID:     "demo-claude-hidden",
+				Name:   "Demo Hidden Claude (simulated)",
+				Hidden: true,
+			},
+		}
+	case "openai_codex":
+		return []model.Entry{
+			{
+				ID:            "demo-codex-standard",
+				Name:          "Demo Codex Standard (simulated)",
+				Efforts:       model.Observe([]string{"low", "medium", "high"}),
+				DefaultEffort: model.Observe("medium"),
+				ContextWindow: model.Observe(int64(128000)),
+				InputTypes:    model.Observe([]string{"text"}),
+			},
+			{
+				ID:            "demo-codex-mini",
+				Name:          "Demo Codex Mini (simulated)",
+				Efforts:       model.Observe([]string{"low", "medium"}),
+				DefaultEffort: model.Observe("low"),
+				ContextWindow: model.Observe(int64(128000)),
+				InputTypes:    model.Observe([]string{"text"}),
+			},
+			{
+				ID:     "demo-codex-hidden",
+				Name:   "Demo Hidden Codex (simulated)",
+				Hidden: true,
+			},
+		}
+	case "antigravity":
+		return []model.Entry{
+			{
+				ID:            "demo-agy-default",
+				Name:          "Demo Antigravity (simulated)",
+				ContextWindow: model.Observe(int64(128000)),
+				InputTypes:    model.Observe([]string{"text"}),
+			},
+		}
+	default:
+		return nil
+	}
 }

@@ -21,6 +21,9 @@ type Store struct {
 	turns    map[string]*conversation.Turn
 	byClient map[string]string // conversation ID + "\x00" + client message ID -> turn ID
 	events   map[string][]conversation.Event
+
+	routes      map[string]*conversation.RouteState
+	checkpoints map[string]conversation.Checkpoint
 }
 
 var _ conversation.Store = (*Store)(nil)
@@ -32,6 +35,9 @@ func New() *Store {
 		turns:    map[string]*conversation.Turn{},
 		byClient: map[string]string{},
 		events:   map[string][]conversation.Event{},
+
+		routes:      map[string]*conversation.RouteState{},
+		checkpoints: map[string]conversation.Checkpoint{},
 	}
 }
 
@@ -112,21 +118,38 @@ func compareStrings(a, b string) int {
 func (s *Store) ClaimTurn(_ context.Context, t conversation.Turn) (conversation.Turn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.claim(t, func() error { return nil })
+}
+
+// claim makes t the active turn if last, which is asked at the end, does not object. s.mu is held.
+func (s *Store) claim(t conversation.Turn, last func() error) (conversation.Turn, error) {
 	c, ok := s.convs[t.ConversationID]
 	if !ok {
 		return conversation.Turn{}, conversation.ErrNotFound
 	}
 	if id, ok := s.byClient[t.ConversationID+"\x00"+t.ClientMessageID]; ok {
-		return *s.turns[id], conversation.ErrDuplicate
+		return cloneTurn(*s.turns[id]), conversation.ErrDuplicate
 	}
 	if c.ActiveTurnID != "" {
 		return conversation.Turn{}, conversation.ErrTurnInProgress
 	}
+	if err := last(); err != nil {
+		return conversation.Turn{}, err
+	}
+	t = cloneTurn(t)
 	t.Status = conversation.TurnRunning
 	s.turns[t.ID] = &t
 	s.byClient[t.ConversationID+"\x00"+t.ClientMessageID] = t.ID
 	c.ActiveTurnID = t.ID
-	return t, nil
+	return cloneTurn(t), nil
+}
+
+func cloneTurn(t conversation.Turn) conversation.Turn {
+	if t.Route != nil {
+		r := *t.Route
+		t.Route = &r
+	}
+	return t
 }
 
 // GetTurn implements conversation.Store.
@@ -137,7 +160,7 @@ func (s *Store) GetTurn(_ context.Context, id string) (conversation.Turn, error)
 	if !ok {
 		return conversation.Turn{}, conversation.ErrNotFound
 	}
-	return *t, nil
+	return cloneTurn(*t), nil
 }
 
 // RenewLease implements conversation.Store.
@@ -193,7 +216,7 @@ func (s *Store) FinishTurn(_ context.Context, t conversation.Turn, sessionID str
 	}
 	c := s.convs[stored.ConversationID]
 	cancel := stored.CancelRequested
-	*stored = t
+	*stored = cloneTurn(t)
 	stored.ConversationID = c.ID
 	stored.CancelRequested = cancel
 	if c.ActiveTurnID == t.ID {
@@ -214,7 +237,7 @@ func (s *Store) StaleTurns(_ context.Context, now time.Time) ([]conversation.Tur
 	var out []conversation.Turn
 	for _, t := range s.turns {
 		if !t.Status.Finished() && t.LeaseUntil.Before(now) {
-			out = append(out, *t)
+			out = append(out, cloneTurn(*t))
 		}
 	}
 	slices.SortFunc(out, func(a, b conversation.Turn) int { return compareStrings(a.ID, b.ID) })

@@ -32,6 +32,8 @@ type eventSink struct {
 	text      strings.Builder
 	skipped   int
 	sessionID string
+	onSession func(string)
+	model     string // as the CLI named it
 	// completed is true once the CLI itself reported a successful turn. The transcript then
 	// holds the assistant's own words, which must not be mistaken for a failure message.
 	completed bool
@@ -91,9 +93,16 @@ func (s *eventSink) push(ev stream.Event) {
 		return
 	}
 	if ev.SessionID != "" && (s.sessionID == "" || ev.Kind == stream.KindTurnCompleted || ev.Kind == stream.KindTurnFailed) {
+		changed := s.sessionID != ev.SessionID
 		s.sessionID = ev.SessionID
+		if changed && s.onSession != nil {
+			s.onSession(ev.SessionID)
+		}
 	}
-	ev.SessionID = ""
+	if ev.Model != "" {
+		s.model = ev.Model
+	}
+	ev.SessionID, ev.Model = "", ""
 	switch ev.Kind {
 	case stream.KindTurnCompleted:
 		s.completed = true

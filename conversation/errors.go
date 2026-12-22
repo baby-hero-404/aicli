@@ -19,6 +19,8 @@ var (
 	ErrMessageTooLarge = errors.New("conversation: message too large")
 	// ErrInvalidCursor: the pagination cursor is not one the store issued.
 	ErrInvalidCursor = errors.New("conversation: invalid cursor")
+	// ErrRouteChanged is returned by a RoutingStore when the record was changed meanwhile.
+	ErrRouteChanged = errors.New("conversation: the route was changed meanwhile")
 	// ErrDuplicate is returned by Store.ClaimTurn together with the existing turn when the
 	// ClientMessageID was already used in that conversation. It is not a failure.
 	ErrDuplicate = errors.New("conversation: duplicate client message id")

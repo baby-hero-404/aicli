@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import type { Account, AccountList, AccountScope, AccountsClient, Provider } from "../client";
-import { describe } from "./Conversation";
+import { ApiError, type Account, type AccountList, type AccountScope, type AccountsClient, type ModelCatalog, type Provider } from "../client";
+import { AccountModels, formatProbeReason } from "./AccountModels";
+import { describe } from "./describe";
 import { cls } from "./MessageList";
 
 export interface AccountManagerProps {
@@ -26,6 +27,7 @@ const STATE_LABELS: Record<Account["state"], string> = {
   busy: "In use",
   cooldown: "Cooling down",
   auth_invalid: "Sign-in needed",
+  uncertain: "Sign-in needed (a run was cut off)",
   disabled: "Disabled",
   corrupt: "Unreadable",
 };
@@ -82,6 +84,10 @@ function parseScope(v: string): { scope: AccountScope; groups?: string[] } {
 export function AccountManager({ client, onStartLogin, refreshKey = 0, className }: AccountManagerProps) {
   const [list, setList] = useState<AccountList | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [catalogs, setCatalogs] = useState<Record<string, ModelCatalog>>({});
+  const [discoveryEnabled, setDiscoveryEnabled] = useState(false);
+  const [discoverySimulated, setDiscoverySimulated] = useState(false);
+  const [refreshingModels, setRefreshingModels] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("mine");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -96,10 +102,28 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
 
   useEffect(() => {
     const ac = new AbortController();
-    Promise.all([client.list(ac.signal), client.providers(ac.signal)]).then(
-      ([l, p]) => {
+    Promise.all([
+      client.list(ac.signal),
+      client.providers(ac.signal),
+      client.models(ac.signal).catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 501) return null;
+        throw err;
+      }),
+    ]).then(
+      ([l, p, m]) => {
         setList(l);
         setProviders(p);
+        if (m) {
+          setDiscoveryEnabled(true);
+          setDiscoverySimulated(Boolean(m.simulated));
+          const map: Record<string, ModelCatalog> = {};
+          for (const c of m.items) map[c.accountId] = c;
+          setCatalogs(map);
+        } else {
+          setDiscoveryEnabled(false);
+          setDiscoverySimulated(false);
+          setCatalogs({});
+        }
       },
       (err: unknown) => {
         if (!ac.signal.aborted) setError(describe(err));
@@ -133,6 +157,28 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
       setError(describe(err));
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function refreshAccountModels(a: Account) {
+    const name = a.label || a.id;
+    setRefreshingModels(a.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await client.refreshModels(a.id);
+      setCatalogs((prev) => ({ ...prev, [a.id]: updated }));
+      if (updated.available) {
+        setNotice(`Models ${name}: ${updated.source}`);
+      } else if (updated.weak) {
+        setNotice(`Models ${name}: ${updated.simulated || discoverySimulated ? "simulated" : "unverified"} observation`);
+      } else {
+        setNotice(`Models ${name}: ${formatProbeReason(updated.lastError)}`);
+      }
+    } catch (err) {
+      setError(describe(err));
+    } finally {
+      setRefreshingModels(null);
     }
   }
 
@@ -341,6 +387,16 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
                         <button type="button" disabled={busy !== null} onClick={() => void act(a.id, "Delete", () => client.remove(a.id, { force: true }))}>
                           Remove unreadable record
                         </button>
+                      )}
+                      {discoveryEnabled && a.state !== "corrupt" && (catalogs[a.id] !== undefined || a.canManage) && (
+                        <AccountModels
+                          accountName={name}
+                          {...(catalogs[a.id] ? { catalog: catalogs[a.id] } : {})}
+                          simulated={discoverySimulated || Boolean(catalogs[a.id]?.simulated)}
+                          canManage={a.canManage}
+                          refreshing={refreshingModels === a.id}
+                          onRefresh={() => void refreshAccountModels(a)}
+                        />
                       )}
                     </li>
                   );

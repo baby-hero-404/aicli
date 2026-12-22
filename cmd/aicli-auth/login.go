@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/baby-hero-404/aicli/account"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/profile"
 )
 
@@ -76,7 +77,7 @@ func (a *accountFlags) resolve() (profile.Profile, account.Account, error) {
 	if a.profileRef == "" || a.id == "" {
 		return profile.Profile{}, account.Account{}, usagef("--profile and --id are required")
 	}
-	p, ok := profile.Lookup(a.profileRef)
+	p, ok := profileset.Lookup(a.profileRef)
 	if !ok {
 		return p, account.Account{}, usagef("unknown profile %q", a.profileRef)
 	}

@@ -25,7 +25,7 @@ var epoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func conv(id, owner string, n int) conversation.Conversation {
 	return conversation.Conversation{
-		ID: id, Owner: conversation.Principal(owner), Profile: "antigravity", Resumable: true,
+		ID: id, Owner: conversation.Principal(owner), Profile: "some_profile", Resumable: true,
 		CreatedAt: epoch.Add(time.Duration(n) * time.Minute), UpdatedAt: epoch.Add(time.Duration(n) * time.Minute),
 	}
 }

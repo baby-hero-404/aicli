@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli"
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
 
@@ -63,8 +63,9 @@ const readyTimeout = 30 * time.Second
 type Session struct {
 	proc  sandbox.Process
 	lines *lineReader
-	cli   cli.Adapter
-	ref   string // profile ref, for error messages
+	warm  cli.WarmStarter
+	ready cli.ReadySignaler // nil: the CLI prints nothing before its first turn
+	ref   string            // profile ref, for error messages
 
 	mu   sync.Mutex
 	used bool
@@ -75,7 +76,7 @@ type Session struct {
 // is exactly the built-in profile's own SessionArgs, the same security invariant registryRun
 // gives Run (a runtime without isolation only trusts an exact, vetted invocation).
 func registrySession(req SessionRequest) string {
-	p, ok := profile.Lookup(req.Profile)
+	p, ok := profileset.Lookup(req.Profile)
 	if !ok || req.Command != p.Command || !equalStrings(req.Args, p.SessionArgs) {
 		return ""
 	}
@@ -109,7 +110,8 @@ func (r *Runner) StartSession(ctx context.Context, req SessionRequest) (*Session
 	if !ok || len(p.SessionArgs) == 0 {
 		return nil, fmt.Errorf("%w: warm session for %q", cli.ErrUnsupported, req.Profile)
 	}
-	if _, err := adapter.EncodeTurn(""); err != nil {
+	warm, ok := adapter.(cli.WarmStarter)
+	if !ok {
 		return nil, fmt.Errorf("%w: warm session for %q", cli.ErrUnsupported, req.Profile)
 	}
 	sr, ok := r.Runtime.(sandbox.SessionRuntime)
@@ -136,7 +138,8 @@ func (r *Runner) StartSession(ctx context.Context, req SessionRequest) (*Session
 	if err != nil {
 		return nil, fmt.Errorf("run: start session: %w", err)
 	}
-	return &Session{proc: proc, lines: newLineReader(proc.Stdout()), cli: adapter, ref: req.Profile}, nil
+	ready, _ := adapter.(cli.ReadySignaler)
+	return &Session{proc: proc, lines: newLineReader(proc.Stdout()), warm: warm, ready: ready, ref: req.Profile}, nil
 }
 
 // Ready waits until the process can be given its first turn. For a profile with a live
@@ -147,7 +150,7 @@ func (r *Runner) StartSession(ctx context.Context, req SessionRequest) (*Session
 // to wait for. Call it at most once; calling it again after Turn has read the init line would
 // hang waiting for a line that will not come again.
 func (s *Session) Ready(ctx context.Context) error {
-	if !s.cli.WaitsForReady() {
+	if s.ready == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
@@ -156,7 +159,7 @@ func (s *Session) Ready(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("run: session %q not ready: %w", s.ref, err)
 	}
-	if !s.cli.IsReadyLine(line) {
+	if !s.ready.IsReadyLine(line) {
 		return fmt.Errorf("run: session %q's first line was not a ready event: %s", s.ref, RedactSecrets(string(line)))
 	}
 	return nil
@@ -188,7 +191,7 @@ func (s *Session) Turn(ctx context.Context, prompt string) (*TurnResult, error) 
 	s.mu.Unlock()
 
 	start := time.Now()
-	line, err := s.cli.EncodeTurn(prompt)
+	line, err := s.warm.EncodeTurn(prompt)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +203,7 @@ func (s *Session) Turn(ctx context.Context, prompt string) (*TurnResult, error) 
 		if err != nil {
 			return nil, fmt.Errorf("run: session %q ended before a result: %w", s.ref, err)
 		}
-		if !s.cli.ResultLine(l) {
+		if !s.warm.ResultLine(l) {
 			continue // a progress line (agy step_update, claude assistant/system/rate_limit_event…): not the turn's own result, keep reading
 		}
 		return &TurnResult{Output: l, Latency: time.Since(start)}, nil

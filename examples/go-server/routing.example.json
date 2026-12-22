@@ -1,0 +1,157 @@
+{
+  "model_rules": [
+    { "cli": "claude", "id": "claude-fable-5-2", "canonical": "claude-fable-5-2", "tier": "high", "priority": 1 },
+    { "cli": "claude", "id": "claude-opus-5-5", "canonical": "claude-opus-5-5", "tier": "high", "priority": 2 },
+    { "cli": "claude", "id": "claude-sonnet-5-5", "canonical": "claude-sonnet-5-5", "tier": "medium", "priority": 1 },
+    { "cli": "claude", "id": "claude-haiku-5-5", "canonical": "claude-haiku-5-5", "tier": "low", "priority": 1 },
+    { "cli": "codex", "id": "gpt-6.3-astra", "canonical": "gpt-6.3-astra", "tier": "high", "priority": 1 },
+    { "cli": "codex", "id": "gpt-6.2-astra", "canonical": "gpt-6.2-astra", "tier": "high", "priority": 2 },
+    { "cli": "codex", "id": "gpt-6-astra", "canonical": "gpt-6-astra", "tier": "high", "priority": 3 },
+    { "cli": "codex", "id": "gpt-6.2-sol", "canonical": "gpt-6.2-sol", "tier": "medium", "priority": 1 },
+    { "cli": "codex", "id": "gpt-6.1-sol", "canonical": "gpt-6.1-sol", "tier": "medium", "priority": 2 },
+    { "cli": "codex", "id": "gpt-6-sol", "canonical": "gpt-6-sol", "tier": "medium", "priority": 3 },
+    { "cli": "codex", "id": "gpt-6.1-terra", "canonical": "gpt-6.1-terra", "tier": "medium", "priority": 4 },
+    { "cli": "codex", "id": "gpt-5.6-sol", "canonical": "gpt-5.6-sol", "tier": "medium", "priority": 5 },
+    { "cli": "codex", "id": "gpt-5.6-terra", "canonical": "gpt-5.6-terra", "tier": "medium", "priority": 6 },
+    { "cli": "codex", "id": "gpt-5.5", "canonical": "gpt-5.5", "tier": "medium", "priority": 7 },
+    { "cli": "codex", "id": "gpt-6-luna", "canonical": "gpt-6-luna", "tier": "low", "priority": 1 },
+    { "cli": "codex", "id": "gpt-5.6-luna", "canonical": "gpt-5.6-luna", "tier": "low", "priority": 2 }
+  ],
+  "static_models": [
+    {
+      "cli": "claude",
+      "version": "2.1.348",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "name": "Opus",
+          "aliases": ["default", "opus"],
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max"], "origin": "observed" }
+        },
+        {
+          "id": "claude-fable-5-2",
+          "name": "Fable",
+          "aliases": ["fable"],
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max"], "origin": "observed" }
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "name": "Sonnet",
+          "aliases": ["sonnet"],
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max"], "origin": "observed" }
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Haiku",
+          "aliases": ["haiku"],
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max"], "origin": "observed" }
+        }
+      ]
+    },
+    {
+      "cli": "codex",
+      "version": "0.177.3",
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "name": "GPT-6.3-Astra",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "origin": "observed" },
+          "default_effort": { "value": "low", "origin": "observed" },
+          "input_types": { "value": ["text", "image", "audio"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "name": "GPT-6.2-Sol",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max", "ultra"], "origin": "observed" },
+          "default_effort": { "value": "low", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-6.2-astra",
+          "name": "GPT-6.2-Astra",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max", "ultra"], "origin": "observed" },
+          "default_effort": { "value": "low", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "name": "GPT-6.1 Terra",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max", "ultra"], "origin": "observed" },
+          "default_effort": { "value": "low", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-6.1-sol",
+          "name": "GPT-6.1-Sol",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max", "ultra"], "origin": "observed" },
+          "default_effort": { "value": "low", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-6-astra",
+          "name": "GPT-6-Astra",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max", "ultra"], "origin": "observed" },
+          "default_effort": { "value": "low", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-6-sol",
+          "name": "GPT-6-Sol",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max", "ultra"], "origin": "observed" },
+          "default_effort": { "value": "medium", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-6-luna",
+          "name": "GPT-6-Luna",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max"], "origin": "observed" },
+          "default_effort": { "value": "medium", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-5.6-sol",
+          "name": "GPT-5.6-Sol",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max", "ultra"], "origin": "observed" },
+          "default_effort": { "value": "low", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-5.6-terra",
+          "name": "GPT-5.6-Terra",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max", "ultra"], "origin": "observed" },
+          "default_effort": { "value": "medium", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-5.6-luna",
+          "name": "GPT-5.6-Luna",
+          "efforts": { "value": ["low", "medium", "high", "xhigh", "max"], "origin": "observed" },
+          "default_effort": { "value": "medium", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-5.5",
+          "name": "GPT-5.5",
+          "efforts": { "value": ["low", "medium", "high", "xhigh"], "origin": "observed" },
+          "default_effort": { "value": "medium", "origin": "observed" },
+          "input_types": { "value": ["text", "image"], "origin": "observed" }
+        },
+        {
+          "id": "gpt-daybreak-blue-latest",
+          "name": "Daybreak Blue",
+          "hidden": true
+        },
+        {
+          "id": "gpt-daybreak-red-latest",
+          "name": "Daybreak Red",
+          "hidden": true
+        },
+        {
+          "id": "codex-auto-review",
+          "name": "Codex Auto Review",
+          "hidden": true
+        }
+      ]
+    }
+  ]
+}

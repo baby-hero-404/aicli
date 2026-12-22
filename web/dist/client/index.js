@@ -4,4 +4,5 @@ import { createAccountsClient } from "./accounts.js";
 import { createClient, newClientMessageId } from "./api.js";
 import { SseParser } from "./sse.js";
 import { streamEvents } from "./events.js";
-export { ApiError, SseParser, createAccountsClient, createClient, newClientMessageId, readError, streamEvents };
+import { selectKeys } from "./routing.js";
+export { ApiError, SseParser, createAccountsClient, createClient, newClientMessageId, readError, selectKeys, streamEvents };

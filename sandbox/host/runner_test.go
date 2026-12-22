@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -73,7 +74,7 @@ func TestRunnerOverHostRuntime(t *testing.T) {
 // notools profile passes it, anything that alters the invocation does not, and a profile
 // without a pinned version is never trusted.
 func TestRunnerGuardrail(t *testing.T) {
-	p, _ := profile.Lookup("openai_codex_notools")
+	p, _ := profileset.Lookup("openai_codex_notools")
 	marker := filepath.Join(t.TempDir(), "setup-ran")
 	out := t.TempDir()
 	base := func() run.Request {
@@ -122,7 +123,7 @@ func TestRunnerGuardrail(t *testing.T) {
 func TestHostGate_VerifiesTheBinaryItself(t *testing.T) {
 	bin := writeFakeCLIs(t)
 	rt := newRuntime(t, guarded, func(c *Config) { c.PATH = bin + ":" + defaultPATH })
-	p, _ := profile.Lookup("openai_codex_notools")
+	p, _ := profileset.Lookup("openai_codex_notools")
 	mk := func(version string, mutate func(*sandbox.CommandRequest)) sandbox.CommandRequest {
 		setFakeCodexVersion(t, bin, version)
 		req := sandbox.CommandRequest{
@@ -228,7 +229,7 @@ func TestRunnerNoToolsStdin(t *testing.T) {
 	runner := &run.Runner{Runtime: newRuntime(t, guarded, func(c *Config) { c.PATH = bin + ":" + defaultPATH })}
 	for _, ref := range []string{"openai_codex_notools"} {
 		t.Run(ref, func(t *testing.T) {
-			p, ok := profile.Lookup(ref)
+			p, ok := profileset.Lookup(ref)
 			if !ok {
 				t.Fatalf("missing profile %s", ref)
 			}
@@ -316,7 +317,7 @@ func TestRunnerNoToolsStdin(t *testing.T) {
 func TestRunnerClaudeNoToolsIsPinned(t *testing.T) {
 	bin := writeFakeCLIs(t)
 	runner := &run.Runner{Runtime: newRuntime(t, guarded, func(c *Config) { c.PATH = bin + ":" + defaultPATH })}
-	p, ok := profile.Lookup("claude_code_notools")
+	p, ok := profileset.Lookup("claude_code_notools")
 	if !ok || p.PinnedVersion != "2.1.348" {
 		t.Fatalf("claude_code_notools = %+v, %v", p, ok)
 	}
@@ -376,7 +377,7 @@ func BenchmarkHostRun(b *testing.B) {
 // antigravity_notools is not proven to disable every tool, so a host runtime that does not allow
 // tools must refuse it instead of running it with no container.
 func TestRunner_RefusesUnprovenAntigravityNoTools(t *testing.T) {
-	p, ok := profile.Lookup("antigravity_notools")
+	p, ok := profileset.Lookup("antigravity_notools")
 	if !ok {
 		t.Fatal("missing profile antigravity_notools")
 	}

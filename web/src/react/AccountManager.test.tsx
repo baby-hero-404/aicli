@@ -43,6 +43,18 @@ function fakeApi(list: Partial<AccountList> = {}) {
     const body = typeof init.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
     calls.push({ method, path, ...(body !== undefined ? { body } : {}) });
     if (path === "/providers") return jsonResponse({ items: providers });
+    if (path === "/models") {
+      return jsonResponse({
+        items: [
+          { accountId: "a1", available: false, lastError: "unverified", version: "2.1.0", models: [] },
+          { accountId: "a2", available: false, lastError: "unverified", models: [] },
+          { accountId: "pool", available: false, lastError: "unverified", models: [] },
+        ],
+      });
+    }
+    if (path.endsWith("/discovery")) {
+      return jsonResponse({ accountId: "a1", available: false, lastError: "unverified", version: "2.1.0", models: [] });
+    }
     if (path === "/accounts" && method === "GET") return jsonResponse(state);
     if (path === "/accounts" && method === "POST") {
       const a = mk({ id: "new", label: (body as { label?: string }).label ?? "" });
@@ -102,6 +114,9 @@ describe("<AccountManager>", () => {
     const work = within(await screen.findByRole("group", { name: "Actions for Work" }));
     await user.click(work.getByRole("button", { name: "Check" }));
     await screen.findByText("Check Work: auth_invalid");
+
+    await user.click(screen.getByRole("button", { name: "Refresh models for Work" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/accounts/a1/discovery")).toBe(true));
 
     await user.click(work.getByRole("button", { name: "Delete" }));
     expect(calls.some((c) => c.method === "DELETE")).toBe(false);

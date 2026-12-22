@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
 
@@ -67,7 +67,7 @@ func checkRequest(cfg Config, req sandbox.CommandRequest, interactive bool) (san
 		return layout, err
 	}
 	if interactive {
-		if req.StateDir != "" || len(req.Stdin) > 0 {
+		if req.StateDir != "" || len(req.Stdin) > 0 || req.StdinStream != nil {
 			return layout, fmt.Errorf("%w: StateDir and Stdin are not applied to interactive sessions", ErrUnsupported)
 		}
 		if len(req.SessionMounts) > 0 || len(req.CredentialFiles) > 0 {
@@ -90,7 +90,7 @@ func checkProfile(cfg Config, ref string) error {
 	if cfg.AllowTools {
 		return nil
 	}
-	if p, ok := profile.Lookup(ref); !ok || !p.NoTools {
+	if p, ok := profileset.Lookup(ref); !ok || !p.NoTools {
 		return fmt.Errorf("%w: profile %q (set Config.AllowTools to run it unconfined)", ErrToolsNotAllowed, ref)
 	}
 	return nil

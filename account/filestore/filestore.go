@@ -1,5 +1,5 @@
 // Package filestore is an account.Store in a local directory, for a single machine and no
-// database. Each account is one JSON record, <id>.json (mode 0600), holding its metadata, its
+// database. Each account is one JSON record, <id>.account (mode 0600), holding its metadata, its
 // credentials and its leases, replaced atomically (temporary file, fsync, rename). Changing a
 // record holds a lock on <id>.lock (flock) for the length of that change only, never across a
 // run and never one lock for the whole store, so several processes can share the directory.
@@ -8,6 +8,9 @@
 // Without a passphrase (WithPassphrase, OptionsFromEnv) the credentials are not encrypted: another
 // process of the same user, a backup or a disk snapshot reads them as it would read ~/.codex. With
 // one, every record written is AES-256-GCM encrypted (docs/openspecs/account-encryption).
+//
+// A marker file, .aicli-format, names the directory's format. New refuses a directory of another
+// format, or with unknown content, and changes nothing in it (ErrUnsupportedFormat).
 package filestore
 
 import (
@@ -27,15 +30,27 @@ import (
 
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/account/internal/ledger"
+	"github.com/baby-hero-404/aicli/internal/storage"
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 const (
-	recordExt = ".json"
-	tmpExt    = ".json.tmp"
+	recordExt = ".account"
+	tmpExt    = recordExt + ".tmp"
 	lockExt   = ".lock"
 	// maxRecordBytes bounds a record read back, so a damaged file cannot exhaust memory.
 	maxRecordBytes = 8 << 20
 )
+
+// ErrUnsupportedFormat means the directory holds accounts stored by another version of aicli, or
+// something else. Nothing in it was changed: use a new directory and sign in again.
+var ErrUnsupportedFormat = storage.ErrUnsupported
+
+// format is the directory's format. Version 1 had no marker and named its records <id>.json; such
+// a file beside a marker means an older aicli wrote here too.
+func format() storage.Format {
+	return storage.Format{Kind: "accounts", Version: 2, Foreign: func(name string) bool { return strings.HasSuffix(name, ".json") }}
+}
 
 // errCorrupt marks a record that cannot be parsed.
 var errCorrupt = errors.New("account/filestore: record is corrupt")
@@ -57,22 +72,11 @@ type Store struct {
 var _ account.Store = (*Store)(nil)
 
 // New returns a store in dir, creating it with mode 0700. dir must be a real directory (not a
-// symbolic link) that is not accessible to other users. now may be nil (time.Now).
+// symbolic link) that is not accessible to other users, and either empty or a store of this
+// format (else ErrUnsupportedFormat). now may be nil (time.Now).
 func New(dir string, now func() time.Time, opts ...Option) (*Store, error) {
-	if !filepath.IsAbs(dir) {
-		return nil, errors.New("account/filestore: the directory must be an absolute path")
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("account/filestore: create %s: %w", dir, err)
-	}
-	info, err := os.Lstat(dir)
-	switch {
-	case err != nil:
+	if err := storage.Open(dir, format()); err != nil {
 		return nil, fmt.Errorf("account/filestore: %w", err)
-	case !info.IsDir():
-		return nil, fmt.Errorf("account/filestore: %s is not a directory (a symbolic link is refused)", dir)
-	case info.Mode().Perm()&0o077 != 0:
-		return nil, fmt.Errorf("account/filestore: %s is accessible to other users (mode %o); chmod 700 it", dir, info.Mode().Perm())
 	}
 	if now == nil {
 		now = time.Now
@@ -110,7 +114,7 @@ func (s *Store) read(id string) (*ledger.Record, error) {
 		}
 	}
 	var rec ledger.Record
-	if err := json.Unmarshal(data, &rec); err != nil || rec.Account.ID != id {
+	if err := json.Unmarshal(data, &rec); err != nil || rec.Account.ID != id || rec.Account.Generation == "" {
 		return nil, fmt.Errorf("%w: %s", errCorrupt, id)
 	}
 	return &rec, nil
@@ -131,27 +135,9 @@ func (s *Store) write(rec *ledger.Record) error {
 	if len(b) > maxRecordBytes {
 		return fmt.Errorf("%w: the record of %s is %d bytes (limit %d)", account.ErrInvalidAccount, rec.Account.ID, len(b), maxRecordBytes)
 	}
-	tmp := s.path(rec.Account.ID, tmpExt)
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
+	id := rec.Account.ID
+	if err := storage.WriteFile(s.dir, id+recordExt, id+tmpExt, b); err != nil {
 		return fmt.Errorf("account/filestore: %w", err)
-	}
-	if _, err = f.Write(b); err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, s.path(rec.Account.ID, recordExt))
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("account/filestore: write %s: %w", rec.Account.ID, err)
-	}
-	if d, derr := os.Open(s.dir); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
 	}
 	return nil
 }
@@ -162,7 +148,7 @@ func (s *Store) locked(ctx context.Context, id string, fn func() error) error {
 	if !account.ValidID(id) {
 		return fmt.Errorf("%w: id %q", account.ErrInvalidAccount, id)
 	}
-	unlock, err := lockFile(ctx, s.path(id, lockExt))
+	unlock, err := storage.Lock(ctx, s.path(id, lockExt))
 	if err != nil {
 		return fmt.Errorf("account/filestore: lock %s: %w", id, err)
 	}
@@ -365,6 +351,27 @@ func (s *Store) Release(ctx context.Context, id, leaseID string, rev uint64, mod
 	return s.change(ctx, id, func(r *ledger.Record) error {
 		return r.Release(leaseID, rev, model, out, s.now())
 	})
+}
+
+// ClaimRecovery implements account.Store.
+func (s *Store) ClaimRecovery(ctx context.Context, id string, holder sandbox.Holder, ttl time.Duration) (rec *account.Recovery, err error) {
+	err = s.change(ctx, id, func(r *ledger.Record) (err error) {
+		rec, err = r.ClaimRecovery(holder, ttl, s.now())
+		return err
+	})
+	if err != nil {
+		return nil, err // the claim was not stored
+	}
+	return rec, nil
+}
+
+// SaveRecovered implements account.Store.
+func (s *Store) SaveRecovered(ctx context.Context, id, leaseID string, rev uint64, creds *account.Credentials) (newRev uint64, err error) {
+	err = s.change(ctx, id, func(r *ledger.Record) (err error) {
+		newRev, err = r.SaveRecovered(leaseID, rev, creds, s.now())
+		return err
+	})
+	return newRev, err
 }
 
 // Remove implements account.Store.

@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -216,6 +217,9 @@ func ValidateRequest(req CommandRequest, resolvedNetworkMode string) error {
 	}
 	if err := validateExecutionPolicy(req, resolvedNetworkMode); err != nil {
 		return err
+	}
+	if req.Stdin != nil && req.StdinStream != nil {
+		return errors.New("sandbox: Stdin and StdinStream are mutually exclusive")
 	}
 	return validateMounts(req)
 }

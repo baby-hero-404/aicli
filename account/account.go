@@ -5,7 +5,7 @@
 //
 // A Store lends a login with a lease. A refresh-token file must never be used by two processes
 // at once (a refresh redeems the old token), so an account that holds files allows one lease at a
-// time. Pool picks accounts, renews the lease while the CLI runs, keeps a login the CLI refreshed,
+// time, and is not lent again when a lease ends without accounting for them (Account.Uncertain). Pool picks accounts, renews the lease while the CLI runs, keeps a login the CLI refreshed,
 // records cooldowns and quarantines a login that is provably dead.
 package account
 
@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"regexp"
 	"time"
+
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 // Defaults.
@@ -53,13 +55,22 @@ type Account struct {
 	Scope  Scope
 	Groups []string
 	Label  string
+	// Generation identifies the stored login: PutCreate and PutReplace start a new one, a token
+	// refresh (SaveCredentials) and PutUpdate keep it. The store sets it; Put ignores the value.
+	Generation string
 	// Revision changes only when the credentials or their trust change (see Store).
 	Revision uint64
 
 	// ActiveLeases is the number of unexpired leases when the record was read. Corrupt is set by
-	// List for a record that cannot be parsed; only ID is then valid. Both are read-only.
+	// List for a record that cannot be parsed; only ID is then valid. Uncertain means login files
+	// were lent and nobody accounted for them (the worker crashed, or could not store a refreshed
+	// token), so their token may be spent or still in use: the account is not leased until someone
+	// signs in again. FileLogin means that the login is files alone, without an API key. All four are
+	// read-only.
 	ActiveLeases int
 	Corrupt      bool
+	Uncertain    bool
+	FileLogin    bool
 }
 
 // Credentials is a login: files the CLI reads from its HOME and/or API-key variables.
@@ -72,6 +83,15 @@ type Credentials struct {
 
 // Empty reports whether c holds nothing.
 func (c Credentials) Empty() bool { return len(c.Files) == 0 && len(c.Env) == 0 }
+
+// FileStrings returns Files the way run.Request.CredentialFiles takes them.
+func (c Credentials) FileStrings() map[string]string {
+	out := make(map[string]string, len(c.Files))
+	for name, content := range c.Files {
+		out[name] = string(content)
+	}
+	return out
+}
 
 // Clone returns a deep copy.
 func (c Credentials) Clone() Credentials {
@@ -121,10 +141,23 @@ type AcquireRequest struct {
 	Subject *Subject
 	// Routing orders the candidates of a request with a Subject (see Routing).
 	Routing Routing
+	// Holder says where the run will happen, so that a Recoverer there can find it after a crash.
+	// The lease ID identifies the run (sandbox.CommandRequest.LeaseID). Zero means unknown: login
+	// files of a crashed run then need a new sign-in.
+	Holder sandbox.Holder
 	// Prefer names an account to take first when it is eligible (the account of a
 	// conversation's previous turn); it is a preference, not a pin.
 	Prefer string
+	// Among, when not nil, limits the request to these logins: exactly this sign-in of the account.
+	// The others are ignored, as if they did not exist.
+	Among []Login
+	// Inspect takes the lease only to ask the CLI about the login. A cooldown does not stand in the
+	// way, and LastSelectedAt stays, so that the next selection is not affected.
+	Inspect bool
 }
+
+// Login names one sign-in of an account (Account.Generation).
+type Login struct{ AccountID, Generation string }
 
 // Outcome is what a run did to its account.
 type Outcome struct {
@@ -135,8 +168,23 @@ type Outcome struct {
 	// AuthInvalidConfirmed means the CLI said, in a vendor-specific way, that the login is dead.
 	AuthInvalidConfirmed bool
 	// CredentialWriteBackFailed means the CLI rewrote its login file and the new content could
-	// not be stored: the stored token may already be redeemed.
+	// not be stored: the stored token may already be redeemed. Uncertain means the state of the
+	// login is unknown for another reason, for example a process that may still be running. Either
+	// makes an account that holds files Uncertain.
 	CredentialWriteBackFailed bool
+	Uncertain                 bool
+	// FilesStored says of an Uncertain outcome that the process is gone and the login files it
+	// left are the stored ones, so a recovery only has to check them.
+	FilesStored bool
+}
+
+// Recovery is the exclusive right to recover an Uncertain account, given by Store.ClaimRecovery.
+type Recovery struct {
+	// Lease is a normal lease on the login. If it expires, another recovery can start.
+	Lease *Lease
+	// Runs are the lease IDs of the runs whose processes and login files are not accounted for
+	// yet, oldest first; empty when only the login check is left.
+	Runs []string
 }
 
 // PutMode selects what Put does.
@@ -147,7 +195,8 @@ const (
 	// PutCreate fails with ErrExists if the ID exists; credentials are required.
 	PutCreate PutMode = iota
 	// PutReplace replaces metadata and credentials of an existing account (credentials
-	// required) and clears AuthInvalid.
+	// required) and clears AuthInvalid and Uncertain. Files identical to the stored ones are
+	// refused with ErrInvalidAccount while they are lent or Uncertain.
 	PutReplace
 	// PutUpdate replaces metadata only (credentials must be nil), checking Account.Revision.
 	PutUpdate
@@ -158,14 +207,19 @@ var (
 	ErrNotFound = errors.New("account: not found")
 	ErrExists   = errors.New("account: already exists")
 	// ErrInvalidAccount is a Put the store refuses: a bad ID, missing or unexpected credentials,
-	// or MaxConcurrent above 1 for an account that holds files.
+	// or MaxConcurrent above 1 for an account that holds files (see also PutReplace).
 	ErrInvalidAccount = errors.New("account: invalid account")
 	// ErrRevisionConflict is a PutUpdate or SaveCredentials with a stale revision.
 	ErrRevisionConflict = errors.New("account: revision conflict")
-	// ErrLeaseLost is a Renew, SaveCredentials or Release on an expired or unknown lease.
+	// ErrLeaseLost is a Renew, SaveCredentials or Release on a lease that has ended (see Store).
 	ErrLeaseLost = errors.New("account: lease lost")
-	// ErrLeaseActive is a Remove of an account with unexpired leases, without force.
+	// ErrLeaseActive is a Remove of an account with unexpired leases, without force, or a
+	// ClaimRecovery while another recovery is under way.
 	ErrLeaseActive = errors.New("account: account has active leases")
+	// ErrNotUncertain is a ClaimRecovery of an account that needs none.
+	ErrNotUncertain = errors.New("account: the account is not uncertain")
+	// ErrHeldElsewhere is a ClaimRecovery by a Holder other than the one the login was lent to.
+	ErrHeldElsewhere = errors.New("account: the login was lent to a run on another machine or runtime")
 	// ErrCredentialWriteBack wraps the error of a SaveCredentials that Pool could not complete.
 	ErrCredentialWriteBack = errors.New("account: could not store the refreshed login")
 )
@@ -174,8 +228,9 @@ var (
 type NoAccountError struct {
 	// Busy: at least one otherwise usable account only lacks a free lease slot.
 	Busy bool
-	// Kind is "quota" when matching accounts are cooling down, else "auth" (no matching account,
-	// or every one disabled or quarantined). Not set when Busy.
+	// Kind is "quota" when matching accounts are cooling down, else "uncertain" when one is
+	// Uncertain, else "auth" (no matching account, or every one disabled or quarantined). Not set
+	// when Busy.
 	Kind string
 	// RetryAfter is the earliest end of a cooldown, for Kind "quota".
 	RetryAfter time.Time
@@ -187,14 +242,17 @@ func (e *NoAccountError) Error() string {
 		return "account: every usable account is in use"
 	case e.Kind == "quota":
 		return "account: every matching account is cooling down"
+	case e.Kind == KindUncertain:
+		return "account: a run did not account for its login files: sign in again"
 	}
 	return "account: no usable account"
 }
 
 // Kinds of NoAccountError.
 const (
-	KindQuota = "quota"
-	KindAuth  = "auth"
+	KindQuota     = "quota"
+	KindAuth      = "auth"
+	KindUncertain = "uncertain"
 )
 
 var idRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/account"
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
 )
@@ -107,14 +107,23 @@ type outcome struct {
 	retryAfter time.Duration
 	sessionID  string // CLI session to remember ("" keeps the stored one)
 	resumable  bool
+
+	credsNotSaved bool
+	accountID     string // with Config.Accounts
+	// reason and route are for routed conversations.
+	reason string
+	route  *TurnRoute
 }
 
-func (s *Service) runTurn(p Principal, c Conversation, t Turn, message string, w *writer) {
+// runTurn carries out a claimed turn with execute and records how it ended. parent only supplies the
+// values of its context.
+func (s *Service) runTurn(parent context.Context, p Principal, c Conversation, t Turn, w *writer, execute func(ctx context.Context, usage *map[string]string) outcome) {
 	defer s.wg.Done()
 	defer s.release(p)
 
-	ctx, cancel := context.WithCancelCause(s.baseCtx)
+	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
+	defer context.AfterFunc(s.baseCtx, func() { cancel(context.Cause(s.baseCtx)) })()
 	s.mu.Lock()
 	s.running[t.ID] = cancel
 	s.mu.Unlock()
@@ -130,14 +139,15 @@ func (s *Service) runTurn(p Principal, c Conversation, t Turn, message string, w
 	go func() { defer watchDone.Done(); s.watch(watchCtx, t, cancel) }()
 
 	var usage map[string]string
-	out, credsNotSaved, accountID := s.execute(ctx, p, c, t, message, w, &usage)
+	out := execute(ctx, &usage)
+	credsNotSaved, accountID := out.credsNotSaved, out.accountID
 	s.remember(c.ID, accountID)
 
 	stopWatch()
 	watchDone.Wait()
 
 	t.Status, t.Failure, t.RetryAfter, t.CredentialsNotSaved = out.status, out.failure, out.retryAfter, credsNotSaved
-	t.AccountID = accountID
+	t.AccountID, t.Reason, t.Route = accountID, out.reason, out.route
 	t.FinishedAt = s.cfg.Now()
 	final := Event{Kind: kindOf(out.status), Meta: map[string]string{}}
 	for k, v := range usage {
@@ -155,6 +165,16 @@ func (s *Service) runTurn(p Principal, c Conversation, t Turn, message string, w
 	if accountID != "" {
 		final.Meta["account_id"] = accountID
 	}
+	if out.reason != "" {
+		final.Meta["reason"] = out.reason
+	}
+	if r := out.route; r != nil {
+		for k, v := range map[string]string{"provider": r.Provider, "model": r.Model, "raw_model": r.RawModel, "tier": string(r.Tier), "effort": r.RawEffort, "reported_model": r.ReportedModel} {
+			if v != "" {
+				final.Meta[k] = v
+			}
+		}
+	}
 	w.emit(final)
 	w.close() // the terminal event is stored before the conversation becomes idle
 
@@ -164,6 +184,9 @@ func (s *Service) runTurn(p Principal, c Conversation, t Turn, message string, w
 		s.log.Error("conversation: finish turn", "conversation_id", c.ID, "turn_id", t.ID, "err", err)
 	}
 	s.audit(p, ActionSend, c.ID, t.ID, string(out.status))
+	if c.Routed() && out.status == TurnCompleted {
+		s.summarizeLater(context.WithoutCancel(parent), c)
+	}
 }
 
 func kindOf(s TurnStatus) stream.Kind {
@@ -187,7 +210,13 @@ func (s *Service) watch(ctx context.Context, t Turn, cancel context.CancelCauseF
 		case <-ctx.Done():
 			return
 		case <-renew.C:
-			if err := s.cfg.Store.RenewLease(ctx, t.ID, s.cfg.Now().Add(s.cfg.LeaseDuration)); err != nil && ctx.Err() == nil {
+			err := s.cfg.Store.RenewLease(ctx, t.ID, s.cfg.Now().Add(s.cfg.LeaseDuration))
+			if errors.Is(err, ErrTurnNotRunning) {
+				// Someone took this instance for dead and closed the turn.
+				cancel(errLostClaim)
+				return
+			}
+			if err != nil && ctx.Err() == nil {
 				s.log.Warn("conversation: renew lease", "turn_id", t.ID, "err", err)
 			}
 		case <-poll.C:
@@ -208,8 +237,14 @@ func (s *Service) watch(ctx context.Context, t Turn, cancel context.CancelCauseF
 
 // execute resolves and runs the turn and works out how it ended. It also reports whether
 // refreshed credentials could not be saved, and the account used (with Config.Accounts).
-func (s *Service) execute(ctx context.Context, p Principal, c Conversation, t Turn, message string, w *writer, usage *map[string]string) (outcome, bool, string) {
-	prof, ok := profile.Lookup(c.Profile)
+func (s *Service) execute(ctx context.Context, p Principal, c Conversation, t Turn, message string, w *writer, usage *map[string]string) outcome {
+	out, credsNotSaved, accountID := s.executeProfile(ctx, p, c, t, message, w, usage)
+	out.credsNotSaved, out.accountID = credsNotSaved, accountID
+	return out
+}
+
+func (s *Service) executeProfile(ctx context.Context, p Principal, c Conversation, t Turn, message string, w *writer, usage *map[string]string) (outcome, bool, string) {
+	prof, ok := profileset.Lookup(c.Profile)
 	if !ok {
 		s.log.Error("conversation: unknown profile", "conversation_id", c.ID, "profile", c.Profile)
 		return failed(FailRunFailed, c), false, ""
@@ -327,7 +362,7 @@ func (s *Service) classify(ctx context.Context, c Conversation, res *run.Result,
 	switch cause := context.Cause(ctx); {
 	case errors.Is(cause, errUserCancel):
 		return outcome{status: TurnCancelled, resumable: c.Resumable, sessionID: sessionOf(res)}
-	case errors.Is(cause, errShutdown):
+	case errors.Is(cause, errShutdown), errors.Is(cause, errLostClaim):
 		return failed(FailInterrupted, c)
 	}
 	if runErr != nil {
@@ -379,6 +414,13 @@ func (s *Service) RecoverStale(ctx context.Context) (int, error) {
 			continue
 		}
 		ev := Event{TurnID: t.ID, Time: s.cfg.Now(), Kind: stream.KindTurnFailed, Meta: map[string]string{"failure": string(FailInterrupted)}}
+		if c.Routed() {
+			ev.Meta["reason"] = reasonInterrupted
+			if err := s.recoverRoute(ctx, c.ID, t.ID); err != nil {
+				s.log.Error("conversation: recover: route", "turn_id", t.ID, "err", err)
+				continue
+			}
+		}
 		stored, err := s.cfg.Store.AppendEvents(ctx, t.ConversationID, []Event{ev})
 		if err != nil {
 			s.log.Error("conversation: recover: store event", "turn_id", t.ID, "err", err)
@@ -386,6 +428,9 @@ func (s *Service) RecoverStale(ctx context.Context) (int, error) {
 		}
 		s.broker.publish(t.ConversationID, stored)
 		t.Status, t.Failure, t.FinishedAt = TurnFailed, FailInterrupted, s.cfg.Now()
+		if c.Routed() {
+			t.Reason = reasonInterrupted
+		}
 		if err := s.cfg.Store.FinishTurn(ctx, t, "", c.Resumable); err != nil {
 			s.log.Error("conversation: recover: finish turn", "turn_id", t.ID, "err", err)
 			continue

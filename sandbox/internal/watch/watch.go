@@ -4,12 +4,13 @@
 package watch
 
 import (
-	"github.com/baby-hero-404/aicli/sandbox"
 	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 // LoopLineThreshold/LoopWindowSize define loop detection: the same line appearing 10+ times

@@ -52,5 +52,6 @@ export async function readError(res: Response): Promise<ApiError> {
   } catch {
     /* not JSON: keep the defaults */
   }
-  return new ApiError(res.status, code, message);
+  const wait = Number(res.headers.get("Retry-After") ?? "");
+  return new ApiError(res.status, code, message, Number.isFinite(wait) && wait > 0 ? wait : undefined);
 }

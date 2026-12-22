@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
@@ -32,7 +33,7 @@ var versionToken = regexp.MustCompile(`\d+\.\d+\.\d+`)
 // place is noticed. It is not a defence against another process of the same user replacing the
 // file between this check and the run: the path is looked up again when the run starts. A run aicli starts for that very check (InternalProbe) is let through.
 func (r *Runtime) gateBinary(ctx context.Context, req sandbox.CommandRequest) error {
-	p, ok := profile.Lookup(req.Profile)
+	p, ok := profileset.Lookup(req.Profile)
 	return r.gateBinaryProfile(ctx, req, p, ok)
 }
 

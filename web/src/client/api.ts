@@ -1,4 +1,5 @@
 import { makeHttp, readError } from "./http";
+import type { AskResult, ChoiceList, RoutingPatch, RoutingSettings, Selection } from "./routing";
 import {
   type ClientOptions,
   type Conversation,
@@ -17,6 +18,34 @@ export interface SendResult {
   duplicate: boolean;
 }
 
+/** A new conversation: with a fixed `profile`, or with a `task` and an optional `selection` on servers that choose a route. */
+export interface NewConversation {
+  title?: string;
+  profile?: string;
+  /** With `profile`: names among its options; empty means the CLI default. */
+  model?: string;
+  effort?: string;
+  /** What to work on, as the host names it. */
+  task?: string;
+  selection?: Selection;
+  /** Keep single messages from choosing another model or effort. */
+  lockModel?: boolean;
+  lockEffort?: boolean;
+}
+
+export interface NewMessage {
+  message: string;
+  /** Makes a retry safe; one is generated when omitted. */
+  clientMessageId?: string;
+  /** For a conversation with a profile. */
+  model?: string;
+  effort?: string;
+  /** For a routed conversation: for this message only, on the conversation's provider. */
+  selection?: Selection;
+}
+
+export type SettingsScope = "preferences" | "policy";
+
 export interface ExportedFile {
   blob: Blob;
   /** Suggested file name from the server. */
@@ -29,19 +58,25 @@ export interface Client {
     /** The profiles a client may pick, with the models and effort levels each allows. */
     list(signal?: AbortSignal): Promise<ProfileOptions[]>;
   };
+  /** What you may choose for a prompt ("ask") or for jobs and conversations ("jobs"). */
+  choices(use: "ask" | "jobs", signal?: AbortSignal): Promise<ChoiceList>;
+  /** Answers a prompt without tools, files or a session. */
+  ask(input: { prompt: string; profile?: string; selection?: Selection }, signal?: AbortSignal): Promise<AskResult>;
+  /** Runs one job on a task of the host and waits for it. */
+  run(input: { task: string; prompt: string; profile?: string; selection?: Selection }, signal?: AbortSignal): Promise<AskResult>;
+  settings: {
+    get(scope: SettingsScope, signal?: AbortSignal): Promise<RoutingSettings>;
+    update(scope: SettingsScope, patch: RoutingPatch, signal?: AbortSignal): Promise<RoutingSettings>;
+  };
   conversations: {
-    /** `model` and `effort` must be among the profile's options; empty means the CLI default. */
-    create(input: { profile: string; title?: string; model?: string; effort?: string }, signal?: AbortSignal): Promise<Conversation>;
+    create(input: NewConversation, signal?: AbortSignal): Promise<Conversation>;
+    /** Asks that the next message go to another provider, which gets a summary and the latest messages. */
+    switchProvider(id: string, selection: Selection, signal?: AbortSignal): Promise<Conversation>;
     list(input?: { cursor?: string; limit?: number }, signal?: AbortSignal): Promise<ConversationPage>;
     get(id: string, signal?: AbortSignal): Promise<Conversation>;
   };
   messages: {
-    /** `clientMessageId` makes a retry safe; one is generated when omitted. */
-    send(
-      id: string,
-      input: { message: string; clientMessageId?: string; model?: string; effort?: string },
-      signal?: AbortSignal,
-    ): Promise<SendResult>;
+    send(id: string, input: NewMessage, signal?: AbortSignal): Promise<SendResult>;
   };
   turns: {
     /** Resolves when the request was accepted; the outcome arrives on the event stream. */
@@ -66,7 +101,7 @@ export interface Client {
 
 /** Creates an API client. It never throws on construction. */
 export function createClient(options: ClientOptions): Client {
-  const { request, json, post, get } = makeHttp(options);
+  const { request, json, post, get, withBody } = makeHttp(options);
   const fail = async (res: Response): Promise<never> => {
     throw await readError(res);
   };
@@ -84,7 +119,17 @@ export function createClient(options: ClientOptions): Client {
     profiles: {
       list: async (signal) => (await json<{ items: ProfileOptions[] }>("/profiles", get(signal))).data.items,
     },
+    choices: async (use, signal) => (await json<ChoiceList>("/models" + query({ for: use }), get(signal))).data,
+    ask: async (input, signal) => (await json<AskResult>("/ask", post(input, signal))).data,
+    run: async (input, signal) => (await json<AskResult>("/runs", post(input, signal))).data,
+    settings: {
+      get: async (scope, signal) => (await json<RoutingSettings>(`/routing/${scope}`, get(signal))).data,
+      update: async (scope, patch, signal) =>
+        (await json<RoutingSettings>(`/routing/${scope}`, withBody("PATCH", patch, signal))).data,
+    },
     conversations: {
+      switchProvider: async (id, selection, signal) =>
+        (await json<Conversation>(`/conversations/${enc(id)}/switch`, post({ selection }, signal))).data,
       create: async (input, signal) => (await json<Conversation>("/conversations", post(input, signal))).data,
       list: async (input = {}, signal) =>
         (await json<ConversationPage>("/conversations" + query({ cursor: input.cursor, limit: input.limit }), get(signal))).data,
@@ -92,9 +137,10 @@ export function createClient(options: ClientOptions): Client {
     },
     messages: {
       send: async (id, input, signal) => {
-        const body: Record<string, string> = { message: input.message, clientMessageId: input.clientMessageId ?? newClientMessageId() };
+        const body: Record<string, unknown> = { message: input.message, clientMessageId: input.clientMessageId ?? newClientMessageId() };
         if (input.model) body.model = input.model;
         if (input.effort) body.effort = input.effort;
+        if (input.selection && Object.keys(input.selection).length > 0) body.selection = input.selection;
         const { data, res } = await json<Turn>(`/conversations/${enc(id)}/messages`, post(body, signal));
         return { turn: data, duplicate: res.status === 200 };
       },

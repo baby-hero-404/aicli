@@ -68,7 +68,7 @@ func (m *Runtime) Run(_ context.Context, req sandbox.CommandRequest) (*sandbox.C
 		onRun(req)
 	}
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	if res == nil {
 		res = &sandbox.CommandResult{}

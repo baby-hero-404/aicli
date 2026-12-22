@@ -299,7 +299,14 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	if info, err := os.Stat(cmd.Dir); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("host: work directory %q is not a directory", req.WorkDir)
 	}
-	if req.Stdin != nil {
+	var stdin io.WriteCloser
+	switch {
+	case req.StdinStream != nil:
+		// A pipe of our own: with cmd.Stdin, Wait would also wait for the caller's reader.
+		if stdin, err = cmd.StdinPipe(); err != nil {
+			return nil, fmt.Errorf("host: open stdin: %w", err)
+		}
+	case req.Stdin != nil:
 		cmd.Stdin = bytes.NewReader(req.Stdin) // EOF after the last byte: the child sees exactly these bytes
 	}
 	cmd.Env = buildEnv(r.cfg, req, d.layout, d.tmp, false)
@@ -371,6 +378,12 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	}
 	pid := cmd.Process.Pid
 	pidA.Store(int64(pid))
+	if stdin != nil {
+		go func() {
+			_, _ = io.Copy(stdin, req.StdinStream)
+			_ = stdin.Close()
+		}()
+	}
 
 	idle := req.IdleTimeout
 	if idle <= 0 {

@@ -102,3 +102,34 @@ Existing code keeps working; these are new fields and options. See the
   for a model or effort that is not allowlisted. Clients that switch on these codes should add them.
 - `aicli-auth` gained `--owner`, `--scope`, `--groups`, `--label` and the `set` command; `list` has
   three more columns, so scripts that parse it by position need updating.
+
+## Closed CLI set, new account storage (breaking)
+
+See the [spec set](openspecs/prompt-routing/proposal.md).
+
+- **Sign in again.** `account/filestore` uses a new format in a new default place,
+  `$HOME/.aicli/v2/accounts`. The old directory is neither read, converted nor deleted, and pointing
+  `--store` or `AICLI_ACCOUNT_STORE` at it fails with `ErrUnsupportedFormat`. Keep it to roll back.
+- **A crash can require a new sign-in.** When a run ends without accounting for the login files it
+  was lent, the account becomes `uncertain` and is not used until someone signs in again. See
+  [accounts.md](accounts.md). A failed write-back now gives `Account.Uncertain`, not `AuthInvalid`.
+- **`account.Store` implementations** persist `Account.Generation` and a generation per lease, set
+  `Account.Uncertain`, return `KindUncertain`, persist `AcquireRequest.Holder` and add
+  `ClaimRecovery` and `SaveRecovered` (for `account.Recoverer`, run by `janitor`); rerun `storetest`. Clients should add the account
+  state and check status `uncertain`.
+- **Results beside an error.** `run.Runner.Run`, `OneShot`, `Check` and `sandbox.Runtime.Run` can now
+  return a non-nil result with an error. Store its `UpdatedCredentialFiles`: a cancelled run may have
+  refreshed the login. An error that wraps `sandbox.ErrNotStopped` means the CLI may still be running.
+- **Profiles** are looked up with `cli/profileset.Lookup` and `List` instead of `profile.Lookup` and
+  `List`. The decoders moved from `run/stream/<cli>` to `cli/<cli>/<cli>stream`.
+- **Adapters are built in only.** `cli.NewRegistry` can no longer be called from another module,
+  `cli.Base` is gone, and capabilities are optional interfaces. See [cli/adapters.md](cli/adapters.md).
+- **`aicli.Client`** (root package) and `routing` are new. `transport/httpapi.Config` takes a `Client` and
+  `Subject` instead of `Service` and `Authenticate`; its errors then use the kinds of package `routing`. The
+  profile-based service and handler still work. See [routing.md](routing.md).
+- **`conversation.Store` implementations** persist `Conversation.Task`, `Turn.Reason` and `Turn.Route`.
+  Routed conversations also need `conversation.RoutingStore`; rerun `storetest`.
+- **`@aicli/ui`**: `Conversation.profile` is optional, because a routed conversation has a `route` instead.
+- **`aicli-run`**: a first argument that is not a flag is a command. The form with `--profile` is unchanged.
+- **`sandbox.CommandRequest.StdinStream`** is new: stdin as a stream, for a command that must be
+  answered while it runs. A runtime of your own must support it or refuse a request that sets it.

@@ -1,0 +1,210 @@
+"use client";
+
+import { useCallback, useEffect, useId, useState } from "react";
+import { selectKeys, type ChoiceList, type ModelChoice, type RouteChoice, type Selection } from "../client";
+import { useClient } from "./AicliProvider";
+import { describe } from "./describe";
+import { cls } from "./MessageList";
+import { failureMessage } from "./model";
+
+export interface Choices {
+  /** undefined while the first list is loading, or when it could not be had. */
+  list?: ChoiceList;
+  error?: string;
+  reload: () => void;
+  /**
+   * Turns names into the keys to send. Parts that are no longer offered are left out and named in `missing`:
+   * do not send a choice then, or it silently becomes Auto. Without a list no part is offered.
+   */
+  resolve: (choice: RouteChoice) => { selection: Selection; missing: string[] };
+}
+
+/** Loads what the user may choose, again shortly before the keys expire, and whenever `reload` is called. */
+export function useChoices(use: "ask" | "jobs", enabled = true): Choices {
+  const client = useClient();
+  const [list, setList] = useState<ChoiceList | undefined>();
+  const [error, setError] = useState<string | undefined>();
+  const [version, setVersion] = useState(0);
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const ac = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    client.choices(use, ac.signal).then(
+      (next) => {
+        if (ac.signal.aborted) return;
+        setList(next);
+        setError(undefined);
+        const left = Date.parse(next.expiresAt) - Date.now() - 60_000;
+        // A clock that is far off must not turn this into a loop.
+        if (Number.isFinite(left)) timer = setTimeout(reload, Math.max(left, 60_000));
+      },
+      (err: unknown) => {
+        if (ac.signal.aborted) return;
+        setList(undefined);
+        setError(describe(err));
+      },
+    );
+    return () => {
+      ac.abort();
+      clearTimeout(timer);
+    };
+  }, [client, use, enabled, version, reload]);
+
+  const resolve = useCallback((choice: RouteChoice) => selectKeys(list, choice), [list]);
+  return { reload, resolve, ...(list ? { list } : {}), ...(error ? { error } : {}) };
+}
+
+/** What to tell the user when `resolve` names missing parts. */
+export function missingMessage(choices: Choices, missing: string[]): string {
+  const what = missing.join(", ");
+  return choices.list ? `Not available any more: ${what}. Choose again.` : `The models are not loaded, so your choice (${what}) cannot be used now. Reload them and try again.`;
+}
+
+export interface RoutePickerProps {
+  choices: Choices;
+  value: RouteChoice;
+  onChange: (value: RouteChoice) => void;
+  /** Offer the models of this provider only, without a choice of provider. */
+  provider?: string;
+  /** Leave these out: "model" (with quality), "effort", "fallbacks". */
+  hide?: readonly string[];
+  /** Providers that are not offered. */
+  exclude?: readonly string[];
+  disabled?: boolean;
+  className?: string;
+}
+
+const AUTO = "";
+
+/**
+ * Selects for quality, provider, model and effort. Each starts on Auto, which leaves the choice to the
+ * settings. It only filters what the server offers: whether choices go together is the server's to say.
+ */
+export function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = [], disabled = false, className }: RoutePickerProps) {
+  const id = useId();
+  const { list, error, reload } = choices;
+  if (error) {
+    return (
+      <div className={cls("aicli-picker", className)}>
+        <p role="alert" className="aicli-error">
+          {error}
+        </p>
+        <button type="button" onClick={reload}>
+          Reload models
+        </button>
+      </div>
+    );
+  }
+  if (!list) return <p className={cls("aicli-picker", className)}>Loading models…</p>;
+
+  const providers = list.providers.filter((p) => !exclude.includes(p.name));
+  const at = provider ?? value.provider;
+  const chosen = list.providers.find((p) => p.name === at);
+  const models: ModelChoice[] = chosen ? chosen.models : [];
+  const raw = models.find((m) => m.rawId === value.rawModel);
+  const matching = (chosen ? models : providers.flatMap((p) => p.models)).filter((m) =>
+    raw ? m === raw : (!value.model || m.id === value.model) && (!value.tier || m.tier === value.tier),
+  );
+  const efforts = list.efforts.filter((e) => matching.some((m) => m.efforts?.includes(e.name)));
+  const unavailable = providers.filter((p) => p.unavailable);
+
+  /** Drops what an earlier choice leaves empty; the rest of a value is kept. */
+  const set = (next: { [K in keyof RouteChoice]: RouteChoice[K] | undefined }) => onChange(Object.fromEntries(Object.entries(next).filter(([, v]) => v !== AUTO && v !== undefined)));
+
+  function chooseProvider(name: string) {
+    // A model is kept if the other provider has the same one.
+    const shared = raw?.id ?? value.model;
+    const same = list?.providers.find((p) => p.name === name)?.models.find((m) => m.id && m.id === shared);
+    set({ ...value, provider: name, model: name || !shared ? AUTO : shared, rawModel: name ? (same?.rawId ?? AUTO) : AUTO, rawEffort: AUTO });
+  }
+
+  function chooseModel(v: string) {
+    const target = chosen ? { provider: chosen.name, rawModel: v, model: AUTO } : { model: v, rawModel: AUTO };
+    set({ ...value, ...target, tier: v ? AUTO : (value.tier ?? AUTO), rawEffort: AUTO, ...(v || !provider ? {} : { provider: AUTO }) });
+  }
+
+  function chooseEffort(v: string) {
+    const own = v.startsWith("raw:");
+    set({ ...value, effort: own ? AUTO : v, rawEffort: own ? v.slice(4) : AUTO });
+  }
+
+  const select = (label: string, current: string, options: { value: string; label: string; disabled?: boolean }[], change: (v: string) => void, off = false) => (
+    <label className="aicli-picker-field" htmlFor={`${id}-${label}`}>
+      <span>{label}</span>
+      <select id={`${id}-${label}`} value={current} disabled={disabled || off} onChange={(e) => change(e.target.value)}>
+        <option value={AUTO}>Auto</option>
+        {/* What was chosen and is gone stays visible, so that nothing changes silently. */}
+        {current !== AUTO && !options.some((o) => o.value === current) && <option value={current}>{current.replace(/^raw:/, "")} (not available)</option>}
+        {options.map((o) => (
+          <option key={o.value} value={o.value} disabled={o.disabled}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
+  const exact = Boolean(value.model || value.rawModel);
+  return (
+    <fieldset className={cls("aicli-picker", className)}>
+      <legend>Model choice</legend>
+      {!hide.includes("model") &&
+        select("Quality", exact ? AUTO : (value.tier ?? AUTO), list.tiers.map((t) => ({ value: t.name, label: t.name })), (tier) => set({ ...value, tier }), exact)}
+      {provider === undefined &&
+        select(
+          "Provider",
+          value.provider ?? AUTO,
+          providers.map((p) => ({ value: p.name, label: p.unavailable ? `${p.name} (unavailable)` : p.name, disabled: Boolean(p.unavailable) })),
+          chooseProvider,
+        )}
+      {!hide.includes("model") &&
+        select(
+          "Model",
+          value.rawModel ?? value.model ?? AUTO,
+          chosen
+            ? models.map((m) => ({ value: m.rawId, label: m.name + (m.hidden ? " (hidden)" : "") }))
+            : list.models.map((m) => ({ value: m.name, label: m.name })),
+          chooseModel,
+        )}
+      {!hide.includes("effort") &&
+        select(
+          "Effort",
+          value.rawEffort ? `raw:${value.rawEffort}` : (value.effort ?? AUTO),
+          [
+            ...efforts.map((e) => ({ value: e.name, label: e.name })),
+            ...(raw?.rawEfforts ?? []).map((e) => ({ value: `raw:${e.name}`, label: `${e.name} (${chosen?.name} only)` })),
+          ],
+          chooseEffort,
+        )}
+      {!hide.includes("fallbacks") && list.fallbacks.length > 0 && (
+        <details className="aicli-picker-fallbacks">
+          <summary>If that cannot serve it</summary>
+          {list.fallbacks.map((f) => (
+            <label key={f.name}>
+              <input
+                type="checkbox"
+                disabled={disabled}
+                checked={value.fallbacks?.includes(f.name) ?? false}
+                onChange={(e) => {
+                  const rest = (value.fallbacks ?? []).filter((x) => x !== f.name);
+                  const fallbacks = e.target.checked ? [...rest, f.name] : rest;
+                  set({ ...value, fallbacks: fallbacks.length > 0 ? fallbacks : undefined });
+                }}
+              />
+              Allow another {f.name}
+            </label>
+          ))}
+        </details>
+      )}
+      {(chosen ? [chosen] : providers).some((p) => p.stale) && <p className="aicli-hint">Some model lists are out of date.</p>}
+      {unavailable.map((p) => (
+        <p key={p.name} className="aicli-hint">
+          {p.name}: {failureMessage(p.unavailable)}
+        </p>
+      ))}
+      {providers.every((p) => p.models.length === 0) && unavailable.length === 0 && <p className="aicli-empty">There is no model that you may use.</p>}
+    </fieldset>
+  );
+}

@@ -22,6 +22,8 @@ const (
 	ActionSend   Action = "send"
 	ActionCancel Action = "cancel"
 	ActionExport Action = "export"
+	// ActionSwitch moves a routed conversation to another provider.
+	ActionSwitch Action = "switch"
 )
 
 // TurnStatus is the state of one turn.
@@ -56,13 +58,16 @@ const (
 	FailNoAccount FailureCode = "no_account"
 )
 
-// Conversation is a sequence of turns with one CLI profile.
+// Conversation is a sequence of turns, with one CLI profile or, when Profile is empty, over routes (see
+// Routing).
 type Conversation struct {
 	// ID is opaque and random; it is the only identifier clients see.
 	ID      string
 	Owner   Principal
 	Profile string
 	Title   string
+	// Task is the host's key for what a routed conversation works on.
+	Task string
 	// Model and Effort are the conversation's defaults, chosen at creation from the Service's
 	// allowlist; empty means the CLI's own default.
 	Model  string
@@ -79,6 +84,9 @@ type Conversation struct {
 	UpdatedAt    time.Time
 }
 
+// Routed reports whether the conversation's turns go through Routing instead of a fixed profile.
+func (c Conversation) Routed() bool { return c.Profile == "" }
+
 // Running reports whether a turn is in progress.
 func (c Conversation) Running() bool { return c.ActiveTurnID != "" }
 
@@ -94,8 +102,12 @@ type Turn struct {
 	// AccountID is the account the turn's login came from, when the Service uses accounts.
 	AccountID string
 	Status    TurnStatus
-	// Failure is set when Status is TurnFailed.
+	// Failure is set when Status is TurnFailed. On a routed conversation it is a routing.Kind, and
+	// Reason a fixed sentence about it.
 	Failure FailureCode
+	Reason  string
+	// Route is what served a turn of a routed conversation; nil when no CLI was started.
+	Route *TurnRoute
 	// RetryAfter is set with FailQuotaExceeded when the CLI said when quota returns.
 	RetryAfter time.Duration
 	// CredentialsNotSaved is set when the CLI refreshed credentials but Resolver.SaveCredentials

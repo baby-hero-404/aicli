@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
 )
@@ -62,7 +62,7 @@ type Report struct {
 // Verify runs the checks. An error means the check could not be carried out (unknown profile,
 // no way to start the CLI); a profile that leaks is a Report with Passed false, not an error.
 func Verify(ctx context.Context, opts Options) (*Report, error) {
-	p, ok := profile.Lookup(opts.Profile)
+	p, ok := profileset.Lookup(opts.Profile)
 	if !ok {
 		return nil, fmt.Errorf("notoolstest: unknown profile %q", opts.Profile)
 	}

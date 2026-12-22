@@ -1,9 +1,12 @@
 // Package janitor runs aicli's housekeeping in the background of a host application, with no cron:
-// it recovers turns whose instance died, removes orphaned sandbox containers, deletes idle
-// workspaces, sessions, caches and logs, and keeps the host-installed CLI tools current and pruned.
+// it recovers turns and logins whose instance died, refreshes model lists, removes orphaned
+// sandbox containers, deletes idle workspaces, sessions, caches and logs, and keeps the host-installed
+// CLI tools current and pruned.
 //
 // It depends on small interfaces, not on Docker or the conversation package: pass a
-// *docker.Runtime (or *host.Runtime) as Orphans and a *conversation.Service as Conversations, or leave any task out.
+// *docker.Runtime (or *host.Runtime) as Orphans and a *conversation.Service as Conversations and,
+// with Routing, as Sessions, an *account.Recoverer as Logins, a *discovery.Service as Models, or
+// leave any task out.
 package janitor
 
 import (
@@ -21,6 +24,8 @@ import (
 // Default intervals and limits.
 const (
 	DefaultConversationInterval = time.Minute
+	DefaultLoginInterval        = 5 * time.Minute
+	DefaultModelInterval        = 5 * time.Minute
 	DefaultOrphanInterval       = 10 * time.Minute
 	DefaultOrphanMinAge         = 10 * time.Minute
 	DefaultFilesystemInterval   = time.Hour
@@ -42,11 +47,40 @@ type StaleRecoverer interface {
 	RecoverStale(ctx context.Context) (int, error)
 }
 
+// SessionCleaner deletes the CLI sessions that conversations no longer use (conversation.Service).
+type SessionCleaner interface {
+	CleanSessions(ctx context.Context) (int, error)
+}
+
+// LoginRecoverer brings logins that crashed runs left behind back into use (account.Recoverer).
+type LoginRecoverer interface {
+	RecoverLogins(ctx context.Context) (int, error)
+}
+
+// ModelRefresher refreshes the model lists that are due (discovery.Service).
+type ModelRefresher interface {
+	RefreshDue(ctx context.Context) (int, error)
+}
+
 // Config selects the tasks to run. A task whose dependency is left out is not run.
 type Config struct {
 	// Conversations recovers stale turns every ConversationInterval (default 1 minute).
 	Conversations        StaleRecoverer
 	ConversationInterval time.Duration
+
+	// Sessions cleans the session directory of routed conversations every FilesystemInterval. That
+	// directory must not also be a root of Filesystem, which knows ages only: a session can hold the
+	// one valid copy of a login's token.
+	Sessions SessionCleaner
+
+	// Logins recovers logins of crashed runs every LoginInterval (default 5 minutes).
+	Logins        LoginRecoverer
+	LoginInterval time.Duration
+
+	// Models looks every ModelInterval (default 5 minutes) for logins whose model list is due: after
+	// a sign-in and once a list got too old. How old is the refresher's own setting.
+	Models        ModelRefresher
+	ModelInterval time.Duration
 
 	// Orphans removes orphaned containers every OrphanInterval (default 10 minutes) once they
 	// stopped OrphanMinAge ago (default 10 minutes).
@@ -98,6 +132,27 @@ func New(cfg Config) *Janitor {
 		j.add("recover stale turns", orDefault(cfg.ConversationInterval, DefaultConversationInterval), func(ctx context.Context) error {
 			n, err := cfg.Conversations.RecoverStale(ctx)
 			j.countf(n, "recovered stale turns")
+			return err
+		})
+	}
+	if cfg.Sessions != nil {
+		j.add("clean conversation sessions", orDefault(cfg.FilesystemInterval, DefaultFilesystemInterval), func(ctx context.Context) error {
+			n, err := cfg.Sessions.CleanSessions(ctx)
+			j.countf(n, "deleted unused sessions")
+			return err
+		})
+	}
+	if cfg.Logins != nil {
+		j.add("recover logins", orDefault(cfg.LoginInterval, DefaultLoginInterval), func(ctx context.Context) error {
+			n, err := cfg.Logins.RecoverLogins(ctx)
+			j.countf(n, "recovered logins")
+			return err
+		})
+	}
+	if cfg.Models != nil {
+		j.add("refresh model lists", orDefault(cfg.ModelInterval, DefaultModelInterval), func(ctx context.Context) error {
+			n, err := cfg.Models.RefreshDue(ctx)
+			j.countf(n, "refreshed model lists")
 			return err
 		})
 	}

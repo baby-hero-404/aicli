@@ -12,21 +12,24 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
 )
 
 // Config configures a Service.
 type Config struct {
-	// Runner executes the CLI. Required.
+	// Routing enables conversations over routes. Runner, Resolver and Profiles are then only needed for
+	// conversations with a fixed profile besides.
+	Routing *Routing
+	// Runner executes the CLI. Required without Routing.
 	Runner *run.Runner
-	// Store, Resolver are required; Authorizer defaults to DenyAll.
+	// Store is required, and Resolver without Routing; Authorizer defaults to DenyAll.
 	Store      Store
 	Authorizer Authorizer
 	Resolver   Resolver
 	// Profiles is the allowlist of profile names a client may pick. Each must support
-	// streaming (see profile.StreamingArgs). Required.
+	// streaming (see profile.StreamingArgs). Required without Routing.
 	Profiles []string
 	// Models is the allowlist of model names a client may pick, per profile. The CLI default
 	// (no model) is always allowed; a profile with no entry offers only that. Effort levels
@@ -68,6 +71,9 @@ type Service struct {
 	log    *slog.Logger
 	broker *broker
 
+	routing *Routing     // nil without routed conversations
+	routes  RoutingStore // Store, when routing is set
+
 	baseCtx context.Context
 	stop    context.CancelCauseFunc
 	wg      sync.WaitGroup
@@ -79,22 +85,27 @@ type Service struct {
 	// lastAccount is conversation ID -> the account its last turn used here: a preference only,
 	// so losing it (restart, another instance) changes nothing but the choice of account.
 	lastAccount map[string]string
+	// summaries stops the summary that is being made, by conversation ID.
+	summaries map[string]*summaryJob
 }
 
 var (
 	errUserCancel = errors.New("conversation: cancelled by user")
 	errShutdown   = errors.New("conversation: service shutting down")
+	errLostClaim  = errors.New("conversation: another instance closed the turn")
 
 	clientMessageIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
 // NewService validates cfg and returns a Service.
 func NewService(cfg Config) (*Service, error) {
+	fixed := cfg.Routing == nil || cfg.Runner != nil || cfg.Resolver != nil || len(cfg.Profiles) > 0
 	switch {
-	case cfg.Runner == nil:
-		return nil, fmt.Errorf("conversation: Runner is required")
 	case cfg.Store == nil:
 		return nil, fmt.Errorf("conversation: Store is required")
+	case !fixed:
+	case cfg.Runner == nil:
+		return nil, fmt.Errorf("conversation: Runner is required")
 	case cfg.Resolver == nil:
 		return nil, fmt.Errorf("conversation: Resolver is required")
 	case len(cfg.Profiles) == 0:
@@ -102,7 +113,7 @@ func NewService(cfg Config) (*Service, error) {
 	}
 	allow := make(map[string]struct{}, len(cfg.Profiles))
 	for _, name := range cfg.Profiles {
-		p, ok := profile.Lookup(name)
+		p, ok := profileset.Lookup(name)
 		if !ok || len(p.StreamArgs) == 0 {
 			return nil, fmt.Errorf("conversation: profile %q does not exist or cannot stream", name)
 		}
@@ -141,8 +152,19 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.NewID == nil {
 		cfg.NewID = randomID
 	}
+	var (
+		routes  RoutingStore
+		routed  *Routing
+		problem error
+	)
+	if cfg.Routing != nil {
+		if routed, routes, problem = cfg.Routing.prepare(cfg.Store); problem != nil {
+			return nil, problem
+		}
+	}
 	ctx, stop := context.WithCancelCause(context.Background())
 	return &Service{
+		routing: routed, routes: routes, summaries: map[string]*summaryJob{},
 		cfg: cfg, log: cfg.Logger, broker: newBroker(),
 		baseCtx: ctx, stop: stop,
 		running: map[string]context.CancelCauseFunc{}, perOwner: map[Principal]int{}, allowlist: allow,
@@ -269,6 +291,18 @@ func (s *Service) Get(ctx context.Context, p Principal, id string) (Conversation
 	return s.load(ctx, p, id, ActionRead)
 }
 
+// Turn returns a turn of a conversation the principal may read.
+func (s *Service) Turn(ctx context.Context, p Principal, id, turnID string) (Turn, error) {
+	if _, err := s.load(ctx, p, id, ActionRead); err != nil {
+		return Turn{}, err
+	}
+	t, err := s.cfg.Store.GetTurn(ctx, turnID)
+	if err == nil && t.ConversationID != id {
+		err = ErrNotFound
+	}
+	return t, err
+}
+
 // List returns the principal's conversations, newest first, and the cursor for the next page.
 func (s *Service) List(ctx context.Context, p Principal, cursor string, limit int) ([]Conversation, string, error) {
 	if err := s.authorize(ctx, p, ActionList, nil); err != nil {
@@ -303,18 +337,15 @@ func (s *Service) Send(ctx context.Context, p Principal, id, message, clientMess
 // ErrOptionNotAllowed).
 func (s *Service) SendWith(ctx context.Context, p Principal, id string, in SendInput) (t Turn, duplicate bool, err error) {
 	message, clientMessageID := in.Message, in.ClientMessageID
-	if !clientMessageIDPattern.MatchString(clientMessageID) {
-		return Turn{}, false, fmt.Errorf("%w: clientMessageId must match %s", ErrInvalidArgument, clientMessageIDPattern)
-	}
-	if message == "" || !utf8.ValidString(message) {
-		return Turn{}, false, fmt.Errorf("%w: message must be non-empty UTF-8", ErrInvalidArgument)
-	}
-	if len(message) > s.cfg.MaxMessageBytes {
-		return Turn{}, false, fmt.Errorf("%w: %d bytes, limit %d", ErrMessageTooLarge, len(message), s.cfg.MaxMessageBytes)
+	if err := s.checkMessage(message, clientMessageID); err != nil {
+		return Turn{}, false, err
 	}
 	c, err := s.load(ctx, p, id, ActionSend)
 	if err != nil {
 		return Turn{}, false, err
+	}
+	if c.Routed() {
+		return Turn{}, false, fmt.Errorf("%w: the conversation has no fixed profile", ErrProfileNotAllowed)
 	}
 	if !c.Resumable {
 		return Turn{}, false, ErrNotResumable
@@ -359,16 +390,36 @@ func (s *Service) SendWith(ctx context.Context, p Principal, id string, in SendI
 		return Turn{}, false, fmt.Errorf("conversation: claim turn: %w", err)
 	}
 
-	// The user's message is part of the history from the moment the turn exists.
-	w := s.newWriter(id, t.ID)
-	w.emit(Event{Kind: stream.KindUserMessage, Text: message})
-	w.emit(Event{Kind: stream.KindTurnStarted})
-
+	w := s.accept(t, message)
 	s.wg.Add(1)
 	released = true // runTurn releases the reservation
-	go s.runTurn(p, c, t, message, w)
+	go s.runTurn(context.Background(), p, c, t, w, func(ctx context.Context, usage *map[string]string) outcome {
+		return s.execute(ctx, p, c, t, message, w, usage)
+	})
 	s.audit(p, ActionSend, id, t.ID, "started")
 	return t, false, nil
+}
+
+func (s *Service) checkMessage(message, clientMessageID string) error {
+	if !clientMessageIDPattern.MatchString(clientMessageID) {
+		return fmt.Errorf("%w: clientMessageId must match %s", ErrInvalidArgument, clientMessageIDPattern)
+	}
+	if message == "" || !utf8.ValidString(message) {
+		return fmt.Errorf("%w: message must be non-empty UTF-8", ErrInvalidArgument)
+	}
+	if len(message) > s.cfg.MaxMessageBytes {
+		return fmt.Errorf("%w: %d bytes, limit %d", ErrMessageTooLarge, len(message), s.cfg.MaxMessageBytes)
+	}
+	return nil
+}
+
+// accept starts the history of a claimed turn: the user's message is part of it from the moment the turn
+// exists.
+func (s *Service) accept(t Turn, message string) *writer {
+	w := s.newWriter(t.ConversationID, t.ID)
+	w.emit(Event{Kind: stream.KindUserMessage, Text: message})
+	w.emit(Event{Kind: stream.KindTurnStarted})
+	return w
 }
 
 func (s *Service) reserve(p Principal) error {

@@ -64,7 +64,7 @@ func TestEncryptedRecordHidesTheSecret(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "accounts")
 	s := sealed(t, dir, "correct horse")
 	putSecret(t, s, "a")
-	raw, err := os.ReadFile(filepath.Join(dir, "a.json"))
+	raw, err := os.ReadFile(filepath.Join(dir, "a.account"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestEncryptedRecordHidesTheSecret(t *testing.T) {
 func TestWrongOrMissingPassphraseChangesNothing(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "accounts")
 	putSecret(t, sealed(t, dir, "right"), "a")
-	before, _ := os.ReadFile(filepath.Join(dir, "a.json"))
+	before, _ := os.ReadFile(filepath.Join(dir, "a.account"))
 	for name, tc := range map[string]struct {
 		pass string
 		want error
@@ -99,7 +99,7 @@ func TestWrongOrMissingPassphraseChangesNothing(t *testing.T) {
 			if _, err := s.Put(context.Background(), account.Account{ID: "a", Provider: "p", Profile: "x"}, &account.Credentials{Files: map[string][]byte{"f": []byte("g")}}, account.PutReplace); err == nil {
 				t.Error("Put over an unreadable record succeeded")
 			}
-			after, _ := os.ReadFile(filepath.Join(dir, "a.json"))
+			after, _ := os.ReadFile(filepath.Join(dir, "a.account"))
 			if !bytes.Equal(before, after) {
 				t.Error("the record changed")
 			}
@@ -124,7 +124,7 @@ func TestPlaintextStoreUpgradesInPlace(t *testing.T) {
 		t.Fatalf("second Seal = %d, %v, want 0", n, err)
 	}
 	for _, id := range []string{"a", "b"} {
-		raw, _ := os.ReadFile(filepath.Join(dir, id+".json"))
+		raw, _ := os.ReadFile(filepath.Join(dir, id+".account"))
 		if !strings.HasPrefix(string(raw), "AICLIENC1\n") || bytes.Contains(raw, []byte(secret)) {
 			t.Errorf("%s is not encrypted", id)
 		}
@@ -138,8 +138,8 @@ func TestSealedRecordIsBoundToItsName(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "accounts")
 	s := sealed(t, dir, "pw")
 	putSecret(t, s, "a")
-	raw, _ := os.ReadFile(filepath.Join(dir, "a.json"))
-	if err := os.WriteFile(filepath.Join(dir, "b.json"), raw, 0o600); err != nil {
+	raw, _ := os.ReadFile(filepath.Join(dir, "a.account"))
+	if err := os.WriteFile(filepath.Join(dir, "b.account"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Get(context.Background(), "b"); err == nil || errors.Is(err, filestore.ErrWrongPassphrase) {
@@ -155,7 +155,7 @@ func TestTamperedRecordIsRefused(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "accounts")
 	s := sealed(t, dir, "pw")
 	putSecret(t, s, "a")
-	p := filepath.Join(dir, "a.json")
+	p := filepath.Join(dir, "a.account")
 	raw, _ := os.ReadFile(p)
 	raw[len(raw)-3] ^= 0xff
 	if err := os.WriteFile(p, raw, 0o600); err != nil {
@@ -279,13 +279,13 @@ func TestOversizedRecordIsRefusedAtWrite(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "accounts")
 			s := sealed(t, dir, pass)
 			putSecret(t, s, "a")
-			before, _ := os.ReadFile(filepath.Join(dir, "a.json"))
+			before, _ := os.ReadFile(filepath.Join(dir, "a.account"))
 			big := account.Credentials{Files: map[string][]byte{"big": bytes.Repeat([]byte("x"), 7<<20)}} // base64 in JSON: ~9.3 MiB
 			_, err := s.Put(context.Background(), account.Account{ID: "a", Provider: "cli:codex"}, &big, account.PutReplace)
 			if !errors.Is(err, account.ErrInvalidAccount) {
 				t.Fatalf("Put = %v, want ErrInvalidAccount", err)
 			}
-			if after, _ := os.ReadFile(filepath.Join(dir, "a.json")); !bytes.Equal(before, after) {
+			if after, _ := os.ReadFile(filepath.Join(dir, "a.account")); !bytes.Equal(before, after) {
 				t.Error("the previous record was replaced")
 			}
 			if _, _, err := s.Get(context.Background(), "a"); err != nil {

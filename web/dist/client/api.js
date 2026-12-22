@@ -2,7 +2,7 @@ import { makeHttp, readError } from "./http.js";
 // src/client/api.ts
 /** Creates an API client. It never throws on construction. */
 function createClient(options) {
-	const { request, json, post, get } = makeHttp(options);
+	const { request, json, post, get, withBody } = makeHttp(options);
 	const fail = async (res) => {
 		throw await readError(res);
 	};
@@ -17,7 +17,15 @@ function createClient(options) {
 		options,
 		request,
 		profiles: { list: async (signal) => (await json("/profiles", get(signal))).data.items },
+		choices: async (use, signal) => (await json("/models" + query({ for: use }), get(signal))).data,
+		ask: async (input, signal) => (await json("/ask", post(input, signal))).data,
+		run: async (input, signal) => (await json("/runs", post(input, signal))).data,
+		settings: {
+			get: async (scope, signal) => (await json(`/routing/${scope}`, get(signal))).data,
+			update: async (scope, patch, signal) => (await json(`/routing/${scope}`, withBody("PATCH", patch, signal))).data
+		},
 		conversations: {
+			switchProvider: async (id, selection, signal) => (await json(`/conversations/${enc(id)}/switch`, post({ selection }, signal))).data,
 			create: async (input, signal) => (await json("/conversations", post(input, signal))).data,
 			list: async (input = {}, signal) => (await json("/conversations" + query({
 				cursor: input.cursor,
@@ -32,6 +40,7 @@ function createClient(options) {
 			};
 			if (input.model) body.model = input.model;
 			if (input.effort) body.effort = input.effort;
+			if (input.selection && Object.keys(input.selection).length > 0) body.selection = input.selection;
 			const { data, res } = await json(`/conversations/${enc(id)}/messages`, post(body, signal));
 			return {
 				turn: data,

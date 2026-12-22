@@ -3,9 +3,8 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"github.com/baby-hero-404/aicli/sandbox"
-	"github.com/baby-hero-404/aicli/sandbox/internal/watch"
 	"io"
 	"math"
 	"net"
@@ -15,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/baby-hero-404/aicli/sandbox"
+	"github.com/baby-hero-404/aicli/sandbox/internal/watch"
 
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
@@ -30,6 +32,8 @@ const (
 	LabelManagedBy = "aicli.managed"
 	LabelTaskID    = "aicli.task_id"
 	LabelCreatedAt = "aicli.created_at"
+	// LabelLease holds CommandRequest.LeaseID.
+	LabelLease = "aicli.lease"
 )
 
 // DefaultImage is the image Runtime uses when Config.Image is empty: the reference image built
@@ -67,11 +71,15 @@ const DefaultPidsLimit int64 = 512
 type Runtime struct {
 	client *client.Client
 	config Config
+
+	holderMu sync.Mutex
+	holder   sandbox.Holder // cached by Holder
 }
 
 var (
 	_ sandbox.Runtime        = (*Runtime)(nil)
 	_ sandbox.BinaryResolver = (*Runtime)(nil)
+	_ sandbox.Reclaimer      = (*Runtime)(nil)
 )
 
 // New connects to the Docker daemon configured by the environment (DOCKER_HOST etc.).
@@ -196,7 +204,7 @@ func sessionMountsOverlap(target string, sessionMounts map[string]string) bool {
 // /workspace; credential files, session mounts, cache mounts and the logs directory are mounted
 // as requested. Idle and loop watchdogs kill a stalled process, and credential files the process
 // rewrote are returned in CommandResult.UpdatedCredentialFiles.
-func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox.CommandResult, error) {
+func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (_ *sandbox.CommandResult, err error) {
 	ctx, span := otel.Tracer(tracerName).Start(ctx, "sandbox.docker.run")
 	defer span.End()
 	resolvedNetworkMode := r.resolveNetworkMode(req.NetworkMode)
@@ -277,13 +285,25 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	// tokens), we stage them in a temporary directory on the host and mount
 	// the whole parent directories.
 
-	credentialHostPaths := make(map[string]string, len(req.CredentialFiles))
+	credentialHostPaths := make(map[string]stagedFile, len(req.CredentialFiles))
+	keepStaged := false // set when the files may be the only copy of a login, or still in use
+	refreshed := func() map[string]string {
+		updated := updatedCredentials(req, credentialHostPaths)
+		if len(updated) > 0 && req.LeaseID != "" {
+			keepStaged = true // until the lease holder has stored them and calls Discard
+		}
+		return updated
+	}
 	if len(req.CredentialFiles) > 0 {
-		credDir, err := os.MkdirTemp("", "aicli-cred-*")
+		credDir, err := os.MkdirTemp("", stagingPrefix+"*")
 		if err != nil {
 			return nil, fmt.Errorf("create credential staging dir: %w", err)
 		}
-		defer os.RemoveAll(credDir)
+		defer func() {
+			if !keepStaged {
+				_ = os.RemoveAll(credDir)
+			}
+		}()
 
 		// Recreate the exact file layout inside credDir OR write directly to a SessionMount
 		for targetContainerPath, content := range req.CredentialFiles {
@@ -314,7 +334,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 				if err := os.WriteFile(hostPath, []byte(content), 0o666); err != nil {
 					return nil, fmt.Errorf("write credential file in session: %w", err)
 				}
-				credentialHostPaths[targetContainerPath] = hostPath
+				credentialHostPaths[targetContainerPath] = stagedFile{Dir: smHostPath, Name: strings.TrimPrefix(relPath, "/")}
 				continue
 			}
 
@@ -332,11 +352,16 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 			}
 
 			// We need this map for extracting updated files later
-			credentialHostPaths[targetContainerPath] = hostPath
+			credentialHostPaths[targetContainerPath] = stagedFile{Dir: credDir, Name: relPath}
 		}
 
 		// Figure out the highest-level directories to mount so that atomic renames work.
 		// Mounting individual files breaks atomic rename (rename(2) returns EXDEV).
+		// Recorded before the container exists, so whatever a crash leaves can be found again.
+		if err := writeStagingRecord(credDir, req.LeaseID, credentialHostPaths); err != nil {
+			return nil, err
+		}
+
 		mountTargets := make(map[string]bool)
 		for targetContainerPath := range req.CredentialFiles {
 			// If it was written to a SessionMount, it doesn't need its own mount target
@@ -394,7 +419,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	if err != nil {
 		return nil, err
 	}
-	withStdin := req.Stdin != nil
+	withStdin := req.Stdin != nil || req.StdinStream != nil
 	createResp, err := r.client.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config: &container.Config{
 			Image:      r.resolveImage(req.Image),
@@ -414,11 +439,27 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 		return nil, fmt.Errorf("create docker container: %w", err)
 	}
 	containerID := createResp.ID
+	var started, exited bool
 	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		defer cancel()
 		timeout := 5
-		_, _ = r.client.ContainerStop(context.Background(), containerID, client.ContainerStopOptions{Timeout: &timeout})
-		_, _ = r.client.ContainerRemove(context.Background(), containerID, client.ContainerRemoveOptions{Force: true})
+		_, _ = r.client.ContainerStop(cctx, containerID, client.ContainerStopOptions{Timeout: &timeout})
+		_, rmErr := r.client.ContainerRemove(cctx, containerID, client.ContainerRemoveOptions{Force: true})
+		if started && !exited && rmErr != nil && !r.confirmStopped(containerID) {
+			err = errors.Join(err, sandbox.ErrNotStopped)
+			keepStaged = req.LeaseID != "" // Reclaim reads them once it has stopped
+		}
 	}()
+	// interrupted is what a run that did not end by itself still returns beside its error. The
+	// container is stopped first: a login file it rewrote is only worth keeping once it is final.
+	interrupted := func(stdout, stderr string) *sandbox.CommandResult {
+		r.stopContainer(containerID, killGrace(req))
+		return &sandbox.CommandResult{
+			ExitCode: 137, Stdout: strings.TrimSpace(stdout), Stderr: strings.TrimSpace(stderr),
+			UpdatedCredentialFiles: refreshed(),
+		}
+	}
 
 	var stdinDone chan struct{}
 	if withStdin {
@@ -430,12 +471,13 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 		stdinDone = make(chan struct{})
 		go func() {
 			defer close(stdinDone)
-			writeStdin(attach.Conn, req.Stdin)
+			writeStdin(attach.Conn, req.StdinReader())
 		}()
 	}
 
+	started = true // even when the call fails: a cancelled request may still have been carried out
 	if _, err := r.client.ContainerStart(ctx, containerID, client.ContainerStartOptions{}); err != nil {
-		return nil, fmt.Errorf("start docker container: %w", err)
+		return interrupted("", ""), fmt.Errorf("start docker container: %w", err)
 	}
 
 	// Stream logs with Follow:true starting right after the container
@@ -447,10 +489,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	// concurrently with the wait means a real-time on-disk copy (via
 	// req.LogFilePath) survives up to the
 	// point of failure even when the container itself never exits cleanly.
-	grace := req.KillGrace
-	if grace <= 0 {
-		grace = sandbox.DefaultKillGrace
-	}
+	grace := killGrace(req)
 	var stallMu sync.Mutex
 	var stallReason string
 	// stop ends the run for reason: a graceful stop first, a kill after the grace. The first
@@ -466,7 +505,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	}
 	stdout, stderr, logsErrCh, logCloser, activity, loopDet, err := r.streamContainerLogs(ctx, containerID, req, func() { stop(sandbox.KillReasonOutputLimit) })
 	if err != nil {
-		return nil, err
+		return interrupted("", ""), err
 	}
 	defer logCloser()
 
@@ -491,24 +530,24 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	select {
 	case err := <-errCh:
 		if err != nil {
-			return nil, fmt.Errorf("wait for docker container: %w", err)
+			return interrupted(stdout.String(), stderr.String()), fmt.Errorf("wait for docker container: %w", err)
 		}
 	case waitResp := <-waitCh:
-		statusCode = waitResp.StatusCode
+		statusCode, exited = waitResp.StatusCode, true
 	case <-ctx.Done():
 		// A cancelled or timed-out run is stopped gracefully (SIGTERM, then SIGKILL after the
 		// grace) and torn down before returning, so the caller never sees a half-dead
-		// container. The output seen so far is returned beside the error.
-		r.stopContainer(containerID, grace)
+		// container. The output seen so far is returned beside the error, with any login the CLI
+		// refreshed: the token it replaced may be spent.
+		res := interrupted("", "")
 		select {
 		case <-logsErrCh:
 		case <-time.After(2 * time.Second):
 		}
-		return &sandbox.CommandResult{
-			ExitCode: 137, Stdout: strings.TrimSpace(stdout.String()), Stderr: strings.TrimSpace(stderr.String()),
-			OutputLimitExceeded: stdout.Exceeded() || stderr.Exceeded(),
-			OutputTruncated:     stdout.Truncated() || stderr.Truncated(),
-		}, ctx.Err()
+		res.Stdout, res.Stderr = strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String())
+		res.OutputLimitExceeded = stdout.Exceeded() || stderr.Exceeded()
+		res.OutputTruncated = stdout.Truncated() || stderr.Truncated()
+		return res, ctx.Err()
 	}
 
 	// The container has stopped; the log stream should reach EOF on its own
@@ -519,20 +558,6 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	case <-logsErrCh:
 	case <-time.After(5 * time.Second):
 	case <-ctx.Done():
-	}
-
-	var updatedCredentialFiles map[string]string
-	for targetContainerPath, hostPath := range credentialHostPaths {
-		data, err := readRegularFile(hostPath)
-		if err != nil {
-			continue
-		}
-		if string(data) != req.CredentialFiles[targetContainerPath] {
-			if updatedCredentialFiles == nil {
-				updatedCredentialFiles = make(map[string]string)
-			}
-			updatedCredentialFiles[targetContainerPath] = string(data)
-		}
 	}
 
 	stallMu.Lock()
@@ -563,7 +588,7 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 		ExitCode:               int(statusCode),
 		Stdout:                 strings.TrimSpace(stdout.String()),
 		Stderr:                 strings.TrimSpace(stderr.String()),
-		UpdatedCredentialFiles: updatedCredentialFiles,
+		UpdatedCredentialFiles: refreshed(),
 		Killed:                 killed,
 		KillReason:             killReason,
 		OutputLimitExceeded:    stdout.Exceeded() || stderr.Exceeded(),
@@ -591,13 +616,61 @@ func (r *Runtime) imageInfo(ctx context.Context, containerID, requested string) 
 	return info
 }
 
+// cleanupTimeout bounds stopping and removing a container, so a daemon that stopped answering
+// cannot hold the caller for ever.
+const cleanupTimeout = 30 * time.Second
+
+// inspectTimeout bounds one question to the daemon.
+const inspectTimeout = 5 * time.Second
+
+func killGrace(req sandbox.CommandRequest) time.Duration {
+	if req.KillGrace > 0 {
+		return req.KillGrace
+	}
+	return sandbox.DefaultKillGrace
+}
+
+// confirmStopped reports whether the daemon says the container is gone or no longer running.
+func (r *Runtime) confirmStopped(containerID string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), inspectTimeout)
+	defer cancel()
+	list, err := r.client.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("id", containerID)})
+	if err != nil {
+		return false
+	}
+	for _, c := range list.Items {
+		if !orphanState(c.State) {
+			return false
+		}
+	}
+	return true
+}
+
+// updatedCredentials returns the credential files whose content differs from what was staged.
+func updatedCredentials(req sandbox.CommandRequest, files map[string]stagedFile) map[string]string {
+	var out map[string]string
+	for target, file := range files {
+		data, err := file.read()
+		if err != nil || string(data) == req.CredentialFiles[target] {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[target] = string(data)
+	}
+	return out
+}
+
 // stopContainer asks the container to stop, waits up to grace (rounded up to whole seconds, the
 // API's resolution) and kills it if it is still running. Errors are ignored: the container may
 // already be gone, and the caller's own error is what matters.
 func (r *Runtime) stopContainer(containerID string, grace time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), grace+cleanupTimeout)
+	defer cancel()
 	seconds := int(math.Ceil(grace.Seconds()))
-	_, _ = r.client.ContainerStop(context.Background(), containerID, client.ContainerStopOptions{Timeout: &seconds})
-	_, _ = r.client.ContainerKill(context.Background(), containerID, client.ContainerKillOptions{Signal: "SIGKILL"})
+	_, _ = r.client.ContainerStop(ctx, containerID, client.ContainerStopOptions{Timeout: &seconds})
+	_, _ = r.client.ContainerKill(ctx, containerID, client.ContainerKillOptions{Signal: "SIGKILL"})
 }
 
 // streamContainerLogs attaches to containerID's log stream with Follow:true
@@ -834,22 +907,22 @@ func (r *Runtime) RunInteractive(ctx context.Context, req sandbox.CommandRequest
 // maxCredentialReadBytes bounds a credential file read back from a session directory.
 const maxCredentialReadBytes = 1 << 20
 
-// readRegularFile reads a file the sandboxed process could have modified. A process inside the
-// container controls these directories, so it can replace a credential file with a symlink to a
-// host file; reading through it would hand that host file's content to the caller as a
-// "refreshed credential". Only plain files up to maxCredentialReadBytes are read.
-func readRegularFile(p string) ([]byte, error) {
-	info, err := os.Lstat(p)
+// readRegular reads a file the sandboxed process could have modified. A process inside the
+// container controls these directories, so it can replace a credential file, or a directory above
+// it, with a symlink to a host file; reading through it would hand that host file's content to the
+// caller as a "refreshed credential". Only plain files up to maxCredentialReadBytes are read.
+func readRegular(root *os.Root, name string) ([]byte, error) {
+	info, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", p)
+		return nil, fmt.Errorf("%s is not a regular file", name)
 	}
 	if info.Size() > maxCredentialReadBytes {
-		return nil, fmt.Errorf("%s exceeds %d bytes", p, maxCredentialReadBytes)
+		return nil, fmt.Errorf("%s exceeds %d bytes", name, maxCredentialReadBytes)
 	}
-	return os.ReadFile(p)
+	return root.ReadFile(name)
 }
 
 // readOnlyMounts turns req.ReadOnlyMounts into read-only bind mounts, in a stable order.
@@ -875,6 +948,9 @@ func (r *Runtime) buildLabels(req sandbox.CommandRequest) map[string]string {
 	}
 	if req.TaskID != "" {
 		labels[LabelTaskID] = req.TaskID
+	}
+	if req.LeaseID != "" {
+		labels[LabelLease] = req.LeaseID
 	}
 	return labels
 }
@@ -965,8 +1041,8 @@ func containerWorkDir(workDir string) (string, error) {
 // writeStdin writes data to a container's attached stdin and then half-closes the connection,
 // so the process reads EOF after the last byte. Errors are ignored on purpose: the process may
 // exit without reading its input, and the run's outcome is decided by its exit status.
-func writeStdin(conn net.Conn, data []byte) {
-	_, _ = conn.Write(data)
+func writeStdin(conn net.Conn, src io.Reader) {
+	_, _ = io.Copy(conn, src)
 	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 	}

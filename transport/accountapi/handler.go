@@ -28,6 +28,8 @@ import (
 	"github.com/baby-hero-404/aicli/capture/ticket"
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/cli/builtin"
+	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/discovery"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/transport/internal/httpx"
@@ -57,6 +59,10 @@ type Config struct {
 	// where a check runs (workspace, image) and a cleanup; required with Checker.
 	Checker   account.Checker
 	CheckBase func(ctx context.Context) (run.Request, func(), error)
+	// Discovery lists and refreshes the models each account offers; nil makes GET /models and
+	// POST /accounts/{id}/discovery answer 501. DiscoverySimulated marks responses as simulated.
+	Discovery          *discovery.Service
+	DiscoverySimulated bool
 	// PTYLogin says the host mounted a login terminal (see the package comment); without it
 	// /login/ticket answers 501. Tickets defaults to an in-memory store, which is right for one
 	// replica only.
@@ -96,7 +102,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 	profiles := map[string]profile.Profile{}
 	for _, ref := range cfg.Profiles {
-		p, ok := profile.Lookup(ref)
+		p, ok := profileset.Lookup(ref)
 		if !ok || p.CredentialProvider == "" {
 			return nil, fmt.Errorf("accountapi: profile %q does not exist or has no credential provider", ref)
 		}
@@ -123,6 +129,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 	h := &Handler{cfg: cfg, log: cfg.Logger, mux: http.NewServeMux(), profiles: profiles}
 	h.mux.HandleFunc("GET /providers", h.route(h.providers))
+	h.mux.HandleFunc("GET /models", h.route(h.models))
 	h.mux.HandleFunc("GET /accounts", h.route(h.list))
 	h.mux.HandleFunc("POST /accounts", h.route(h.create))
 	h.mux.HandleFunc("POST /accounts/reorder", h.route(h.reorder))
@@ -130,6 +137,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h.mux.HandleFunc("DELETE /accounts/{id}", h.route(h.remove))
 	h.mux.HandleFunc("PUT /accounts/{id}/credentials", h.route(h.replaceCredentials))
 	h.mux.HandleFunc("POST /accounts/{id}/check", h.route(h.check))
+	h.mux.HandleFunc("POST /accounts/{id}/discovery", h.route(h.discover))
 	h.mux.HandleFunc("POST /accounts/{id}/clear-cooldown", h.route(h.clearCooldown))
 	h.mux.HandleFunc("POST /login/ticket", h.route(h.loginTicket))
 	return h, nil

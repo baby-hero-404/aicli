@@ -100,6 +100,9 @@ func (r *Runtime) Layout(req sandbox.CommandRequest) (sandbox.Layout, error) {
 	return sandbox.LayoutOf(r.inner, req)
 }
 
+// Unwrap returns the wrapped runtime (see sandbox.ReclaimerOf).
+func (r *Runtime) Unwrap() sandbox.Runtime { return r.inner }
+
 // Prewarm implements sandbox.Runtime.
 func (r *Runtime) Prewarm(ctx context.Context) error { return r.inner.Prewarm(ctx) }
 

@@ -1,3 +1,4 @@
+import type { ChoiceList } from "./routing";
 import type { ConversationEvent } from "./types";
 
 /** A Response whose body yields the given chunks, then ends (or stays open if `hold`). */
@@ -48,6 +49,27 @@ export interface FakeServerOptions {
   sendError?: { status: number; code: string; message: string };
   /** Answer GET /profiles with these; absent, it is a 404 as on an older server. */
   profiles?: { profile: string; models: string[]; efforts: string[] }[];
+  /** Answers by "METHOD /path" (without the query), before anything else. */
+  on?: Record<string, (body: unknown, url: string) => Response>;
+}
+
+/** What GET /models answers: codex with two models, claude with one of them, and agy without a list. */
+export function choiceList(generation = "1"): ChoiceList {
+  const k = (name: string) => ({ key: `${generation}:${name}`, name });
+  const model = (raw: string, id: string, tier: string, efforts: string[], more: object = {}) => ({ ...k(raw), id, rawId: raw, tier, efforts, ...more });
+  return {
+    revision: generation,
+    expiresAt: new Date(Date.now() + 900_000).toISOString(),
+    tiers: [k("medium"), k("high")],
+    efforts: [k("low"), k("high")],
+    models: [k("atlas"), k("brook")],
+    providers: [
+      { ...k("codex"), models: [model("brook", "brook", "medium", ["low"], { rawEfforts: [k("ultra")] }), model("atlas", "atlas", "high", ["low", "high"])] },
+      { ...k("claude"), stale: true, models: [model("atlas-v2", "atlas", "high", ["high"])] },
+      { ...k("agy"), unavailable: "catalog_unavailable", models: [] },
+    ],
+    fallbacks: [k("provider"), k("model")],
+  };
 }
 
 /**
@@ -68,6 +90,8 @@ export function fakeServer(opts: FakeServerOptions = {}) {
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
     calls.push({ method, url, headers, ...(body !== undefined ? { body } : {}) });
 
+    const own = opts.on?.[`${method} ${url.replace(/^\/api/, "").replace(/\?.*$/, "")}`];
+    if (own) return own(body, url);
     if (url.endsWith("/stream")) {
       streams.push({ lastEventId: headers.get("Last-Event-ID"), signal: init?.signal });
       const stream = new ReadableStream<Uint8Array>({

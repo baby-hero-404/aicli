@@ -44,7 +44,7 @@ func (c *countingAuthorizer) Authorize(ctx context.Context, p conversation.Princ
 
 func fixture(t *testing.T, name string) *sandbox.CommandResult {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "run", "stream", "agy", "testdata", name))
+	b, err := os.ReadFile(filepath.Join("..", "..", "cli", "agy", "agystream", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,17 @@
-// Command aicli-run runs one headless turn of a CLI profile in a hardened container, with the
-// invoking user's login for that CLI injected, and leaves the output and a small result file.
+// Command aicli-run serves prompts, jobs and conversations from the terminal, and runs single CLIs.
+//
+// The commands ask, run, conversation, models, policy and preferences use the accounts, tasks and rights
+// of a host configuration (--config or AICLI_CONFIG) through aicli.Client:
+//
+//	aicli-run ask --tier high "Summarize ..."
+//	aicli-run run --task repo "Fix the failing test"
+//	id=$(aicli-run conversation create --task repo) && aicli-run conversation send "$id" "Start with ..."
+//
+// They exit with 0; 2 when the request itself is wrong; and 1 when it could not be served.
+//
+// Started with flags instead of a command, aicli-run runs one headless turn of one CLI profile in a
+// hardened container, with the invoking user's login for that CLI injected, and leaves the output and a
+// small result file.
 //
 //	aicli-run --profile openai_codex --workspace /abs/ws --prompt-file prompt.md --out out/ \
 //	    [--image IMG] [--tool-version codex=0.175.0] [--timeout 30m] [--idle-timeout 5m] \
@@ -20,7 +32,7 @@
 // credential: those go through --pass-env). --network none|bridge picks the container network,
 // --model picks a model, --resume ID continues a session kept with --session-dir.
 //
-// Exit status: 0 the run succeeded; 1 the run happened but did not succeed (or could not
+// Exit status of this form: 0 the run succeeded; 1 the run happened but did not succeed (or could not
 // complete); 2 usage or pre-flight error, before any container is created.
 //
 // In the output directory: trace.log (stdout and stderr interleaved), stdout.log, stderr.log,
@@ -46,9 +58,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/baby-hero-404/aicli"
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/account/filestore"
+	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/cli/builtin"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -80,12 +95,14 @@ type deps struct {
 	getenv     func(string) (string, bool)
 	// openAccountStore opens the directory store given with --account-store.
 	openAccountStore func(dir string) (account.Store, error)
+	// newRunner replaces run.Runner under the commands that use a host configuration.
+	newRunner func(rt sandbox.Runtime) aicli.Runner
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	os.Exit(runCommand(ctx, os.Args[1:], os.Stdout, os.Stderr, deps{
+	d := deps{
 		newRuntime: newDockerRuntime,
 		home:       os.UserHomeDir,
 		commit:     buildCommit,
@@ -97,7 +114,11 @@ func main() {
 			}
 			return filestore.New(dir, nil, opts...)
 		},
-	}))
+	}
+	if name, rest, ok := findCommand(os.Args[1:]); ok {
+		os.Exit(runTerminal(ctx, name, rest, os.Stdin, os.Stdout, os.Stderr, d))
+	}
+	os.Exit(runCommand(ctx, os.Args[1:], os.Stdout, os.Stderr, d))
 }
 
 // dockerConfig is the container hardening every aicli-run container gets.
@@ -357,7 +378,7 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		return exitUsageErr
 	}
 
-	p, ok := profile.Lookup(opt.profile)
+	p, ok := profileset.Lookup(opt.profile)
 	if !ok {
 		return fail(fmt.Errorf("unknown profile %q", opt.profile))
 	}
@@ -375,8 +396,12 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		// A resume needs a machine-readable session ID even when the default
 		// command would print plain text.
 		_, adapter, _ := reg.Lookup(opt.profile)
-		if _, ok := adapter.Decoder(adapter.OutputFormat(opt.args)); !ok {
-			opt.args, err = adapter.StreamingArgs(p, opt.args)
+		if _, ok := cli.DecoderFor(adapter, opt.args); !ok {
+			st, ok := adapter.(cli.Streamer)
+			if !ok {
+				return fail(fmt.Errorf("profile %q cannot print a session ID", opt.profile))
+			}
+			opt.args, err = st.StreamingArgs(p, opt.args)
 			if err != nil {
 				return fail(err)
 			}
@@ -514,7 +539,7 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 			credentialNames = slices.Sorted(maps.Keys(l.Creds.Env))
 		}}
 		res, accountID, runErr = pool.Run(runCtx, req, pin)
-		if errors.As(runErr, &noAccount) && noAccount.Kind == account.KindAuth && opt.resume != "" {
+		if errors.As(runErr, &noAccount) && (noAccount.Kind == account.KindAuth || noAccount.Kind == account.KindUncertain) && opt.resume != "" {
 			return fail(runErr)
 		}
 	} else {
@@ -549,10 +574,10 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	var updated map[string]string
 	switch {
 	case runErr != nil && res != nil && errors.Is(runErr, account.ErrCredentialWriteBack):
-		// The CLI ran, but the refreshed login could not be kept: the account is quarantined.
+		// The CLI ran, but the refreshed login could not be kept: the account must sign in again.
 		fillFromResult(&out, res, scrub)
 		out.Success, out.ErrorKind = false, "credential_write_back"
-		out.Error = "the refreshed login could not be stored; the account is quarantined"
+		out.Error = "the refreshed login could not be stored; the account must sign in again"
 	case runErr != nil:
 		if res != nil {
 			fillFromResult(&out, res, scrub)

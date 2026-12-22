@@ -1,3 +1,4 @@
+import { Route } from "../client/routing.js";
 import { ConversationEvent } from "../client/types.js";
 /** One tool call as shown in the transcript. */
 export interface ToolView {
@@ -24,7 +25,11 @@ export interface TurnView {
   /** Failure code when status is "failed", for example "quota_exceeded". */
   failure?: string;
   retryAfterSeconds?: number;
+  /** The server's sentence about the failure. */
+  reason?: string;
   usage?: TurnUsage;
+  /** What answered, on a routed conversation. */
+  route?: Route;
 }
 /**
  * Appends an event to an ordered list. An event whose seq is not above the last one is a
@@ -37,5 +42,9 @@ export declare function buildTurns(events: readonly ConversationEvent[]): TurnVi
 export declare function runningTurn(turns: readonly TurnView[]): TurnView | undefined;
 /** True when a turn failed because the CLI session is gone: the conversation can only be read. */
 export declare function sessionExpired(turns: readonly TurnView[]): boolean;
+/** The sentence for an error kind, or undefined for a code that is none. */
+export declare function kindMessage(code: string): string | undefined;
 /** A short, user-facing sentence for a failure code. */
 export declare function failureMessage(code: string | undefined, retryAfterSeconds?: number): string;
+/** One line for a route: provider, model and effort. */
+export declare function describeRoute(r: Route): string;

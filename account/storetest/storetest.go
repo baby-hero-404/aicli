@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/account"
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 // Factory returns a new, empty store that reads time from now.
@@ -123,15 +124,26 @@ func Run(t *testing.T, newStore Factory) {
 		{"list filters and orders", listing},
 		{"acquire ranks by priority then least recently selected", ranking},
 		{"a file account gives one lease at a time", fileExclusive},
-		{"an expired lease frees the account", leaseExpiry},
+		{"an expired lease frees an API-key account", leaseExpiry},
+		{"an expired lease makes login files uncertain until a new sign-in", fileLeaseExpiry},
+		{"the holder of an expired lease on login files can still account for them", lateHolder},
+		{"a new login starts a generation that old leases cannot touch", generations},
+		{"an old lease expiring does not make a new login uncertain", oldLeaseExpiry},
 		{"renew extends a lease and fails once it is gone", renew},
 		{"model match and model cooldown", modelMatch},
 		{"NoAccountError classification", classification},
 		{"revision stays put for API-key leases", revisionStable},
 		{"SaveCredentials checks lease and revision", saveCredentials},
 		{"release records quota cooldowns", releaseQuota},
+		{"a request among logins gets no other", among},
+		{"a lease to inspect leaves the selection alone", inspect},
 		{"release quarantines only a confirmed failure of the current revision", releaseQuarantine},
-		{"a failed write-back quarantines", releaseWriteBack},
+		{"a recovery accounts for the crashed run, checks, and ends the uncertainty", recovery},
+		{"a recovery cannot skip a step", recoveryOrder},
+		{"only one recovery at a time, where the run was", recoveryClaim},
+		{"a recovery that dies can be repeated", recoveryCrash},
+		{"a new login overtakes a recovery", recoveryOvertaken},
+		{"a release that cannot vouch for login files makes them uncertain", releaseUncertain},
 		{"release with an unknown lease fails", releaseUnknown},
 		{"remove", remove},
 		{"concurrent acquire of one file account", concurrentAcquire},
@@ -153,6 +165,19 @@ func createGet(t *testing.T, f *fixture) {
 	acc, creds, err := f.s.Get(f.ctx, "a")
 	if err != nil || acc.Revision != 1 || string(creds.Files[".codex/auth.json"]) != "one" || acc.Provider != provider {
 		t.Fatalf("Get = %+v, %+v, %v", acc, creds, err)
+	}
+	both := fileCreds("one")
+	both.Env = keyCreds("k").Env
+	f.put("key", nil, keyCreds("k"))
+	f.put("both", nil, both)
+	list, err := f.s.List(f.ctx, account.Filter{})
+	if err != nil || len(list) != 3 {
+		t.Fatalf("List = %+v, %v", list, err)
+	}
+	for _, x := range append(list, f.get("a"), f.get("key"), f.get("both")) {
+		if x.FileLogin != (x.ID == "a") {
+			t.Errorf("FileLogin of %q = %v", x.ID, x.FileLogin)
+		}
 	}
 	if _, err := f.s.Put(f.ctx, account.Account{ID: "a", Provider: provider}, fileCreds("two"), account.PutCreate); !errors.Is(err, account.ErrExists) {
 		t.Errorf("duplicate create err = %v, want ErrExists", err)
@@ -329,7 +354,7 @@ func fileExclusive(t *testing.T, f *fixture) {
 }
 
 func leaseExpiry(t *testing.T, f *fixture) {
-	f.put("a", nil, fileCreds("x"))
+	f.put("k", func(a *account.Account) { a.MaxConcurrent = 1 }, keyCreds("k"))
 	l := f.mustAcquire(account.AcquireRequest{LeaseTTL: time.Minute})
 	f.clock.Advance(59 * time.Second)
 	if na := f.noAccount(account.AcquireRequest{}); !na.Busy {
@@ -340,12 +365,167 @@ func leaseExpiry(t *testing.T, f *fixture) {
 	if l2.ID == l.ID {
 		t.Error("lease ID reused")
 	}
-	if _, err := f.s.Renew(f.ctx, "a", l.ID, time.Minute); !errors.Is(err, account.ErrLeaseLost) {
-		t.Errorf("renew of an expired lease err = %v, want ErrLeaseLost", err)
+	f.leaseIsLost("k", l)
+}
+
+// leaseIsLost checks that l can do nothing any more.
+func (f *fixture) leaseIsLost(id string, l *account.Lease) {
+	f.t.Helper()
+	rev := f.get(id).Revision
+	if _, err := f.s.Renew(f.ctx, id, l.ID, time.Minute); !errors.Is(err, account.ErrLeaseLost) {
+		f.t.Errorf("renew err = %v, want ErrLeaseLost", err)
 	}
-	if _, err := f.s.SaveCredentials(f.ctx, "a", l.ID, l2.Account.Revision, account.Credentials{Files: map[string][]byte{"x": nil}}); !errors.Is(err, account.ErrLeaseLost) {
-		t.Errorf("save with an expired lease err = %v, want ErrLeaseLost", err)
+	if _, err := f.s.SaveCredentials(f.ctx, id, l.ID, rev, *fileCreds("stolen")); !errors.Is(err, account.ErrLeaseLost) {
+		f.t.Errorf("save err = %v, want ErrLeaseLost", err)
 	}
+	if err := f.s.Release(f.ctx, id, l.ID, rev, "", account.Outcome{Success: true}); !errors.Is(err, account.ErrLeaseLost) {
+		f.t.Errorf("release err = %v, want ErrLeaseLost", err)
+	}
+}
+
+func (f *fixture) replace(id string, creds *account.Credentials) error {
+	_, err := f.s.Put(f.ctx, account.Account{ID: id, Provider: provider}, creds, account.PutReplace)
+	return err
+}
+
+// isUncertain checks that the account is reported as such and never leased.
+func (f *fixture) isUncertain(id string) {
+	f.t.Helper()
+	if got := f.get(id); !got.Uncertain || got.ActiveLeases != 0 {
+		f.t.Errorf("account = %+v, want uncertain without a live lease", got)
+	}
+	list, err := f.s.List(f.ctx, account.Filter{})
+	if err != nil || len(list) == 0 || !list[0].Uncertain {
+		f.t.Errorf("List = %+v, %v", list, err)
+	}
+	for _, req := range []account.AcquireRequest{{}, {AccountID: id}} {
+		if na := f.noAccount(req); na.Busy || na.Kind != account.KindUncertain {
+			f.t.Errorf("Acquire(%+v) = %+v, want uncertain", req, na)
+		}
+	}
+}
+
+func fileLeaseExpiry(t *testing.T, f *fixture) {
+	rev := f.put("a", nil, fileCreds("x"))
+	l := f.mustAcquire(account.AcquireRequest{LeaseTTL: time.Minute})
+	if f.get("a").Uncertain {
+		t.Error("uncertain while the lease is live")
+	}
+	f.clock.Advance(time.Minute)
+	f.isUncertain("a")
+	f.clock.Advance(1000 * time.Hour)
+	f.isUncertain("a")
+
+	// Nothing but a new login ends it.
+	if _, err := f.s.Put(f.ctx, account.Account{ID: "a", Provider: provider, Revision: rev}, nil, account.PutUpdate); err != nil {
+		t.Fatal(err)
+	}
+	f.isUncertain("a")
+	if err := f.replace("a", fileCreds("x")); !errors.Is(err, account.ErrInvalidAccount) {
+		t.Errorf("storing the same files again: err = %v, want ErrInvalidAccount", err)
+	}
+	f.isUncertain("a")
+
+	// Other accounts are used meanwhile, and one that is cooling down is the better answer.
+	f.put("b", nil, keyCreds("k"))
+	lb := f.mustAcquire(account.AcquireRequest{})
+	if lb.Account.ID != "b" {
+		t.Errorf("leased %s", lb.Account.ID)
+	}
+	_ = f.s.Release(f.ctx, "b", lb.ID, lb.Account.Revision, "", account.Outcome{QuotaExceeded: true})
+	if na := f.noAccount(account.AcquireRequest{}); na.Kind != account.KindQuota {
+		t.Errorf("Acquire = %+v, want quota", na)
+	}
+
+	if err := f.replace("a", fileCreds("signed in again")); err != nil {
+		t.Fatal(err)
+	}
+	f.leaseIsLost("a", l)
+	if got := f.mustAcquire(account.AcquireRequest{AccountID: "a"}); string(got.Creds.Files[".codex/auth.json"]) != "signed in again" {
+		t.Errorf("leased %q", got.Creds.Files)
+	}
+}
+
+func lateHolder(t *testing.T, f *fixture) {
+	rev := f.put("a", nil, fileCreds("x"))
+	l := f.mustAcquire(account.AcquireRequest{LeaseTTL: time.Minute})
+	f.clock.Advance(time.Hour) // a suspended machine
+	if _, err := f.s.Renew(f.ctx, "a", l.ID, time.Minute); err != nil {
+		t.Fatalf("renew by the holder: %v", err)
+	}
+	if na := f.noAccount(account.AcquireRequest{}); !na.Busy {
+		t.Errorf("Acquire = %+v, want busy", na)
+	}
+	f.clock.Advance(time.Hour)
+	rev, err := f.s.SaveCredentials(f.ctx, "a", l.ID, rev, *fileCreds("refreshed"))
+	if err != nil {
+		t.Fatalf("save by the holder: %v", err)
+	}
+	f.isUncertain("a")
+	if err := f.s.Release(f.ctx, "a", l.ID, rev, "", account.Outcome{Success: true}); err != nil {
+		t.Fatalf("release by the holder: %v", err)
+	}
+	if got := f.mustAcquire(account.AcquireRequest{}); string(got.Creds.Files[".codex/auth.json"]) != "refreshed" {
+		t.Errorf("leased %q", got.Creds.Files)
+	}
+}
+
+func generations(t *testing.T, f *fixture) {
+	rev := f.put("a", nil, fileCreds("one"))
+	first := f.get("a").Generation
+	if first == "" {
+		t.Fatal("no generation")
+	}
+	old := f.mustAcquire(account.AcquireRequest{LeaseTTL: time.Minute})
+	rev, err := f.s.SaveCredentials(f.ctx, "a", old.ID, rev, *fileCreds("refreshed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Put(f.ctx, account.Account{ID: "a", Provider: provider, Revision: rev, Generation: "forged"}, nil, account.PutUpdate); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.get("a").Generation; got != first || old.Account.Generation != first {
+		t.Errorf("generation = %q (lease %q) after a refresh and an update, want %q", got, old.Account.Generation, first)
+	}
+	if err := f.replace("a", fileCreds("refreshed")); !errors.Is(err, account.ErrInvalidAccount) {
+		t.Errorf("replacing a lent login by itself: err = %v, want ErrInvalidAccount", err)
+	}
+	if err := f.replace("a", fileCreds("two")); err != nil {
+		t.Fatal(err)
+	}
+	now := f.get("a")
+	if now.Generation == "" || now.Generation == first {
+		t.Errorf("generation = %q after a new login, was %q", now.Generation, first)
+	}
+	// Whatever a run on the old login reports, the new one is untouched.
+	out := account.Outcome{QuotaExceeded: true, AuthInvalidConfirmed: true, CredentialWriteBackFailed: true, Uncertain: true}
+	if err := f.s.Release(f.ctx, "a", old.ID, now.Revision, "", out); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.get("a"); got.AuthInvalid || got.Uncertain || got.ActiveLeases != 0 || !got.CooldownUntil.IsZero() || got.Revision != now.Revision {
+		t.Errorf("a release on the old login changed the new one: %+v", got)
+	}
+	if err := f.s.Remove(f.ctx, "a", false); err != nil {
+		t.Fatal(err)
+	}
+	f.put("a", nil, fileCreds("three"))
+	if got := f.get("a").Generation; got == "" || got == now.Generation {
+		t.Errorf("a recreated account kept its generation %q", got)
+	}
+}
+
+// A run on a login that is replaced and then dies must not make the new login uncertain.
+func oldLeaseExpiry(t *testing.T, f *fixture) {
+	f.put("a", nil, fileCreds("one"))
+	f.mustAcquire(account.AcquireRequest{LeaseTTL: time.Minute})
+	if err := f.replace("a", fileCreds("two")); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Advance(time.Hour)
+	if f.get("a").Uncertain {
+		t.Error("the new login is uncertain")
+	}
+	f.mustAcquire(account.AcquireRequest{})
 }
 
 func renew(t *testing.T, f *fixture) {
@@ -538,14 +718,207 @@ func releaseQuarantine(t *testing.T, f *fixture) {
 	}
 }
 
-func releaseWriteBack(t *testing.T, f *fixture) {
-	rev := f.put("a", nil, fileCreds("old"))
-	l := f.mustAcquire(account.AcquireRequest{})
-	if err := f.s.Release(f.ctx, "a", l.ID, rev, "", account.Outcome{CredentialWriteBackFailed: true}); err != nil {
+var here = sandbox.Holder{Machine: "m1", Runtime: "r1"}
+
+// crash lends login files to a run at here that never reports back, and returns its lease.
+func (f *fixture) crash(id string) *account.Lease {
+	f.t.Helper()
+	f.put(id, nil, fileCreds("old"))
+	l := f.mustAcquire(account.AcquireRequest{AccountID: id, LeaseTTL: time.Minute, Holder: here})
+	f.clock.Advance(time.Hour)
+	return l
+}
+
+func (f *fixture) claim(id string) *account.Recovery {
+	f.t.Helper()
+	rec, err := f.s.ClaimRecovery(f.ctx, id, here, time.Minute)
+	if err != nil {
+		f.t.Fatalf("ClaimRecovery: %v", err)
+	}
+	return rec
+}
+
+func (f *fixture) end(id string, l *account.Lease, out account.Outcome) {
+	f.t.Helper()
+	if err := f.s.Release(f.ctx, id, l.ID, f.get(id).Revision, "", out); err != nil {
+		f.t.Fatalf("Release: %v", err)
+	}
+}
+
+func recovery(t *testing.T, f *fixture) {
+	l := f.crash("a")
+	rec := f.claim("a")
+	if len(rec.Runs) != 1 || rec.Runs[0] != l.ID || string(rec.Lease.Creds.Files[".codex/auth.json"]) != "old" {
+		t.Fatalf("recovery = %+v", rec)
+	}
+	f.leaseIsLost("a", l) // the old holder comes back too late
+	rev, err := f.s.SaveRecovered(f.ctx, "a", rec.Lease.ID, rec.Lease.Account.Revision, fileCreds("rotated"))
+	if err != nil || rev != rec.Lease.Account.Revision+1 {
+		t.Fatalf("SaveRecovered = %d, %v", rev, err)
+	}
+	if na := f.noAccount(account.AcquireRequest{}); na.Busy || na.Kind != account.KindUncertain {
+		t.Errorf("leased during the recovery: %+v", na)
+	}
+	f.end("a", rec.Lease, account.Outcome{Success: true})
+	got := f.mustAcquire(account.AcquireRequest{})
+	if got.Account.Generation != l.Account.Generation || string(got.Creds.Files[".codex/auth.json"]) != "rotated" {
+		t.Errorf("after the recovery: %+v, %q", got.Account, got.Creds.Files)
+	}
+}
+
+func recoveryOrder(t *testing.T, f *fixture) {
+	f.crash("a")
+	// The run was not accounted for, so a passed check proves nothing.
+	f.end("a", f.claim("a").Lease, account.Outcome{Success: true})
+	f.isUncertain("a")
+
+	// Accounted for, but not checked: the next recovery only has the check left to do.
+	rec := f.claim("a")
+	rev := rec.Lease.Account.Revision
+	if got, err := f.s.SaveRecovered(f.ctx, "a", rec.Lease.ID, rev, nil); err != nil || got != rev {
+		t.Fatalf("SaveRecovered without changes = %d, %v, want revision %d", got, err, rev)
+	}
+	if _, err := f.s.SaveRecovered(f.ctx, "a", rec.Lease.ID, rev+1, nil); !errors.Is(err, account.ErrRevisionConflict) {
+		t.Errorf("stale revision err = %v", err)
+	}
+	f.end("a", rec.Lease, account.Outcome{})
+	f.isUncertain("a")
+	if rec = f.claim("a"); len(rec.Runs) != 0 {
+		t.Errorf("runs = %v, want none left", rec.Runs)
+	}
+	f.end("a", rec.Lease, account.Outcome{AuthInvalidConfirmed: true})
+	if got := f.get("a"); !got.AuthInvalid || !got.Uncertain {
+		t.Errorf("after a failed check: %+v", got)
+	}
+
+	// An ordinary lease gives no right to any of this.
+	f.put("b", nil, fileCreds("x"))
+	l := f.mustAcquire(account.AcquireRequest{AccountID: "b"})
+	if _, err := f.s.SaveRecovered(f.ctx, "b", l.ID, l.Account.Revision, nil); !errors.Is(err, account.ErrLeaseLost) {
+		t.Errorf("SaveRecovered with a normal lease err = %v", err)
+	}
+	// A run that ended with its files stored needs only the check.
+	f.end("b", l, account.Outcome{Uncertain: true, FilesStored: true})
+	if rec := f.claim("b"); len(rec.Runs) != 0 {
+		t.Errorf("runs = %v, want none", rec.Runs)
+	}
+}
+
+func recoveryClaim(t *testing.T, f *fixture) {
+	f.put("fine", nil, fileCreds("x"))
+	if _, err := f.s.ClaimRecovery(f.ctx, "fine", here, time.Minute); !errors.Is(err, account.ErrNotUncertain) {
+		t.Errorf("claim of a healthy account err = %v", err)
+	}
+	if _, err := f.s.ClaimRecovery(f.ctx, "missing", here, time.Minute); !errors.Is(err, account.ErrNotFound) {
+		t.Errorf("claim of a missing account err = %v", err)
+	}
+	l := f.crash("a")
+	for _, other := range []sandbox.Holder{{}, {Machine: "m2", Runtime: "r1"}, {Machine: "m1", Runtime: "r2"}} {
+		if _, err := f.s.ClaimRecovery(f.ctx, "a", other, time.Minute); !errors.Is(err, account.ErrHeldElsewhere) {
+			t.Errorf("claim from %+v err = %v, want ErrHeldElsewhere", other, err)
+		}
+	}
+	// A refused claim changes nothing: the holder can still report back.
+	if _, err := f.s.Renew(f.ctx, "a", l.ID, time.Minute); err != nil {
+		t.Errorf("renew after refused claims: %v", err)
+	}
+	f.clock.Advance(time.Hour)
+
+	var won atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			_, err := f.s.ClaimRecovery(f.ctx, "a", here, time.Minute)
+			switch {
+			case err == nil:
+				won.Add(1)
+			case !errors.Is(err, account.ErrLeaseActive):
+				t.Errorf("losing claim err = %v, want ErrLeaseActive", err)
+			}
+		})
+	}
+	wg.Wait()
+	if won.Load() != 1 {
+		t.Errorf("%d recoveries at once, want 1", won.Load())
+	}
+
+	// Without a known holder nobody can recover the login.
+	f.put("lost", nil, fileCreds("x"))
+	f.mustAcquire(account.AcquireRequest{AccountID: "lost", LeaseTTL: time.Minute})
+	f.clock.Advance(time.Hour)
+	for _, h := range []sandbox.Holder{{}, here} {
+		if _, err := f.s.ClaimRecovery(f.ctx, "lost", h, time.Minute); !errors.Is(err, account.ErrHeldElsewhere) {
+			t.Errorf("claim of an unknown place from %+v err = %v", h, err)
+		}
+	}
+}
+
+func recoveryCrash(t *testing.T, f *fixture) {
+	l := f.crash("a")
+	first := f.claim("a")
+	f.clock.Advance(time.Hour) // it dies before it stored anything
+	f.isUncertain("a")
+	second := f.claim("a")
+	if len(second.Runs) != 1 || second.Runs[0] != l.ID {
+		t.Errorf("runs = %v, want only the original run", second.Runs)
+	}
+	f.leaseIsLost("a", first.Lease)
+	if _, err := f.s.SaveRecovered(f.ctx, "a", second.Lease.ID, second.Lease.Account.Revision, fileCreds("rotated")); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.get("a"); !got.AuthInvalid || got.Revision != rev+1 {
-		t.Errorf("after a failed write-back: %+v", got)
+	f.clock.Advance(time.Hour) // it dies during the login check, which had the files
+	third := f.claim("a")
+	if len(third.Runs) != 1 || third.Runs[0] != second.Lease.ID {
+		t.Errorf("runs = %v, want the check of the second recovery", third.Runs)
+	}
+}
+
+func recoveryOvertaken(t *testing.T, f *fixture) {
+	f.crash("a")
+	rec := f.claim("a")
+	if err := f.replace("a", fileCreds("old")); !errors.Is(err, account.ErrInvalidAccount) {
+		t.Errorf("storing the same files during a recovery err = %v", err)
+	}
+	if err := f.replace("a", fileCreds("new login")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.SaveRecovered(f.ctx, "a", rec.Lease.ID, rec.Lease.Account.Revision, fileCreds("stale")); err == nil {
+		t.Error("a recovery of the old login overwrote the new one")
+	}
+	f.end("a", rec.Lease, account.Outcome{AuthInvalidConfirmed: true})
+	if got := f.mustAcquire(account.AcquireRequest{}); string(got.Creds.Files[".codex/auth.json"]) != "new login" || got.Account.AuthInvalid {
+		t.Errorf("the new login was changed: %+v %q", got.Account, got.Creds.Files)
+	}
+}
+
+func releaseUncertain(t *testing.T, f *fixture) {
+	for name, out := range map[string]account.Outcome{
+		"write-back failed": {Success: true, CredentialWriteBackFailed: true},
+		"not stopped":       {Uncertain: true},
+	} {
+		rev := f.put("a", nil, fileCreds("old"))
+		l := f.mustAcquire(account.AcquireRequest{})
+		if err := f.s.Release(f.ctx, "a", l.ID, rev, "", out); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		f.isUncertain("a")
+		f.leaseIsLost("a", l)
+		// It holds no live lease, so it can be removed without force.
+		if err := f.s.Remove(f.ctx, "a", false); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		// An API key cannot be spent, so the same outcome leaves it usable.
+		rev = f.put("a", nil, keyCreds("k"))
+		l = f.mustAcquire(account.AcquireRequest{})
+		if err := f.s.Release(f.ctx, "a", l.ID, rev, "", out); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := f.get("a"); got.Uncertain || got.AuthInvalid || got.ActiveLeases != 0 {
+			t.Errorf("%s: API-key account = %+v", name, got)
+		}
+		if err := f.s.Remove(f.ctx, "a", false); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -726,5 +1099,52 @@ func routing(t *testing.T, f *fixture) {
 	}
 	if l := f.mustAcquire(account.AcquireRequest{Prefer: "missing"}); l.Account.ID != "g1" {
 		t.Errorf("no subject, unknown preference: got %s, want g1 (priority order unchanged)", l.Account.ID)
+	}
+}
+
+func inspect(t *testing.T, f *fixture) {
+	f.put("a", nil, fileCreds("t"))
+	l := f.mustAcquire(account.AcquireRequest{Provider: provider})
+	until := f.clock.Now().Add(time.Hour)
+	if err := f.s.Release(f.ctx, "a", l.ID, l.Account.Revision, "", account.Outcome{QuotaExceeded: true, CooldownUntil: until}); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Advance(time.Minute)
+	before := f.get("a")
+	req := account.AcquireRequest{Provider: provider, AccountID: "a", Inspect: true}
+	l = f.mustAcquire(req) // a cooldown is a reason to look, not one to wait
+	var none *account.NoAccountError
+	if _, err := f.s.Acquire(f.ctx, req); !errors.As(err, &none) || !none.Busy {
+		t.Errorf("a second lease = %v, want busy", err)
+	}
+	if err := f.s.Release(f.ctx, "a", l.ID, l.Account.Revision, "", account.Outcome{}); err != nil {
+		t.Fatal(err)
+	}
+	after := f.get("a")
+	if !after.LastSelectedAt.Equal(before.LastSelectedAt) || !after.CooldownUntil.Equal(until) || after.Revision != before.Revision {
+		t.Errorf("after = %+v, before = %+v", after, before)
+	}
+}
+
+func among(t *testing.T, f *fixture) {
+	f.put("a", nil, fileCreds("t"))
+	f.put("b", nil, fileCreds("t"))
+	login := func(id string) account.Login { return account.Login{AccountID: id, Generation: f.get(id).Generation} }
+	old := login("a")
+	req := account.AcquireRequest{Provider: provider, Among: []account.Login{login("b")}}
+	if l := f.mustAcquire(req); l.Account.ID != "b" {
+		t.Errorf("leased %s", l.Account.ID)
+	}
+	var none *account.NoAccountError
+	if _, err := f.s.Acquire(f.ctx, req); !errors.As(err, &none) || !none.Busy {
+		t.Errorf("while a is free: %v, want busy", err)
+	}
+	if _, err := f.s.Put(f.ctx, account.Account{ID: "a", Provider: provider, Profile: "some_profile"}, fileCreds("t2"), account.PutReplace); err != nil {
+		t.Fatal(err)
+	}
+	for name, logins := range map[string][]account.Login{"an earlier sign-in": {old}, "none": {}} {
+		if _, err := f.s.Acquire(f.ctx, account.AcquireRequest{Provider: provider, Among: logins}); !errors.As(err, &none) || none.Busy || none.Kind != account.KindAuth {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

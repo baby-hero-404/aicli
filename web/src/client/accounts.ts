@@ -24,7 +24,7 @@ export interface Provider {
 }
 
 export type AccountScope = "private" | "group" | "global";
-export type AccountState = "ok" | "busy" | "cooldown" | "auth_invalid" | "disabled" | "corrupt";
+export type AccountState = "ok" | "busy" | "cooldown" | "auth_invalid" | "uncertain" | "disabled" | "corrupt";
 
 /** An account as the server shows it. Fields marked "manage" are present only when canManage. */
 export interface Account {
@@ -85,12 +85,74 @@ export interface AccountPatch {
   groups?: string[];
 }
 
-export type CheckStatus = "ok" | "auth_invalid" | "error" | "busy" | "disabled";
+export type CheckStatus = "ok" | "auth_invalid" | "uncertain" | "error" | "busy" | "disabled";
+
+/** A model entry from a live or static catalog. Names and aliases are untrusted plain text. */
+export interface CatalogModel {
+  id: string;
+  name?: string;
+  aliases?: string[];
+  /** Canonical effort scale → CLI spelling. */
+  efforts?: Record<string, string>;
+  /** CLI's own effort levels when reported. */
+  rawEfforts?: string[];
+  defaultEffort?: string;
+  contextWindow?: number;
+  inputTypes?: string[];
+  tier?: string;
+  pending?: boolean;
+  restricted?: boolean;
+  routable: boolean;
+  movedAliases?: string[];
+}
+
+/** A model entry from an unverified/weak observation (diagnostic only, never used for routing). */
+export interface WeakCatalogModel {
+  id: string;
+  name?: string;
+  aliases?: string[];
+  rawEfforts?: string[];
+  defaultEffort?: string;
+  contextWindow?: number;
+  inputTypes?: string[];
+}
+
+export interface WeakModelCatalog {
+  at: string;
+  source: string;
+  models: WeakCatalogModel[];
+}
+
+/** Stored model catalog of one account returned by GET /models and POST /accounts/{id}/discovery. */
+export interface ModelCatalog {
+  accountId: string;
+  provider?: string;
+  cli?: string;
+  version?: string;
+  source?: string;
+  simulated?: boolean;
+  available: boolean;
+  stale?: boolean;
+  aliasOnly?: boolean;
+  liveAt?: string;
+  expiresAt?: string;
+  lastAttempt?: string;
+  lastError?: string;
+  weak?: WeakModelCatalog;
+  models: CatalogModel[];
+}
+
+export interface ModelCatalogList {
+  items: ModelCatalog[];
+  simulated?: boolean;
+}
 
 export interface AccountsClient {
   readonly options: Readonly<ClientOptions>;
   providers(signal?: AbortSignal): Promise<Provider[]>;
   list(signal?: AbortSignal): Promise<AccountList>;
+  models(signal?: AbortSignal): Promise<ModelCatalogList>;
+  refreshModels(id: string, signal?: AbortSignal): Promise<ModelCatalog>;
   create(input: { profile: string } & AccountFields & AccountLogin, signal?: AbortSignal): Promise<Account>;
   update(id: string, patch: AccountPatch, signal?: AbortSignal): Promise<Account>;
   /** A re-login by import or API key; it clears a quarantine. */
@@ -119,6 +181,9 @@ export function createAccountsClient(options: ClientOptions): AccountsClient {
     options,
     providers: async (signal) => (await json<{ items: Provider[] }>("/providers", get(signal))).data.items,
     list: async (signal) => (await json<AccountList>("/accounts", get(signal))).data,
+    models: async (signal) => (await json<ModelCatalogList>("/models", get(signal))).data,
+    refreshModels: async (id, signal) =>
+      (await json<ModelCatalog>(`/accounts/${enc(id)}/discovery`, { method: "POST", ...sig(signal) })).data,
     create: async (input, signal) => (await json<Account>("/accounts", post(input, signal))).data,
     update: async (id, patch, signal) => (await json<Account>(`/accounts/${enc(id)}`, withBody("PATCH", patch, signal))).data,
     replaceCredentials: async (id, login, signal) =>

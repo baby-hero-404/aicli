@@ -1,10 +1,19 @@
-/** Public types of the conversation API. They mirror the JSON the server sends. */
+import { Route } from "./routing.js";
 export type EventKind = "user.message" | "turn.started" | "assistant.text" | "tool.use" | "tool.result" | "turn.completed" | "turn.failed" | "turn.cancelled";
 export type TurnStatus = "running" | "completed" | "failed" | "cancelled";
 export interface Conversation {
   id: string;
   title?: string;
-  profile: string;
+  /** The fixed CLI profile; absent on a conversation that has a route instead. */
+  profile?: string;
+  /** What a routed conversation works on. */
+  task?: string;
+  /** What the next message uses if it names nothing. Lists leave it out. */
+  route?: Route;
+  /** The provider that the next message goes to, after a switch was asked for. */
+  switchTo?: string;
+  /** What messages may not choose: "model", "effort". */
+  locks?: string[];
   /** The conversation's default model and effort; absent means the CLI's own default. */
   model?: string;
   effort?: string;
@@ -20,6 +29,10 @@ export interface Turn {
   status: TurnStatus;
   startedAt: string;
   finishedAt?: string;
+  /** For a message that was sent before: what became of it. */
+  failure?: string;
+  reason?: string;
+  route?: Route;
 }
 export interface ToolInfo {
   name: string;
@@ -37,7 +50,8 @@ export interface ConversationEvent {
   tool?: ToolInfo;
   /**
    * For turn.failed: `failure` (for example "quota_exceeded") and, when known, `retry_after_seconds`.
-   * On the final event of a turn run on a pooled account: `account_id`.
+   * On the final event of a turn run on a pooled account: `account_id`; of a routed one: `reason`,
+   * `provider`, `model`, `raw_model`, `tier`, `effort`.
    */
   meta?: Record<string, string>;
 }
@@ -71,5 +85,7 @@ export interface ClientOptions {
 export declare class ApiError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string);
+  /** When trying again may help, if the server said so. */
+  readonly retryAfterSeconds?: number;
+  constructor(status: number, code: string, message: string, retryAfterSeconds?: number);
 }

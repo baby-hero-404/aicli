@@ -9,20 +9,39 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli"
+	"github.com/baby-hero-404/aicli/cli/claude/claudemodels"
+	"github.com/baby-hero-404/aicli/cli/claude/claudestream"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/rules"
 	"github.com/baby-hero-404/aicli/run/stream"
-	claudedec "github.com/baby-hero-404/aicli/run/stream/claude"
 	"github.com/baby-hero-404/aicli/toolchain"
 )
 
-// Adapter implements cli.Adapter for claude. The zero value is ready to use.
-type Adapter struct{ cli.Base }
+// Adapter is the cli.Adapter for claude. The zero value is ready to use.
+type Adapter struct{}
 
-var _ cli.Adapter = Adapter{}
+var (
+	_ cli.Adapter         = Adapter{}
+	_ cli.ModelSelector   = Adapter{}
+	_ cli.EffortSelector  = Adapter{}
+	_ cli.Streamer        = Adapter{}
+	_ cli.OutputDecoder   = Adapter{}
+	_ cli.Resumer         = Adapter{}
+	_ cli.QuotaClassifier = Adapter{}
+	_ cli.AuthClassifier  = Adapter{}
+	_ cli.Installer       = Adapter{}
+	_ cli.StdinPrompter   = Adapter{}
+	_ cli.WarmStarter     = Adapter{}
+	_ cli.SchemaDeliverer = Adapter{}
+	_ cli.Evidencer       = Adapter{}
+	_ cli.ModelLister     = Adapter{}
+)
 
 // Name implements cli.Adapter.
 func (Adapter) Name() string { return "claude" }
+
+// ParseVersion implements cli.Adapter.
+func (Adapter) ParseVersion(out []byte) (string, bool) { return cli.FirstVersion(out) }
 
 // OutputFormat implements cli.Adapter.
 func (Adapter) OutputFormat(args []string) cli.Format {
@@ -38,12 +57,12 @@ func (Adapter) OutputFormat(args []string) cli.Format {
 // Decoder accepts both the single result object and the event stream.
 func (Adapter) Decoder(f cli.Format) (stream.Decoder, bool) {
 	if f == cli.FormatJSONL || f == cli.FormatJSON {
-		return &claudedec.Decoder{Summary: f == cli.FormatJSON}, true
+		return &claudestream.Decoder{Summary: f == cli.FormatJSON}, true
 	}
 	return nil, false
 }
 
-// StreamingArgs implements cli.Adapter.
+// StreamingArgs implements cli.Streamer.
 func (Adapter) StreamingArgs(p profile.Profile, args []string) ([]string, error) {
 	if len(p.StreamArgs) == 0 {
 		return nil, cli.ErrUnsupported
@@ -51,7 +70,7 @@ func (Adapter) StreamingArgs(p profile.Profile, args []string) ([]string, error)
 	return cli.ReplaceFlagPair(args, "--output-format", p.StreamArgs), nil
 }
 
-// WithOutputSchema implements cli.Adapter: the flag and its value, wherever the arguments allow;
+// WithOutputSchema implements cli.SchemaDeliverer: the flag and its value, wherever the arguments allow;
 // appended when absent.
 func (Adapter) WithOutputSchema(p profile.Profile, args []string, schema string) ([]string, error) {
 	if p.OutputSchemaFlag == "" {
@@ -60,33 +79,31 @@ func (Adapter) WithOutputSchema(p profile.Profile, args []string, schema string)
 	return cli.ReplaceFlagPair(args, p.OutputSchemaFlag, []string{p.OutputSchemaFlag, schema}), nil
 }
 
-// WithModel implements cli.Adapter: --model accepts an alias or a full model ID.
+// WithModel implements cli.ModelSelector: --model accepts an alias or a full model ID.
 func (Adapter) WithModel(args []string, model string) ([]string, error) {
 	return cli.ReplaceFlagPair(args, "--model", []string{"--model", model}), nil
 }
 
-// WithEffort implements cli.Adapter.
+// WithEffort implements cli.EffortSelector.
 func (Adapter) WithEffort(args []string, effort string) ([]string, error) {
 	return cli.ReplaceFlagPair(args, "--effort", []string{"--effort", effort}), nil
 }
 
-// Capabilities implements cli.Adapter. The levels are the ones every effort-capable claude
+// Efforts implements cli.EffortSelector. The levels are the ones every effort-capable claude
 // model accepts (docs/cli/claude.md).
-func (Adapter) Capabilities() cli.Capabilities {
-	return cli.Capabilities{Model: true, Efforts: []string{"low", "medium", "high"}}
-}
+func (Adapter) Efforts() []string { return []string{"low", "medium", "high"} }
 
-// ResumeInvocation implements cli.Adapter.
+// ResumeInvocation implements cli.Resumer.
 func (Adapter) ResumeInvocation(args []string, sessionID string) ([]string, error) {
 	return append(slices.Clone(args), "--resume", sessionID), nil
 }
 
-// StdinPrompt implements cli.Adapter. On the no-tools profile the prompt reaches claude on
+// StdinPrompt implements cli.StdinPrompter. On the no-tools profile the prompt reaches claude on
 // stdin, so the argument that points it at a prompt file is dropped (-p is the boolean print
 // flag and stays).
-func (a Adapter) StdinPrompt(ref string, p profile.Profile, args []string, prompt string) ([]string, []byte, error) {
+func (Adapter) StdinPrompt(ref string, p profile.Profile, args []string, prompt string) ([]string, []byte, error) {
 	if ref != "claude_code_notools" {
-		return a.Base.StdinPrompt(ref, p, args, prompt)
+		return slices.Clone(args), []byte(prompt), nil
 	}
 	out := make([]string, 0, len(args))
 	for _, arg := range args {
@@ -97,7 +114,7 @@ func (a Adapter) StdinPrompt(ref string, p profile.Profile, args []string, promp
 	return out, []byte(prompt), nil
 }
 
-// EncodeTurn implements cli.Adapter. Pinned by the contract test in run/stream.
+// EncodeTurn implements cli.WarmStarter. Pinned by the contract test in run/stream.
 func (Adapter) EncodeTurn(prompt string) ([]byte, error) {
 	return json.Marshal(map[string]any{
 		"type": "user",
@@ -108,7 +125,7 @@ func (Adapter) EncodeTurn(prompt string) ([]byte, error) {
 	})
 }
 
-// ResultLine implements cli.Adapter.
+// ResultLine implements cli.WarmStarter.
 func (Adapter) ResultLine(line []byte) bool {
 	var top struct {
 		Type string `json:"type"`
@@ -122,7 +139,7 @@ var quotaPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)rate limit`),
 }
 
-// DetectQuota implements cli.Adapter. Example reset: "Resets 12:10pm (UTC)".
+// DetectQuota implements cli.QuotaClassifier. Example reset: "Resets 12:10pm (UTC)".
 func (Adapter) DetectQuota(combined string, _ int) (bool, time.Duration) {
 	if !rules.MatchAny(quotaPatterns, combined) {
 		return false, 0
@@ -141,13 +158,35 @@ var authPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)"loggedIn"\s*:\s*false`),
 }
 
-// DetectAuthInvalid implements cli.Adapter.
+// DetectAuthInvalid implements cli.AuthClassifier.
 func (Adapter) DetectAuthInvalid(window string) bool { return rules.MatchAny(authPatterns, window) }
 
-// Tool implements cli.Adapter.
-func (Adapter) Tool() (toolchain.ToolSpec, bool) {
+// ModelEvidence implements cli.ModelLister. No version is recorded yet: claude 2.1.348 prints the
+// same kind of list with no login at all.
+func (Adapter) ModelEvidence(string) cli.ModelEvidence { return cli.ModelEvidence{} }
+
+// ModelProbe implements cli.ModelLister: the initialize control request, without a user turn.
+func (Adapter) ModelProbe(version string, _ int) cli.ModelProbe {
+	return cli.ModelProbe{Args: claudemodels.Args(), Dialogue: claudemodels.New(version, claudemodels.Signals{})}
+}
+
+// Tool implements cli.Installer.
+func (Adapter) Tool() toolchain.ToolSpec {
 	return toolchain.ToolSpec{
 		Name: "claude", Binary: "claude", NPMPackage: "@anthropic-ai/claude-code", Postinstall: "install.cjs",
 		Env: map[string]string{"DISABLE_AUTOUPDATER": "1"},
-	}, true
+	}
+}
+
+// Evidence implements cli.Evidencer: the runs of 2026-12-19 and 2026-12-20 (docs/agents.md and
+// docs/openspecs/aicli-v0.4/tasks.md), all with a file login. The text profile runs on the version it is
+// pinned to alone, whatever else is recorded here.
+func (Adapter) Evidence(profileRef, version string) cli.Evidence {
+	switch {
+	case profileRef == "claude_code_notools" && (version == "2.1.348" || version == "2.1.353"):
+		return cli.Evidence{Text: true}
+	case profileRef == "claude_code" && version == "2.1.353":
+		return cli.Evidence{Agent: true, Stream: true, Schema: true}
+	}
+	return cli.Evidence{}
 }

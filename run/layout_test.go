@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/sandbox"
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
 )
@@ -173,7 +173,7 @@ func TestPreflight_ProfileMarker(t *testing.T) {
 // A no-tools profile is stateless: a resume ID, a session directory or session mounts would
 // carry conversation state (and a login) between runs, so Run refuses them before any process.
 func TestRun_NoToolsProfileRejectsSessionState(t *testing.T) {
-	p, _ := profile.Lookup("claude_code_notools")
+	p, _ := profileset.Lookup("claude_code_notools")
 	for name, mutate := range map[string]func(*Request){
 		"resume id":      func(r *Request) { r.ResumeSessionID = "s1" },
 		"session dir":    func(r *Request) { r.SessionDir = t.TempDir() },

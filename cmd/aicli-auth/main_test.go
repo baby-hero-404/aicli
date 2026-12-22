@@ -502,17 +502,17 @@ func TestWithTheFileStore(t *testing.T) {
 	if code := do(apiKey, "add-key", "--profile", "claude_code", "--id", "k"); code != exitOK {
 		t.Fatalf("exit = %d: %s", code, errOut.String())
 	}
-	if err := os.WriteFile(filepath.Join(dir, "broken.json"), []byte("{"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "broken.account"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := do("", "list"); code != exitOK || !strings.Contains(out.String(), "broken") || !strings.Contains(out.String(), "corrupt") {
 		t.Errorf("list: exit %d\n%s", code, out.String())
 	}
-	raw, _ := os.ReadFile(filepath.Join(dir, "k.json"))
+	raw, _ := os.ReadFile(filepath.Join(dir, "k.account"))
 	if !strings.Contains(string(raw), apiKey) {
 		t.Error("the record does not hold the key (it is stored unencrypted, see docs)")
 	}
-	if info, _ := os.Stat(filepath.Join(dir, "k.json")); info.Mode().Perm() != 0o600 {
+	if info, _ := os.Stat(filepath.Join(dir, "k.account")); info.Mode().Perm() != 0o600 {
 		t.Errorf("record mode = %v", info.Mode())
 	}
 	if code := do("", "remove", "--id", "broken"); code != exitOK {
@@ -527,7 +527,7 @@ func TestDefaultStoreIsUnderHome(t *testing.T) {
 	d := r.deps()
 	d.openStore = func(dir string) (account.Store, error) { got = dir; return r.store, nil }
 	runCommand(context.Background(), []string{"list"}, strings.NewReader(""), &r.out, &r.errOut, d)
-	if want := filepath.Join(r.home, ".aicli", "accounts"); got != want {
+	if want := filepath.Join(r.home, ".aicli", "v2", "accounts"); got != want {
 		t.Errorf("default store = %q, want %q", got, want)
 	}
 	d.getenv = func(k string) string {
@@ -590,14 +590,14 @@ func TestEncryptCommand(t *testing.T) {
 	if code := do("", "encrypt"); code != exitUsageErr || !strings.Contains(errOut.String(), filestore.PassphraseFileEnv) {
 		t.Errorf("without a passphrase file: exit %d, %q", code, errOut.String())
 	}
-	if raw, _ := os.ReadFile(filepath.Join(dir, "k.json")); !strings.Contains(string(raw), apiKey) {
+	if raw, _ := os.ReadFile(filepath.Join(dir, "k.account")); !strings.Contains(string(raw), apiKey) {
 		t.Fatal("a refused encrypt changed the record")
 	}
 	t.Setenv(filestore.PassphraseFileEnv, pass)
 	if code := do("", "encrypt"); code != exitOK || !strings.Contains(out.String(), "encrypted 1 record") {
 		t.Fatalf("encrypt: exit %d, %q, %q", code, out.String(), errOut.String())
 	}
-	if raw, _ := os.ReadFile(filepath.Join(dir, "k.json")); strings.Contains(string(raw), apiKey) || !strings.HasPrefix(string(raw), "AICLIENC1\n") {
+	if raw, _ := os.ReadFile(filepath.Join(dir, "k.account")); strings.Contains(string(raw), apiKey) || !strings.HasPrefix(string(raw), "AICLIENC1\n") {
 		t.Error("the record is not encrypted")
 	}
 	if code := do("", "list"); code != exitOK || !strings.Contains(out.String(), "k ") {
@@ -650,5 +650,31 @@ func TestAccessFlagsAndSet(t *testing.T) {
 		if !strings.Contains(r.out.String(), want) {
 			t.Errorf("list lacks %q:\n%s", want, r.out.String())
 		}
+	}
+}
+
+// A login that a crashed run held is shown as uncertain and is not checked.
+func TestUncertainAccount(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	acc := account.Account{ID: "a", Provider: "cli:codex", Profile: "openai_codex"}
+	if _, err := r.store.Put(ctx, acc, &account.Credentials{Files: map[string][]byte{".codex/auth.json": []byte(loginFile)}}, account.PutCreate); err != nil {
+		t.Fatal(err)
+	}
+	l, err := r.store.Acquire(ctx, account.AcquireRequest{Provider: "cli:codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.Release(ctx, "a", l.ID, l.Account.Revision, "", account.Outcome{Uncertain: true}); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.run("list"); code != exitOK || !strings.Contains(r.out.String(), "uncertain") {
+		t.Errorf("list: exit %d, out %q", code, r.out.String())
+	}
+	if code := r.run("check", "--id", "a"); code != exitFail || strings.TrimSpace(r.out.String()) != "uncertain" {
+		t.Errorf("check: exit %d, out %q", code, r.out.String())
+	}
+	if len(r.rt.Requests()) != 0 {
+		t.Error("the check ran on an uncertain login")
 	}
 }

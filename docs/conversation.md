@@ -13,6 +13,9 @@ Browser ── @aicli/ui ──HTTP/SSE──► transport/httpapi ──► con
 Supported CLI today: Antigravity (`antigravity`, `antigravity_notools`). Other profiles cannot
 stream yet and are rejected at start-up.
 
+This guide covers conversations with a fixed profile. For conversations that choose a provider, model and
+login, and can move between them, let `aicli.Client` set up the service: see [routing.md](routing.md#conversations).
+
 ## What you implement
 
 | Interface | Job | Notes |
@@ -20,7 +23,7 @@ stream yet and are rejected at start-up.
 | `Authenticate(*http.Request) (Principal, error)` | Who is calling | Cookie, bearer token, anything. The principal is an opaque string. |
 | `conversation.Authorizer` | May this principal do this action on this conversation? | Default denies everything. `conversation.OwnerOnly{}` allows each principal its own conversations. |
 | `conversation.Resolver` | How a turn runs: workspace, image, credentials, session directory | Built from server-side state only. `SaveCredentials` receives tokens the CLI refreshed. |
-| `conversation.Store` | Durable state | Run `storetest.Run` against it. `conversation/memstore` is a reference. |
+| `conversation.Store` | Durable state | Run `storetest.Run` against it. `conversation/memstore` is a reference; `conversation/filestore` serves one machine. |
 
 ### Store requirements
 

@@ -66,6 +66,8 @@ function buildTurns(events) {
 				t.status = "completed";
 				const usage = parseUsage(e.meta);
 				if (usage) t.usage = usage;
+				const route = parseRoute(e.meta);
+				if (route) t.route = route;
 				break;
 			}
 			case "turn.cancelled":
@@ -74,6 +76,7 @@ function buildTurns(events) {
 			case "turn.failed": {
 				t.status = "failed";
 				if (e.meta?.failure) t.failure = e.meta.failure;
+				if (e.meta?.reason) t.reason = e.meta.reason;
 				const secs = Number(e.meta?.retry_after_seconds);
 				if (Number.isFinite(secs) && secs > 0) t.retryAfterSeconds = secs;
 				break;
@@ -90,17 +93,61 @@ function runningTurn(turns) {
 function sessionExpired(turns) {
 	return turns.some((t) => t.failure === "session_expired");
 }
+/** Sentences for the error kinds of a server that chooses routes; the same whether a request or a turn failed. */
+const KINDS = {
+	choice_expired: "The available models have changed. Check your choice and send again.",
+	selection_conflict: "These choices do not go together. Change one of them.",
+	no_eligible_route: "Nothing that you may use matches these choices.",
+	unsupported_capability: "The chosen provider cannot do this. Choose another one.",
+	unsupported_effort: "The chosen model does not have this effort level.",
+	model_unavailable: "The chosen model is not available any more. Choose another one.",
+	login_unavailable: "No AI account you may use has a working login. Add one or ask an administrator.",
+	attempts_exhausted: "Several accounts were tried and none could answer.",
+	busy: "All accounts are in use right now. Try again in a moment.",
+	catalog_unavailable: "There is no usable list of models yet. Refresh the models of an account, then try again.",
+	summary_unavailable: "The conversation could not be summarized, so it was not moved.",
+	transfer_refused: "This conversation cannot be moved safely. It stays where it is.",
+	auth_failed: "The AI account needs to sign in again.",
+	cli_failed: "The AI tool failed. Its output is not shown here.",
+	output_limit: "The answer was too long and was stopped.",
+	timeout: "It took too long and was stopped.",
+	conflict: "Something changed in the meantime. Reload and try again."
+};
+/** The sentence for an error kind, or undefined for a code that is none. */
+function kindMessage(code) {
+	return Object.hasOwn(KINDS, code) ? KINDS[code] : void 0;
+}
 /** A short, user-facing sentence for a failure code. */
 function failureMessage(code, retryAfterSeconds) {
 	switch (code) {
+		case "quota_exhausted":
 		case "quota_exceeded": return retryAfterSeconds ? `The AI usage quota is used up. It should be available again in about ${formatDuration(retryAfterSeconds)}.` : "The AI usage quota is used up.";
 		case "auth_invalid": return "The AI account needs to sign in again.";
 		case "awaiting_input": return "The assistant stopped to ask a question that cannot be answered here. Try rephrasing your request.";
 		case "session_expired": return "This conversation can no longer be continued. You can still read and export it.";
 		case "interrupted": return "The turn was interrupted. Send your message again.";
 		case "no_account": return "No AI account you may use has a working login. Add one or ask an administrator.";
-		default: return "The run failed.";
+		default: return code && kindMessage(code) || "The run failed.";
 	}
+}
+/** One line for a route: provider, model and effort. */
+function describeRoute(r) {
+	return [
+		r.provider,
+		r.model && r.model !== r.rawModel ? `${r.model} (${r.rawModel})` : r.rawModel,
+		r.effort || r.rawEffort
+	].filter(Boolean).join(" · ");
+}
+function parseRoute(meta) {
+	if (!meta?.provider || !meta.raw_model) return void 0;
+	return {
+		provider: meta.provider,
+		rawModel: meta.raw_model,
+		...meta.model ? { model: meta.model } : {},
+		...meta.tier ? { tier: meta.tier } : {},
+		...meta.effort ? { rawEffort: meta.effort } : {},
+		...meta.reported_model ? { reportedModel: meta.reported_model } : {}
+	};
 }
 function parseUsage(meta) {
 	if (!meta) return void 0;
@@ -125,4 +172,4 @@ function formatDuration(seconds) {
 	if (seconds < 5400) return `${Math.round(seconds / 60)} minutes`;
 	return `${Math.round(seconds / 3600)} hours`;
 }
-export { addEvent, buildTurns, failureMessage, runningTurn, sessionExpired };
+export { addEvent, buildTurns, describeRoute, failureMessage, kindMessage, runningTurn, sessionExpired };

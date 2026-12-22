@@ -3,7 +3,7 @@
 // still works, and enables, disables or removes accounts. It never prints a credential, and it
 // never reads or writes the invoking user's own HOME logins.
 //
-//	aicli-auth [--store DIR] <command> [flags]
+//	aicli-auth [--store DIR] [--models DIR] <command> [flags]
 //
 // Commands:
 //
@@ -27,9 +27,13 @@
 // Account flags: --priority N (lower first), --models a,b (empty: any), --max-concurrent N,
 // --owner U, --scope private|group|global (default global), --groups a,b, --label L.
 //
-// The store is a directory (default $HOME/.aicli/accounts, or AICLI_ACCOUNT_STORE, or --store),
+// The store is a directory (default $HOME/.aicli/v2/accounts, or AICLI_ACCOUNT_STORE, or --store),
 // readable by this user only. Its files are encrypted when AICLI_ACCOUNT_PASSPHRASE_FILE names a
 // passphrase file (see "encrypt"); without it they are protected by permissions only.
+//
+// --models DIR (or AICLI_MODEL_CACHE) names the model lists that go with the store: the "models"
+// directory in the state directory of an aicli-run configuration. A sign-in then starts a new list and a
+// removal deletes the old one. Without it a new login is not offered the configuration's static_models.
 //
 // Exit status: 0 success; 1 the command ran and failed (including a login that does not work);
 // 2 usage error or an unknown account, before anything was changed.
@@ -50,6 +54,9 @@ import (
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/account/filestore"
 	"github.com/baby-hero-404/aicli/cli/builtin"
+	"github.com/baby-hero-404/aicli/discovery"
+	modelstore "github.com/baby-hero-404/aicli/discovery/filestore"
+	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
 	dockerrt "github.com/baby-hero-404/aicli/sandbox/docker"
 	"github.com/baby-hero-404/aicli/toolchain"
@@ -136,6 +143,7 @@ func dispatch(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 	fs := flag.NewFlagSet("aicli-auth", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	storeDir := fs.String("store", "", "account store directory")
+	models := fs.String("models", d.getenv("AICLI_MODEL_CACHE"), "directory of the model lists")
 	if err := fs.Parse(args); err != nil {
 		return usagef("%v", err)
 	}
@@ -154,13 +162,16 @@ func dispatch(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 		if err != nil {
 			return usagef("find HOME for the default store: %v", err)
 		}
-		dir = filepath.Join(home, ".aicli", "accounts")
+		dir = filepath.Join(home, ".aicli", "v2", "accounts")
 	}
 	if !filepath.IsAbs(dir) {
 		return usagef("the store directory must be an absolute path")
 	}
+	if *models != "" && !filepath.IsAbs(*models) {
+		return usagef("the directory of the model lists must be an absolute path")
+	}
 
-	c := &cmdEnv{ctx: ctx, in: in, out: stdout, errOut: stderr, d: d, dir: dir}
+	c := &cmdEnv{ctx: ctx, in: in, out: stdout, errOut: stderr, d: d, dir: dir, models: *models}
 	switch cmd {
 	case "login":
 		return c.login(cmdArgs)
@@ -194,7 +205,7 @@ type cmdEnv struct {
 	in          io.Reader
 	out, errOut io.Writer
 	d           deps
-	dir         string
+	dir, models string
 	store       account.Store
 }
 
@@ -206,6 +217,18 @@ func (c *cmdEnv) open() (account.Store, error) {
 	s, err := c.d.openStore(c.dir)
 	if err != nil {
 		return nil, fmt.Errorf("open the account store: %w", err)
+	}
+	if c.models != "" {
+		cache, err := modelstore.New(c.models)
+		if err != nil {
+			return nil, err
+		}
+		// Nothing here asks a CLI, so the runner needs no runtime.
+		svc, err := discovery.New(discovery.Config{Accounts: s, Cache: cache, Runner: &run.Runner{}})
+		if err != nil {
+			return nil, err
+		}
+		s = svc.Watch(s)
 	}
 	c.store = s
 	return s, nil

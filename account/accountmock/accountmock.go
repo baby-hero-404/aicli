@@ -11,6 +11,7 @@ import (
 
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/account/internal/ledger"
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 // Store implements account.Store in memory.
@@ -143,6 +144,28 @@ func (s *Store) Release(_ context.Context, id, leaseID string, rev uint64, model
 		return err
 	}
 	return r.Release(leaseID, rev, model, out, s.now())
+}
+
+// ClaimRecovery implements account.Store.
+func (s *Store) ClaimRecovery(_ context.Context, id string, holder sandbox.Holder, ttl time.Duration) (*account.Recovery, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.get(id)
+	if err != nil {
+		return nil, err
+	}
+	return r.ClaimRecovery(holder, ttl, s.now())
+}
+
+// SaveRecovered implements account.Store.
+func (s *Store) SaveRecovered(_ context.Context, id, leaseID string, rev uint64, creds *account.Credentials) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.get(id)
+	if err != nil {
+		return 0, err
+	}
+	return r.SaveRecovered(leaseID, rev, creds, s.now())
 }
 
 // Remove implements account.Store.

@@ -250,7 +250,7 @@ const agyCompleted = `{"event":"init","conversation_id":"blocking-1","init":{}}`
 
 func fixture(t *testing.T, name string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "run", "stream", "agy", "testdata", name))
+	b, err := os.ReadFile(filepath.Join("..", "cli", "agy", "agystream", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,11 +1,12 @@
 package watch
 
 import (
-	"github.com/baby-hero-404/aicli/sandbox"
 	"io"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 func TestActivityWriter_IdleSinceAdvancesUntilNextWrite(t *testing.T) {

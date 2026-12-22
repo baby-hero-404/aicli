@@ -4,20 +4,33 @@
 package ledger
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"time"
 
 	"github.com/baby-hero-404/aicli/account"
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 // Lease is a lease as stored.
 type Lease struct {
 	ID        string    `json:"id"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// Generation is the login that was lent (account.Account.Generation).
+	Generation string `json:"generation"`
+	// Unresolved marks a lease that was released without knowing what became of its login files.
+	Unresolved bool `json:"unresolved,omitempty"`
+	// Holder is where the run is; the lease ID finds it there.
+	Holder sandbox.Holder `json:"holder,omitzero"`
+	// Reclaimed marks a lease whose run is known to be stopped and whose login files are stored.
+	Reclaimed bool `json:"reclaimed,omitempty"`
+	// Recovery marks the lease of a recovery.
+	Recovery bool `json:"recovery,omitempty"`
 }
 
 // Record is everything stored for one account.
@@ -47,22 +60,38 @@ func (r Record) Clone() Record {
 func (r *Record) Active(now time.Time) int {
 	n := 0
 	for _, l := range r.Leases {
-		if now.Before(l.ExpiresAt) {
+		if live(l, now) {
 			n++
 		}
 	}
 	return n
 }
 
-// Prune drops expired leases.
+func live(l Lease, now time.Time) bool { return !l.Unresolved && now.Before(l.ExpiresAt) }
+
+// lentFiles reports whether l lent the login files the record holds now, so that whoever holds l
+// may have redeemed the token in them.
+func (r *Record) lentFiles(l Lease) bool {
+	return len(r.Creds.Files) > 0 && l.Generation == r.Account.Generation
+}
+
+// Uncertain reports whether the login files may already be spent: they were lent and the lease
+// expired, or ended, without saying what became of them. It is derived from the lease, so a
+// worker that dies needs nobody to report it.
+func (r *Record) Uncertain(now time.Time) bool {
+	return slices.ContainsFunc(r.Leases, func(l Lease) bool { return r.lentFiles(l) && !live(l, now) })
+}
+
+// Prune drops leases that ended, except those that make the login uncertain.
 func (r *Record) Prune(now time.Time) {
-	r.Leases = slices.DeleteFunc(r.Leases, func(l Lease) bool { return !now.Before(l.ExpiresAt) })
+	r.Leases = slices.DeleteFunc(r.Leases, func(l Lease) bool { return !live(l, now) && !r.lentFiles(l) })
 }
 
 // View returns the account as callers see it.
 func (r *Record) View(now time.Time) account.Account {
 	a := r.Clone().Account
-	a.ActiveLeases = r.Active(now)
+	a.ActiveLeases, a.Uncertain = r.Active(now), r.Uncertain(now)
+	a.FileLogin = len(r.Creds.Files) > 0 && len(r.Creds.Env) == 0
 	return a
 }
 
@@ -77,6 +106,9 @@ func (r *Record) matches(req account.AcquireRequest, now time.Time) bool {
 	if !r.Visible(req) || a.Provider != req.Provider || (req.AccountID != "" && a.ID != req.AccountID) {
 		return false
 	}
+	if req.Among != nil && !slices.Contains(req.Among, account.Login{AccountID: a.ID, Generation: a.Generation}) {
+		return false
+	}
 	if req.Model != "" && len(a.Models) > 0 && !slices.Contains(a.Models, req.Model) {
 		return false
 	}
@@ -85,10 +117,10 @@ func (r *Record) matches(req account.AcquireRequest, now time.Time) bool {
 
 func (r *Record) healthy(req account.AcquireRequest, now time.Time) bool {
 	a := &r.Account
-	if a.Disabled || a.AuthInvalid {
+	if a.Disabled || a.AuthInvalid || r.Uncertain(now) {
 		return false
 	}
-	return !now.Before(a.CooldownUntil) && (req.Model == "" || !now.Before(a.ModelCooldowns[req.Model]))
+	return req.Inspect || !now.Before(a.CooldownUntil) && (req.Model == "" || !now.Before(a.ModelCooldowns[req.Model]))
 }
 
 func (r *Record) free(now time.Time) bool {
@@ -126,10 +158,14 @@ func Rank(recs []*Record, req account.AcquireRequest) {
 
 // Classify says why nothing could be leased for req among recs.
 func Classify(recs []*Record, req account.AcquireRequest, now time.Time) *account.NoAccountError {
-	var busy, cooling bool
+	var busy, cooling, uncertain bool
 	var retry time.Time
 	for _, r := range recs {
 		if !r.matches(req, now) || r.Account.Disabled || r.Account.AuthInvalid {
+			continue
+		}
+		if r.Uncertain(now) {
+			uncertain = true
 			continue
 		}
 		if r.healthy(req, now) {
@@ -152,11 +188,13 @@ func Classify(recs []*Record, req account.AcquireRequest, now time.Time) *accoun
 		return &account.NoAccountError{Busy: true}
 	case cooling:
 		return &account.NoAccountError{Kind: account.KindQuota, RetryAfter: retry}
+	case uncertain:
+		return &account.NoAccountError{Kind: account.KindUncertain}
 	}
 	return &account.NoAccountError{Kind: account.KindAuth}
 }
 
-// NewID returns a random lease ID.
+// NewID returns a random ID for a lease or a login generation.
 func NewID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
@@ -170,17 +208,22 @@ func (r *Record) Take(req account.AcquireRequest, now time.Time) *account.Lease 
 		ttl = account.DefaultLeaseTTL
 	}
 	r.Prune(now)
-	l := Lease{ID: NewID(), ExpiresAt: now.Add(ttl)}
+	l := Lease{ID: NewID(), ExpiresAt: now.Add(ttl), Generation: r.Account.Generation, Holder: req.Holder}
 	r.Leases = append(r.Leases, l)
-	r.Account.LastSelectedAt = now
+	if !req.Inspect {
+		r.Account.LastSelectedAt = now
+	}
 	view := r.View(now)
 	return &account.Lease{ID: l.ID, Account: view, Creds: r.Creds.Clone(), ExpiresAt: l.ExpiresAt}
 }
 
+// lease finds a lease its holder may still act on. An expired lease on the current login files is
+// one: nobody else can have been given them since, and its holder is the one who knows their
+// state (a machine that was suspended, a store that was unreachable for a while).
 func (r *Record) lease(id string, now time.Time) (*Lease, error) {
 	for i := range r.Leases {
-		if r.Leases[i].ID == id && now.Before(r.Leases[i].ExpiresAt) {
-			return &r.Leases[i], nil
+		if l := &r.Leases[i]; l.ID == id && (live(*l, now) || (r.lentFiles(*l) && !l.Unresolved)) {
+			return l, nil
 		}
 	}
 	return nil, account.ErrLeaseLost
@@ -214,10 +257,23 @@ func (r *Record) Save(leaseID string, expectedRev uint64, creds account.Credenti
 
 // Release ends the lease and applies the outcome.
 func (r *Record) Release(leaseID string, expectedRev uint64, model string, out account.Outcome, now time.Time) error {
-	if _, err := r.lease(leaseID, now); err != nil {
+	l, err := r.lease(leaseID, now)
+	if err != nil {
 		return err
 	}
-	r.Leases = slices.DeleteFunc(r.Leases, func(l Lease) bool { return l.ID == leaseID })
+	current := l.Generation == r.Account.Generation
+	switch {
+	case (out.Uncertain || out.CredentialWriteBackFailed) && r.lentFiles(*l):
+		l.Unresolved, l.Reclaimed = true, out.FilesStored && !out.CredentialWriteBackFailed
+	case l.Recovery && out.Success && r.lentFiles(*l) && !r.unreclaimed(leaseID):
+		// The login passed its check with every earlier run accounted for.
+		r.Leases = slices.DeleteFunc(r.Leases, r.lentFiles)
+	default:
+		r.Leases = slices.DeleteFunc(r.Leases, func(l Lease) bool { return l.ID == leaseID })
+	}
+	if !current {
+		return nil // the login was replaced meanwhile: this outcome says nothing about the new one
+	}
 	if out.QuotaExceeded {
 		until := out.CooldownUntil
 		if until.IsZero() {
@@ -234,25 +290,86 @@ func (r *Record) Release(leaseID string, expectedRev uint64, model string, out a
 			r.Account.CooldownUntil = until
 		}
 	}
-	switch {
-	case out.CredentialWriteBackFailed:
-		r.Account.AuthInvalid = true
-		r.Account.Revision++
-	case out.AuthInvalidConfirmed && r.Account.Revision == expectedRev && !r.Account.AuthInvalid:
+	if out.AuthInvalidConfirmed && r.Account.Revision == expectedRev && !r.Account.AuthInvalid {
 		r.Account.AuthInvalid = true
 		r.Account.Revision++
 	}
 	return nil
 }
 
+// unreclaimed reports whether a run on the current login files, other than except's, is not
+// accounted for.
+func (r *Record) unreclaimed(except string) bool {
+	return slices.ContainsFunc(r.Leases, func(l Lease) bool { return l.ID != except && r.lentFiles(l) && !l.Reclaimed })
+}
+
+// ClaimRecovery starts a recovery (see account.Store).
+func (r *Record) ClaimRecovery(holder sandbox.Holder, ttl time.Duration, now time.Time) (*account.Recovery, error) {
+	if !r.Uncertain(now) {
+		return nil, fmt.Errorf("%w: %s", account.ErrNotUncertain, r.Account.ID)
+	}
+	if r.Active(now) > 0 {
+		return nil, fmt.Errorf("%w: %s", account.ErrLeaseActive, r.Account.ID)
+	}
+	r.Prune(now) // what is left are the abandoned leases on the current files
+	var runs []string
+	for _, l := range r.Leases {
+		if l.Reclaimed {
+			continue
+		}
+		if holder == (sandbox.Holder{}) || l.Holder != holder {
+			return nil, fmt.Errorf("%w: %s", account.ErrHeldElsewhere, r.Account.ID)
+		}
+		runs = append(runs, l.ID)
+	}
+	for i := range r.Leases {
+		r.Leases[i].Unresolved = true // its holder must not act on it any more
+	}
+	if ttl <= 0 {
+		ttl = account.DefaultLeaseTTL
+	}
+	// It counts as accounted for until SaveRecovered: no process gets the files before that.
+	l := Lease{ID: NewID(), ExpiresAt: now.Add(ttl), Generation: r.Account.Generation, Holder: holder, Recovery: true, Reclaimed: true}
+	r.Leases = append(r.Leases, l)
+	return &account.Recovery{Runs: runs, Lease: &account.Lease{ID: l.ID, Account: r.View(now), Creds: r.Creds.Clone(), ExpiresAt: l.ExpiresAt}}, nil
+}
+
+// SaveRecovered accounts for the abandoned runs (see account.Store).
+func (r *Record) SaveRecovered(leaseID string, expectedRev uint64, creds *account.Credentials, now time.Time) (uint64, error) {
+	claim, err := r.lease(leaseID, now)
+	if err != nil {
+		return 0, err
+	}
+	if !claim.Recovery {
+		return 0, fmt.Errorf("%w: not the lease of a recovery", account.ErrLeaseLost)
+	}
+	if creds != nil {
+		if _, err := r.Save(leaseID, expectedRev, *creds, now); err != nil {
+			return 0, err
+		}
+	} else if r.Account.Revision != expectedRev {
+		return 0, fmt.Errorf("%w: have %d, expected %d", account.ErrRevisionConflict, r.Account.Revision, expectedRev)
+	}
+	for i := range r.Leases {
+		// From here on the recovery itself may lend the files to its login check.
+		r.Leases[i].Reclaimed = r.Leases[i].ID != leaseID
+	}
+	return r.Account.Revision, nil
+}
+
 // Apply writes acc's metadata into r for a Put of mode and bumps the revision. The record's
-// lease bookkeeping, LastSelectedAt and (for Update) credentials are kept.
+// lease bookkeeping, LastSelectedAt and (for Update) credentials and generation are kept; any
+// other mode stores a new login and so starts a new generation.
 func (r *Record) Apply(acc account.Account, creds *account.Credentials, mode account.PutMode) {
 	keep := r.Account
 	r.Account = acc
 	r.Account.LastSelectedAt = keep.LastSelectedAt
 	r.Account.Revision = keep.Revision + 1
-	r.Account.ActiveLeases, r.Account.Corrupt = 0, false
+	r.Account.ActiveLeases, r.Account.Corrupt, r.Account.Uncertain, r.Account.FileLogin = 0, false, false, false
+	r.Account.Generation = keep.Generation
+	if mode != account.PutUpdate {
+		r.Account.Generation = NewID()
+	}
 	if mode == account.PutReplace {
 		r.Account.AuthInvalid = false
 	}
@@ -278,6 +395,11 @@ func Put(cur *Record, acc account.Account, creds *account.Credentials, mode acco
 		if mode == account.PutUpdate && acc.Revision != cur.Account.Revision {
 			return nil, fmt.Errorf("%w: have %d, expected %d", account.ErrRevisionConflict, cur.Account.Revision, acc.Revision)
 		}
+	}
+	// Storing the same files again is not a new sign-in: while they are lent, or after they were
+	// lent and not accounted for, their token may be spent.
+	if mode == account.PutReplace && creds != nil && slices.ContainsFunc(cur.Leases, cur.lentFiles) && maps.EqualFunc(creds.Files, cur.Creds.Files, bytes.Equal) {
+		return nil, fmt.Errorf("%w: these are the login files already stored, and a run may have used them up: sign in again", account.ErrInvalidAccount)
 	}
 	hasFiles := creds != nil && len(creds.Files) > 0
 	if mode == account.PutUpdate {

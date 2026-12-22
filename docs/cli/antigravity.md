@@ -83,7 +83,7 @@ agy --conversation "$conversation_id" --mode plan --output-format json \
 ```
 
 **Mandatory ID check on resume:** verified on `agy 1.4.8`
-([fixture](../../run/stream/agy/testdata/agy-1.4.8-notfound.stderr)), passing an
+([fixture](../../cli/agy/agystream/testdata/agy-1.4.8-notfound.stderr)), passing an
 unknown `--conversation` ID prints a warning on `stderr`, **silently starts a
 brand-new conversation, and exits `0`**. Any automation resuming `agy` must
 check that the returned `conversation_id` is **present and equal** to the
@@ -93,7 +93,7 @@ a failed resume — and must never switch accounts across turns of one session.
 ## Running with aicli
 
 - [`antigravity`](../../profile/profile.go) uses `.gemini` for state, supports
-  `Request.OnEvent` via [`run/stream/agy`](../../run/stream/agy/) (fixtures
+  `Request.OnEvent` via [`cli/agy/agystream`](../../cli/agy/agystream/) (fixtures
   recorded on `1.4.8`; re-verify on every `agy` bump), and cancels a resumed run
   with `Result.SessionMismatch` if the stream reports a different
   `conversation_id`.

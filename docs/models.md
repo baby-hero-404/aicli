@@ -1,0 +1,71 @@
+# Which models a login can use
+
+`discovery` asks each stored login's CLI which models it offers, keeps the answer and shows it. The
+values (model IDs, tiers, effort levels, rules) are in `model`.
+
+> **Current state.** No built-in CLI version has a recorded check yet, so by default nothing is asked
+> and every catalog is unavailable. The probes work offline against the pinned CLIs (codex 0.177.3 and
+> claude 2.1.348 print a list with no login at all, which is why such a list proves nothing). What a
+> real login returns is still to be recorded; for `agy models` even the output format is a guess.
+
+```go
+cache, _ := filestore.New("/var/lib/myapp/models") // discovery/filestore; or memstore.New()
+svc, _ := discovery.New(discovery.Config{
+    Accounts: store, Cache: cache, Runner: runner, // *run.Runner
+    Rules: rules, // which model is which tier; a model without a rule is "pending"
+})
+store = svc.Watch(store)                 // notes every new sign-in and removal
+janitor.New(janitor.Config{Models: svc}) // refreshes what is due
+
+err := svc.Refresh(ctx, "codex-1")       // now, on request
+catalog, err := svc.View(ctx, "codex-1") // reads only
+```
+
+Give the watched `store` to everything that stores accounts. A login stored by another program (for
+example `aicli-auth` without `--models`) is refreshed too, but gets no static list until its first live
+list or a sign-in through a watched store.
+
+## What counts
+
+| The CLI's answer | Effect |
+| --- | --- |
+| Complete, and a recorded signal proves that it is the account's own (`live`) | Replaces the list. Models it leaves out are gone for this login at once. |
+| Complete, but cached, built in or of unknown origin | Kept as `Catalog.Weak` for diagnosis. It changes nothing else. |
+| Timeout, error, malformed, repeated or cut-off list, too large, unexplained empty list | `Catalog.LastError` gets a class such as `timeout`. The last list and its age stay. |
+
+- A list belongs to one CLI, exact CLI version, account and sign-in. A new sign-in or another version
+  starts over; a token refresh does not.
+- After 24 hours a list is stale and refreshed; a failure is retried after an hour. After 72 hours
+  without a new live list it is no longer used. All three are settings.
+- A refresh holds the login exclusively and stores a refreshed token even when the list is unusable. A
+  login in use is left for the next pass.
+- A probe sends no prompt and runs no model. Limits: 60 seconds, 2 MiB, 20 pages (`Config.Limits`).
+- Reading may run `<cli> --version` once per installation to know the exact version. A runtime that
+  cannot identify its binary is asked every time.
+
+`Config.AllowUnverified` also asks versions without a record. Use it with test logins only: nobody has
+checked that the probe leaves the login usable. The answer is never `live`.
+
+## Reading a catalog
+
+`CatalogModel.Class` is nil for a pending model. `Hidden` marks a model the CLI does not mean to offer.
+`Routable` is what automatic selection may consider. `Efforts` maps the shared scale (low, medium,
+high, xhigh, max) to the CLI's own words; levels that nobody verified, such as codex's `ultra`, only
+appear in `Entry.Efforts`. Every fact says whether the CLI reported it, a verified record supplied it,
+or it is unknown.
+
+For claude the ID is the concrete model and `opus` is only a label. `CheckAlias` and `AliasMoved` are
+for a CLI version that would accept nothing but aliases.
+
+Names and labels come from the CLI: treat them as text, not markup.
+
+## A static list
+
+`Config.Static` offers a list you verified yourself, for one exact CLI version, when a login has no
+usable live list. It needs a persistent cache. A login that ever had a live list is only offered the
+static models that were on the latest one, so a model taken away does not come back.
+
+## Your own store
+
+Implement `discovery.ModelCacheStore`, let `discovery.NextRecord` decide each write, and run
+`discovery/storetest`. Records hold no login contents and no CLI output.

@@ -8,20 +8,39 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli"
+	"github.com/baby-hero-404/aicli/cli/agy/agymodels"
+	"github.com/baby-hero-404/aicli/cli/agy/agystream"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/rules"
 	"github.com/baby-hero-404/aicli/run/stream"
-	agydec "github.com/baby-hero-404/aicli/run/stream/agy"
 	"github.com/baby-hero-404/aicli/toolchain"
 )
 
-// Adapter implements cli.Adapter for agy. The zero value is ready to use.
-type Adapter struct{ cli.Base }
+// Adapter is the cli.Adapter for agy. The zero value is ready to use.
+type Adapter struct{}
 
-var _ cli.Adapter = Adapter{}
+var (
+	_ cli.Adapter         = Adapter{}
+	_ cli.ModelSelector   = Adapter{}
+	_ cli.EffortSelector  = Adapter{}
+	_ cli.Streamer        = Adapter{}
+	_ cli.OutputDecoder   = Adapter{}
+	_ cli.Resumer         = Adapter{}
+	_ cli.QuotaClassifier = Adapter{}
+	_ cli.AuthClassifier  = Adapter{}
+	_ cli.Installer       = Adapter{}
+	_ cli.StdinPrompter   = Adapter{}
+	_ cli.WarmStarter     = Adapter{}
+	_ cli.ReadySignaler   = Adapter{}
+	_ cli.Evidencer       = Adapter{}
+	_ cli.ModelLister     = Adapter{}
+)
 
 // Name implements cli.Adapter.
 func (Adapter) Name() string { return "agy" }
+
+// ParseVersion implements cli.Adapter.
+func (Adapter) ParseVersion(out []byte) (string, bool) { return cli.FirstVersion(out) }
 
 // OutputFormat implements cli.Adapter: agy's --output-format is "json" or "stream-json".
 func (Adapter) OutputFormat(args []string) cli.Format {
@@ -34,16 +53,16 @@ func (Adapter) OutputFormat(args []string) cli.Format {
 	return cli.FormatText
 }
 
-// Decoder implements cli.Adapter. Only stream-json has a decoder; the single-object json
+// Decoder implements cli.OutputDecoder. Only stream-json has a decoder; the single-object json
 // summary does not (see docs/cli/antigravity.md).
 func (Adapter) Decoder(f cli.Format) (stream.Decoder, bool) {
 	if f == cli.FormatJSONL {
-		return &agydec.Decoder{}, true
+		return &agystream.Decoder{}, true
 	}
 	return nil, false
 }
 
-// StreamingArgs implements cli.Adapter.
+// StreamingArgs implements cli.Streamer.
 func (Adapter) StreamingArgs(p profile.Profile, args []string) ([]string, error) {
 	if len(p.StreamArgs) == 0 {
 		return nil, cli.ErrUnsupported
@@ -51,33 +70,31 @@ func (Adapter) StreamingArgs(p profile.Profile, args []string) ([]string, error)
 	return cli.ReplaceFlagPair(args, "--output-format", p.StreamArgs), nil
 }
 
-// WithModel implements cli.Adapter: --model <slug from agy models>, placed before -p because -p
+// WithModel implements cli.ModelSelector: --model <slug from agy models>, placed before -p because -p
 // takes the next token as the prompt.
 func (Adapter) WithModel(args []string, model string) ([]string, error) {
 	return cli.InsertBeforeFlag(args, "-p", []string{"--model", model}), nil
 }
 
-// WithEffort implements cli.Adapter: --effort, placed before -p.
+// WithEffort implements cli.EffortSelector: --effort, placed before -p.
 func (Adapter) WithEffort(args []string, effort string) ([]string, error) {
 	return cli.InsertBeforeFlag(args, "-p", []string{"--effort", effort}), nil
 }
 
-// Capabilities implements cli.Adapter (levels from docs/cli/antigravity.md; which ones a model
+// Efforts implements cli.EffortSelector (levels from docs/cli/antigravity.md; which ones a model
 // honours is model-dependent).
-func (Adapter) Capabilities() cli.Capabilities {
-	return cli.Capabilities{Model: true, Efforts: []string{"low", "medium", "high", "xhigh", "max"}}
-}
+func (Adapter) Efforts() []string { return []string{"low", "medium", "high", "xhigh", "max"} }
 
-// ResumeInvocation implements cli.Adapter.
+// ResumeInvocation implements cli.Resumer.
 func (Adapter) ResumeInvocation(args []string, sessionID string) ([]string, error) {
 	return append(slices.Clone(args), "--conversation", sessionID), nil
 }
 
-// StdinPrompt implements cli.Adapter. agy's -p consumes a value, so on its no-tools profile
+// StdinPrompt implements cli.StdinPrompter. agy's -p consumes a value, so on its no-tools profile
 // the prompt is sent as one stream-json turn instead (only stream-json reads stdin).
 func (a Adapter) StdinPrompt(ref string, p profile.Profile, args []string, prompt string) ([]string, []byte, error) {
 	if ref != "antigravity_notools" {
-		return a.Base.StdinPrompt(ref, p, args, prompt)
+		return slices.Clone(args), []byte(prompt), nil
 	}
 	line, err := a.EncodeTurn(prompt)
 	if err != nil {
@@ -86,20 +103,17 @@ func (a Adapter) StdinPrompt(ref string, p profile.Profile, args []string, promp
 	return slices.Clone(p.SessionArgs), append(line, '\n'), nil
 }
 
-// EncodeTurn implements cli.Adapter. Pinned by the contract test in run/stream; re-check it
+// EncodeTurn implements cli.WarmStarter. Pinned by the contract test in run/stream; re-check it
 // after a CLI upgrade before trusting a change here.
 func (Adapter) EncodeTurn(prompt string) ([]byte, error) {
 	return json.Marshal(map[string]any{"event": "user", "message": map[string]any{"content": prompt}})
 }
 
-// ResultLine implements cli.Adapter.
+// ResultLine implements cli.WarmStarter.
 func (Adapter) ResultLine(line []byte) bool { return event(line) == "result" }
 
-// WaitsForReady implements cli.Adapter: agy prints {"event":"init",…} as soon as it can take a
-// turn.
-func (Adapter) WaitsForReady() bool { return true }
-
-// IsReadyLine implements cli.Adapter.
+// IsReadyLine implements cli.ReadySignaler: agy prints {"event":"init",…} as soon as it can
+// take a turn.
 func (Adapter) IsReadyLine(line []byte) bool { return event(line) == "init" }
 
 func event(line []byte) string {
@@ -120,7 +134,7 @@ var quotaPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\b429\b`),
 }
 
-// DetectQuota implements cli.Adapter. Example reset: "Resets in 17h40m33s".
+// DetectQuota implements cli.QuotaClassifier. Example reset: "Resets in 17h40m33s".
 func (Adapter) DetectQuota(combined string, _ int) (bool, time.Duration) {
 	if !rules.MatchAny(quotaPatterns, combined) {
 		return false, 0
@@ -139,13 +153,31 @@ var authPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(oauth )?(access )?token (has been |was )?revoked`),
 }
 
-// DetectAuthInvalid implements cli.Adapter.
+// DetectAuthInvalid implements cli.AuthClassifier.
 func (Adapter) DetectAuthInvalid(window string) bool { return rules.MatchAny(authPatterns, window) }
 
-// Tool implements cli.Adapter.
-func (Adapter) Tool() (toolchain.ToolSpec, bool) {
+// ModelEvidence implements cli.ModelLister. No version is recorded yet: signed out, agy lists nothing,
+// so its output format has never been seen.
+func (Adapter) ModelEvidence(string) cli.ModelEvidence { return cli.ModelEvidence{} }
+
+// ModelProbe implements cli.ModelLister: `agy models`.
+func (Adapter) ModelProbe(string, int) cli.ModelProbe {
+	return cli.ModelProbe{Args: agymodels.Args(), Dialogue: agymodels.New(agymodels.Signals{})}
+}
+
+// Tool implements cli.Installer.
+func (Adapter) Tool() toolchain.ToolSpec {
 	return toolchain.ToolSpec{
 		Name: "agy", Binary: "agy", Manifest: true,
 		Env: map[string]string{"AGY_CLI_DISABLE_AUTO_UPDATE": "1"},
-	}, true
+	}
+}
+
+// Evidence implements cli.Evidencer: the run of 2026-12-19 (docs/agents.md), with a file login. The
+// text profile used tools in its canary check, so it has no record.
+func (Adapter) Evidence(profileRef, version string) cli.Evidence {
+	if profileRef == "antigravity" && version == "1.6.1" {
+		return cli.Evidence{Agent: true, Stream: true}
+	}
+	return cli.Evidence{}
 }

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/account"
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/run"
 )
 
@@ -17,7 +17,7 @@ var errCheckFailed = errors.New("check failed")
 
 // check runs the profile's auth check with the account's login under a lease pinned to the
 // account: a check can refresh an OAuth token, so it must not run beside a real run. It prints
-// one word: ok, auth_invalid, error or busy.
+// one word: ok, auth_invalid, uncertain, error, busy or disabled.
 func (c *cmdEnv) check(args []string) error {
 	fs := newFlags("check")
 	id := fs.String("id", "", "account ID (required)")
@@ -43,7 +43,7 @@ func (c *cmdEnv) check(args []string) error {
 	if *ref == "" {
 		*ref = acc.Profile
 	}
-	p, ok := profile.Lookup(*ref)
+	p, ok := profileset.Lookup(*ref)
 	switch {
 	case !ok:
 		return usagef("unknown profile %q (pass --profile)", *ref)
@@ -52,10 +52,13 @@ func (c *cmdEnv) check(args []string) error {
 	case p.AuthCheckCommand == "":
 		return usagef("profile %q has no auth check command", *ref)
 	}
-	if acc.Disabled || acc.AuthInvalid {
+	if acc.Disabled || acc.AuthInvalid || acc.Uncertain {
 		word := "disabled"
-		if acc.AuthInvalid {
+		switch {
+		case acc.AuthInvalid:
 			word = "auth_invalid"
+		case acc.Uncertain:
+			word = "uncertain"
 		}
 		fmt.Fprintln(c.out, word)
 		return fmt.Errorf("%w: the account is %s", errCheckFailed, word)

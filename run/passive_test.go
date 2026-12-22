@@ -17,7 +17,7 @@ import (
 
 func claudeFixture(t *testing.T, name string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("stream", "claude", "testdata", name))
+	b, err := os.ReadFile(filepath.Join("..", "cli", "claude", "claudestream", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}

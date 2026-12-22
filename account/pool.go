@@ -9,8 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/run"
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 // Runner is the part of *run.Runner a Pool uses.
@@ -89,7 +91,7 @@ func (p *Pool) sleep(ctx context.Context, d time.Duration) error {
 
 // providerOf returns the credential provider of a profile ref.
 func providerOf(ref string) (string, error) {
-	prof, ok := profile.Lookup(ref)
+	prof, ok := profileset.Lookup(ref)
 	if !ok || prof.CredentialProvider == "" {
 		return "", fmt.Errorf("%w: profile %q has no credential provider", run.ErrInvalidRequest, ref)
 	}
@@ -112,7 +114,7 @@ func jitter(d time.Duration) time.Duration {
 // acquire tries each target in order and returns the first lease it gets, so an idle account of a
 // later target is used while an earlier one is busy. When every target is busy it waits and tries
 // again until ctx ends. Otherwise it fails at once with the most useful *NoAccountError: quota
-// (with the earliest RetryAfter) if any target was cooling down, else auth.
+// (with the earliest RetryAfter) if any target was cooling down, else uncertain, else auth.
 func (p *Pool) acquire(ctx context.Context, targets []Target, o RunOptions) (*Lease, Target, error) {
 	reqs := make([]AcquireRequest, len(targets))
 	for i, t := range targets {
@@ -125,9 +127,13 @@ func (p *Pool) acquire(ctx context.Context, targets []Target, o RunOptions) (*Le
 			Subject: o.Subject, Routing: p.Routing, Prefer: o.Prefer,
 		}
 	}
+	holder := holderOf(ctx, p.Runner)
+	for i := range reqs {
+		reqs[i].Holder = holder
+	}
 	wait := backoffStart
 	for {
-		var busy bool
+		var busy, uncertain bool
 		var quota *NoAccountError
 		for i, req := range reqs {
 			lease, err := p.Store.Acquire(ctx, req)
@@ -143,11 +149,16 @@ func (p *Pool) acquire(ctx context.Context, targets []Target, o RunOptions) (*Le
 				busy = true
 			case na.Kind == KindQuota && (quota == nil || na.RetryAfter.Before(quota.RetryAfter)):
 				quota = na
+			case na.Kind == KindUncertain:
+				uncertain = true
 			}
 		}
 		if !busy {
-			if quota != nil {
+			switch {
+			case quota != nil:
 				return nil, Target{}, quota
+			case uncertain:
+				return nil, Target{}, &NoAccountError{Kind: KindUncertain}
 			}
 			return nil, Target{}, &NoAccountError{Kind: KindAuth}
 		}
@@ -158,15 +169,34 @@ func (p *Pool) acquire(ctx context.Context, targets []Target, o RunOptions) (*Le
 	}
 }
 
+// holderOf returns where runner runs things, or the zero Holder when it cannot say; a crashed
+// run's login then needs a new sign-in.
+func holderOf(ctx context.Context, runner any) sandbox.Holder {
+	r, ok := runner.(interface {
+		Holder(ctx context.Context) (sandbox.Holder, error)
+	})
+	if !ok {
+		return sandbox.Holder{}
+	}
+	h, err := r.Holder(ctx)
+	if err != nil {
+		return sandbox.Holder{}
+	}
+	return h
+}
+
 // leased is what one call on a lease reports back.
 type leased struct {
 	outcome Outcome
 	updated map[string]string // login files the CLI rewrote, HOME-relative path -> content
+	// wholeLogin: the CLI said that its limit is not only the model's.
+	wholeLogin bool
 }
 
 // lend runs call with the lease's credentials, renewing the lease meanwhile. It then keeps a
-// refreshed login and releases the lease with the call's outcome. A lost lease stops the call
-// and is reported as ErrLeaseLost: the state of the login is unknown, so nothing is saved.
+// refreshed login and releases the lease with the call's outcome. A lost lease stops the call and
+// is reported as ErrLeaseLost, and login files then become Uncertain. So they do when the call
+// could not stop its process (sandbox.ErrNotStopped) or a refreshed login could not be stored.
 func (p *Pool) lend(ctx context.Context, l *Lease, model string, call func(ctx context.Context, files map[string]string, env map[string]string) (leased, error)) error {
 	if p.OnLease != nil {
 		p.OnLease(l)
@@ -182,12 +212,20 @@ func (p *Pool) lend(ctx context.Context, l *Lease, model string, call func(ctx c
 		defer close(renewDone)
 		tick := time.NewTicker(p.ttl() / 4)
 		defer tick.Stop()
+		renewed := time.Now()
 		for {
 			select {
 			case <-runCtx.Done():
 				return
 			case <-tick.C:
-				if _, err := p.Store.Renew(runCtx, l.Account.ID, l.ID, p.ttl()); err != nil && runCtx.Err() == nil {
+				_, err := p.Store.Renew(runCtx, l.Account.ID, l.ID, p.ttl())
+				if err == nil {
+					renewed = time.Now()
+					continue
+				}
+				// A store that cannot be reached for a moment costs nothing while the lease lasts.
+				gone := errors.Is(err, ErrLeaseLost) || errors.Is(err, ErrNotFound)
+				if runCtx.Err() == nil && (gone || time.Since(renewed) >= p.ttl()) {
 					mu.Lock()
 					lostErr = err
 					mu.Unlock()
@@ -198,11 +236,7 @@ func (p *Pool) lend(ctx context.Context, l *Lease, model string, call func(ctx c
 		}
 	}()
 
-	files := make(map[string]string, len(l.Creds.Files))
-	for k, v := range l.Creds.Files {
-		files[k] = string(v)
-	}
-	res, callErr := call(runCtx, files, l.Creds.Env)
+	res, callErr := call(runCtx, l.Creds.FileStrings(), l.Creds.Env)
 	cancel()
 	<-renewDone
 
@@ -213,13 +247,12 @@ func (p *Pool) lend(ctx context.Context, l *Lease, model string, call func(ctx c
 	// the old token already.
 	bg, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer stop()
-	if lost != nil {
-		_ = p.Store.Release(bg, l.Account.ID, l.ID, l.Account.Revision, model, res.outcome)
-		return fmt.Errorf("%w: %v", ErrLeaseLost, lost)
-	}
+	res.outcome.Uncertain = lost != nil || errors.Is(callErr, sandbox.ErrNotStopped)
 	rev := l.Account.Revision
 	var saveErr error
-	if len(res.updated) > 0 {
+	// After a lost lease the store still decides: it takes the files only if nobody else can have
+	// been given the login since, and they are what a recovery needs.
+	if len(res.updated) > 0 && (lost == nil || len(l.Creds.Files) > 0) {
 		creds := l.Creds.Clone()
 		if creds.Files == nil {
 			creds.Files = map[string][]byte{}
@@ -234,16 +267,25 @@ func (p *Pool) lend(ctx context.Context, l *Lease, model string, call func(ctx c
 			rev = newRev
 		}
 	}
-	relErr := p.Store.Release(bg, l.Account.ID, l.ID, rev, model, res.outcome)
-	switch {
-	case callErr != nil:
-		return callErr
-	case saveErr != nil:
-		return saveErr
-	case relErr != nil:
-		return fmt.Errorf("account: release lease: %w", relErr)
+	res.outcome.FilesStored = saveErr == nil && !errors.Is(callErr, sandbox.ErrNotStopped)
+	if res.wholeLogin {
+		model = ""
 	}
-	return nil
+	relErr := p.Store.Release(bg, l.Account.ID, l.ID, rev, model, res.outcome)
+	if len(res.updated) > 0 && !errors.Is(callErr, sandbox.ErrNotStopped) {
+		discard(bg, p.Store, p.Runner, l, saveErr == nil && relErr == nil)
+	}
+	if relErr != nil {
+		relErr = fmt.Errorf("account: release lease: %w", relErr)
+	}
+	switch {
+	case lost != nil:
+		return fmt.Errorf("%w: %v", ErrLeaseLost, lost)
+	case callErr != nil:
+		// The run failed anyway; a login that was not stored must still be reported.
+		return errors.Join(callErr, saveErr, relErr)
+	}
+	return errors.Join(saveErr, relErr)
 }
 
 // OneShotRequest is a stateless text call; the profile and model come from Pool.Targets.
@@ -283,18 +325,9 @@ func (p *Pool) OneShot(ctx context.Context, req OneShotRequest) (*run.OneShotRes
 		if err != nil {
 			return p.exhausted(ctx, err, start)
 		}
-		var res *run.OneShotResult
-		err = p.lend(ctx, lease, target.Model, func(ctx context.Context, files, env map[string]string) (leased, error) {
-			var callErr error
-			res, callErr = p.Runner.OneShot(ctx, run.OneShotRequest{
-				Profile: target.Profile, Prompt: req.Prompt, Model: target.Model, Effort: req.Effort, OutputSchema: req.OutputSchema,
-				CredentialFiles: files, CredentialEnv: env, Env: req.Env,
-				Timeout: time.Until(deadline), MaxOutputBytes: req.MaxOutputBytes,
-			})
-			if res == nil {
-				return leased{}, callErr
-			}
-			return leased{outcome: p.oneShotOutcome(res), updated: res.UpdatedCredentialFiles}, callErr
+		res, err := p.OneShotOn(ctx, lease, target.Model, run.OneShotRequest{
+			Profile: target.Profile, Prompt: req.Prompt, Model: target.Model, Effort: req.Effort, OutputSchema: req.OutputSchema,
+			Env: req.Env, Timeout: time.Until(deadline), MaxOutputBytes: req.MaxOutputBytes,
 		})
 		if err != nil {
 			if errors.Is(err, ErrLeaseLost) {
@@ -309,6 +342,53 @@ func (p *Pool) OneShot(ctx context.Context, req OneShotRequest) (*run.OneShotRes
 			return res, nil
 		}
 	}
+}
+
+// Lease takes a login for req without waiting. The pool fills in LeaseTTL, Holder and Routing; the
+// caller must hand the lease to OneShotOn or RunOn, or release it.
+func (p *Pool) Lease(ctx context.Context, req AcquireRequest) (*Lease, error) {
+	req.LeaseTTL, req.Holder, req.Routing = p.ttl(), holderOf(ctx, p.Runner), p.Routing
+	return p.Store.Acquire(ctx, req)
+}
+
+// OneShotOn runs one stateless call on a lease and ends the lease. It tries once. model is the name
+// that the account's limits and cooldowns go by, whatever the CLI is told in req.Model. The account
+// supplies the credentials.
+func (p *Pool) OneShotOn(ctx context.Context, lease *Lease, model string, req run.OneShotRequest) (*run.OneShotResult, error) {
+	var res *run.OneShotResult
+	err := p.lend(ctx, lease, model, func(ctx context.Context, files, env map[string]string) (leased, error) {
+		var callErr error
+		req.CredentialFiles, req.CredentialEnv, req.LeaseID = files, env, lease.ID
+		res, callErr = p.Runner.OneShot(ctx, req)
+		if res == nil {
+			return leased{}, callErr
+		}
+		return leased{outcome: p.oneShotOutcome(res), updated: res.UpdatedCredentialFiles, wholeLogin: res.QuotaScope == cli.QuotaScopeLogin}, callErr
+	})
+	return res, err
+}
+
+// RunOn runs one agentic turn on a lease and ends the lease. See OneShotOn for model.
+func (p *Pool) RunOn(ctx context.Context, lease *Lease, model string, req run.Request) (*run.Result, error) {
+	var res *run.Result
+	err := p.lend(ctx, lease, model, func(ctx context.Context, files, env map[string]string) (leased, error) {
+		req.CredentialFiles, req.CredentialEnv, req.LeaseID = files, env, lease.ID
+		var callErr error
+		res, callErr = p.Runner.Run(ctx, req)
+		if res == nil {
+			return leased{}, callErr
+		}
+		out := Outcome{Success: res.Success, QuotaExceeded: res.QuotaExceeded, AuthInvalidConfirmed: res.AuthInvalidConfirmed}
+		if res.QuotaExceeded {
+			wait := res.QuotaCooldown
+			if wait <= 0 {
+				wait = p.cooldown()
+			}
+			out.CooldownUntil = p.now().Add(wait)
+		}
+		return leased{outcome: out, updated: res.UpdatedCredentialFiles, wholeLogin: res.QuotaScope == cli.QuotaScopeLogin}, callErr
+	})
+	return res, err
 }
 
 // oneShotOutcome translates a call's result into what the account should record.
@@ -340,6 +420,9 @@ func (p *Pool) exhausted(ctx context.Context, err error, start time.Time) (*run.
 		return res, nil
 	case errors.As(err, &na) && na.Kind == KindQuota:
 		res.ErrorKind, res.SafeError, res.RetryAfter = run.ErrorKindQuota, "every matching account has reached its limit", na.RetryAfter
+		return res, nil
+	case errors.As(err, &na) && na.Kind == KindUncertain:
+		res.ErrorKind, res.SafeError = run.ErrorKindAuth, "the account must sign in again: a run did not account for its login"
 		return res, nil
 	case errors.As(err, &na):
 		res.ErrorKind, res.SafeError = run.ErrorKindAuth, "no account with a working login"
@@ -375,24 +458,6 @@ func (p *Pool) RunWith(ctx context.Context, req run.Request, o RunOptions) (*run
 	if err != nil {
 		return nil, "", err
 	}
-	var res *run.Result
-	err = p.lend(ctx, lease, req.Model, func(ctx context.Context, files, env map[string]string) (leased, error) {
-		r := req
-		r.CredentialFiles, r.CredentialEnv = files, env
-		var callErr error
-		res, callErr = p.Runner.Run(ctx, r)
-		if res == nil {
-			return leased{}, callErr
-		}
-		out := Outcome{Success: res.Success, QuotaExceeded: res.QuotaExceeded, AuthInvalidConfirmed: res.AuthInvalidConfirmed}
-		if res.QuotaExceeded {
-			wait := res.QuotaCooldown
-			if wait <= 0 {
-				wait = p.cooldown()
-			}
-			out.CooldownUntil = p.now().Add(wait)
-		}
-		return leased{outcome: out, updated: res.UpdatedCredentialFiles}, callErr
-	})
+	res, err := p.RunOn(ctx, lease, req.Model, req)
 	return res, lease.Account.ID, err
 }

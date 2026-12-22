@@ -61,6 +61,9 @@ func (m *Manager) Prewarm(ctx context.Context) error {
 	return m.runtime.Prewarm(ctx)
 }
 
+// Unwrap returns the wrapped runtime (see ReclaimerOf).
+func (m *Manager) Unwrap() Runtime { return m.runtime }
+
 // RunInteractive delegates directly, without manifest resolution. Setup/
 // healthcheck hooks (see Run) only make sense for one-shot, non-interactive
 // commands — an interactive session is a human/agent driving a shell
@@ -119,7 +122,7 @@ func (m *Manager) Run(ctx context.Context, req CommandRequest) (*CommandResult, 
 
 	result, err := m.runtime.Run(ctx, resolved)
 	if err != nil {
-		return nil, err
+		return result, err
 	}
 	if result.ExitCode == 97 && strings.Contains(result.Stdout, healthcheckFailedMarker) {
 		return nil, fmt.Errorf("sandbox not ready: healthcheck failed for runtime %q: %s", manifest.ID, strings.TrimSpace(result.Stderr))

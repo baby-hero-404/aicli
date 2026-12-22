@@ -49,16 +49,30 @@ func TestReadRegularFile_RejectsSymlinksAndHugeFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if b, err := readRegularFile(ok); err != nil || string(b) != "{}" {
+	// The same trick one level up: the directory of the login is replaced.
+	home := filepath.Join(dir, "home")
+	if err := os.MkdirAll(filepath.Join(home, ".cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, filepath.Join(home, ".cli", "state")); err != nil {
+		t.Fatal(err)
+	}
+
+	if b, err := (stagedFile{dir, "cred.json"}).read(); err != nil || string(b) != "{}" {
 		t.Errorf("regular file: %q, %v", b, err)
 	}
-	if b, err := readRegularFile(link); err == nil {
-		t.Errorf("symlink must not be read, got %q", b)
+	for name, f := range map[string]stagedFile{
+		"symlink": {dir, "link.json"}, "oversized": {dir, "big.json"}, "missing": {dir, "missing"},
+		"below a symlink": {home, ".cli/state/host-secret"}, "outside": {home, "../host-secret"},
+	} {
+		if b, err := f.read(); err == nil {
+			t.Errorf("%s: read %q", name, b)
+		}
 	}
-	if _, err := readRegularFile(big); err == nil {
-		t.Error("oversized file must be rejected")
+	if err := (stagedFile{home, ".cli/state/host-secret"}).remove(); err == nil {
+		t.Error("removed a host file through a link")
 	}
-	if _, err := readRegularFile(filepath.Join(dir, "missing")); err == nil {
-		t.Error("missing file must error")
+	if _, err := os.Stat(secret); err != nil {
+		t.Errorf("the host file is gone: %v", err)
 	}
 }

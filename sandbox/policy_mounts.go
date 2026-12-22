@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 )
 
 // ProtectedEnvName reports whether name is an environment variable a caller must not set on a
@@ -200,7 +200,7 @@ func validateCredentialEnv(req CommandRequest) error {
 	if ref == "" {
 		ref = req.CredentialProfile
 	}
-	p, ok := profile.Lookup(ref)
+	p, ok := profileset.Lookup(ref)
 	if !ok {
 		return fmt.Errorf("sandbox: CredentialEnv needs a known profile, got %q", ref)
 	}

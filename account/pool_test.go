@@ -11,6 +11,7 @@ import (
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/account/accountmock"
 	"github.com/baby-hero-404/aicli/run"
+	"github.com/baby-hero-404/aicli/sandbox"
 )
 
 const (
@@ -46,7 +47,11 @@ func (f *fakeRunner) OneShot(ctx context.Context, req run.OneShotRequest) (*run.
 	if block != nil {
 		block(ctx)
 		if ctx.Err() != nil {
-			return &run.OneShotResult{ErrorKind: run.ErrorKindTimeout, SafeError: "cancelled"}, ctx.Err()
+			out := &run.OneShotResult{ErrorKind: run.ErrorKindTimeout, SafeError: "cancelled"}
+			if res != nil {
+				out.UpdatedCredentialFiles = res.UpdatedCredentialFiles
+			}
+			return out, ctx.Err()
 		}
 	}
 	if res == nil {
@@ -429,7 +434,7 @@ func TestRefreshedLoginIsSaved(t *testing.T) {
 	}
 }
 
-func TestFailedWriteBackQuarantinesAndIsReported(t *testing.T) {
+func TestFailedWriteBackMakesTheLoginUncertainAndIsReported(t *testing.T) {
 	r := newRig(t)
 	ls := &lossyStore{Store: r.store, failSave: true}
 	r.pool.Store = ls
@@ -439,8 +444,8 @@ func TestFailedWriteBackQuarantinesAndIsReported(t *testing.T) {
 	if !errors.Is(err, account.ErrCredentialWriteBack) {
 		t.Fatalf("err = %v, want ErrCredentialWriteBack", err)
 	}
-	if a := r.account("oauth"); !a.AuthInvalid || a.ActiveLeases != 0 {
-		t.Errorf("account = %+v, want quarantined with its lease released", a)
+	if a := r.account("oauth"); !a.Uncertain || a.ActiveLeases != 0 {
+		t.Errorf("account = %+v, want uncertain with its lease released", a)
 	}
 }
 
@@ -511,8 +516,8 @@ func TestRun_FailedWriteBackIsReportedWithTheResult(t *testing.T) {
 	if !errors.Is(err, account.ErrCredentialWriteBack) || res == nil || !res.Success || id != "oauth" {
 		t.Fatalf("res = %+v, id = %q, err = %v", res, id, err)
 	}
-	if !r.account("oauth").AuthInvalid {
-		t.Error("a login that could not be saved must be quarantined")
+	if !r.account("oauth").Uncertain {
+		t.Error("a login that could not be saved must not be lent again")
 	}
 }
 
@@ -582,5 +587,224 @@ func TestRunWith_SubjectRoutingAndPreference(t *testing.T) {
 	}
 	if calls := r.run.callList(); calls[len(calls)-1] != "k-bob" {
 		t.Errorf("OneShot for bob used %s", calls[len(calls)-1])
+	}
+}
+
+func TestLostLeaseMakesLoginFilesUncertain(t *testing.T) {
+	r := newRig(t)
+	r.pool.Store, r.pool.LeaseTTL = &lossyStore{Store: r.store, failRenew: true}, 40*time.Millisecond
+	r.addFile("oauth", "old")
+	r.run.block = func(ctx context.Context) { <-ctx.Done() }
+	r.run.oneShot[""] = &run.OneShotResult{UpdatedCredentialFiles: map[string]string{".codex/auth.json": "refreshed"}}
+	if _, err := r.oneShot(); !errors.Is(err, account.ErrLeaseLost) {
+		t.Fatalf("err = %v, want ErrLeaseLost", err)
+	}
+	// The store still held the lease, so the newest token is kept for a recovery.
+	a, creds, _ := r.store.Get(r.ctx, "oauth")
+	if !a.Uncertain || string(creds.Files[".codex/auth.json"]) != "refreshed" {
+		t.Errorf("account = %+v, creds = %q", a, creds.Files)
+	}
+	res, err := r.oneShot()
+	if err != nil || res.ErrorKind != run.ErrorKindAuth || len(r.run.callList()) != 1 {
+		t.Errorf("next call = %+v, %v after %d runs, want auth without a run", res, err, len(r.run.callList()))
+	}
+}
+
+// flakyStore fails its first renewals with an error that says nothing about the lease.
+type flakyStore struct {
+	*accountmock.Store
+	failures int32
+	renews   atomic.Int32
+}
+
+func (s *flakyStore) Renew(ctx context.Context, id, lease string, ttl time.Duration) (time.Time, error) {
+	if s.renews.Add(1) <= s.failures {
+		return time.Time{}, errors.New("connection refused")
+	}
+	return s.Store.Renew(ctx, id, lease, ttl)
+}
+
+func TestRenewalSurvivesAShortStoreOutage(t *testing.T) {
+	for name, tt := range map[string]struct {
+		failures int32
+		lost     bool
+	}{"short": {1, false}, "longer than the lease": {1 << 20, true}} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			fs := &flakyStore{Store: r.store, failures: tt.failures}
+			r.pool.Store, r.pool.LeaseTTL = fs, 400*time.Millisecond
+			r.addFile("oauth", "login")
+			r.run.block = func(ctx context.Context) {
+				for ctx.Err() == nil && (tt.lost || fs.renews.Load() < 3) {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			_, err := r.oneShot()
+			if got := errors.Is(err, account.ErrLeaseLost); got != tt.lost || (!tt.lost && err != nil) {
+				t.Errorf("err = %v, want a lost lease: %v", err, tt.lost)
+			}
+			if got := r.account("oauth").Uncertain; got != tt.lost {
+				t.Errorf("uncertain = %v, want %v", got, tt.lost)
+			}
+		})
+	}
+}
+
+// resultRunner returns a fixed result and error from Run and Check.
+type resultRunner struct {
+	account.Runner
+	files map[string]string
+	err   error
+}
+
+func (r resultRunner) Run(context.Context, run.Request) (*run.Result, error) {
+	return &run.Result{UpdatedCredentialFiles: r.files}, r.err
+}
+
+func (r resultRunner) Check(context.Context, run.Request) (*run.CheckResult, error) {
+	return &run.CheckResult{Checked: true, UpdatedCredentialFiles: r.files}, r.err
+}
+
+func TestFailedCallStillAccountsForTheLogin(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err       error
+		uncertain bool
+	}{
+		"cancelled":           {context.Canceled, false},
+		"process not stopped": {errors.Join(context.Canceled, sandbox.ErrNotStopped), true},
+	} {
+		rr := resultRunner{files: map[string]string{".codex/auth.json": "refreshed"}, err: tt.err}
+		calls := map[string]func(r *rig) error{
+			"run": func(r *rig) error {
+				r.pool.Runner = rr
+				_, _, err := r.pool.Run(r.ctx, baseRequest(t), "")
+				return err
+			},
+			"check": func(r *rig) error {
+				_, err := account.Check(r.ctx, r.store, rr, account.CheckRequest{AccountID: "oauth", Profile: "openai_codex"})
+				return err
+			},
+		}
+		for call, fn := range calls {
+			t.Run(name+"/"+call, func(t *testing.T) {
+				r := newRig(t)
+				r.addFile("oauth", "old")
+				if err := fn(r); !errors.Is(err, context.Canceled) {
+					t.Fatalf("err = %v, want the call's own error", err)
+				}
+				a, creds, _ := r.store.Get(r.ctx, "oauth")
+				if string(creds.Files[".codex/auth.json"]) != "refreshed" || a.Uncertain != tt.uncertain || a.ActiveLeases != 0 {
+					t.Errorf("account = %+v, creds = %q", a, creds.Files)
+				}
+			})
+		}
+	}
+}
+
+func TestCheckRefusesAnUncertainLogin(t *testing.T) {
+	r := newRig(t)
+	r.addFile("oauth", "old")
+	l, err := r.store.Acquire(r.ctx, account.AcquireRequest{Provider: "cli:codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.Release(r.ctx, "oauth", l.ID, l.Account.Revision, "", account.Outcome{Uncertain: true}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := account.Check(r.ctx, r.store, resultRunner{}, account.CheckRequest{AccountID: "oauth", Profile: "openai_codex"})
+	if status != account.CheckUncertain || err == nil {
+		t.Errorf("Check = %q, %v", status, err)
+	}
+}
+
+// keepingRunner is a resultRunner whose runtime keeps changed login files until Discard.
+type keepingRunner struct {
+	resultRunner
+	discarded *[]string
+	discard   func()
+}
+
+func (k keepingRunner) Discard(_ context.Context, lease string) error {
+	*k.discarded = append(*k.discarded, lease)
+	k.discard()
+	return nil
+}
+
+// brokenStore fails on purpose, or replaces the login while it is lent.
+type brokenStore struct {
+	*accountmock.Store
+	failSave, failRelease, replace bool
+}
+
+func (s *brokenStore) SaveCredentials(ctx context.Context, id, lease string, rev uint64, c account.Credentials) (uint64, error) {
+	if s.replace {
+		a, _, _ := s.Get(ctx, id)
+		if _, err := s.Put(ctx, a, &account.Credentials{Files: map[string][]byte{loginName: []byte("another sign-in")}}, account.PutReplace); err != nil {
+			return 0, err
+		}
+	}
+	if s.failSave {
+		return 0, errors.New("disk full")
+	}
+	return s.Store.SaveCredentials(ctx, id, lease, rev, c)
+}
+
+var errRelease = errors.New("store unreachable")
+
+func (s *brokenStore) Release(ctx context.Context, id, lease string, rev uint64, model string, o account.Outcome) error {
+	if s.failRelease {
+		return errRelease
+	}
+	return s.Store.Release(ctx, id, lease, rev, model, o)
+}
+
+// The files a CLI rewrote are deleted only when the store has them and the lease is over, or when
+// nobody needs them any more. A lease that could not be released is reported.
+func TestLoginFilesAreDiscardedOnceAccountedFor(t *testing.T) {
+	refreshed := map[string]string{loginName: "refreshed"}
+	for name, tt := range map[string]struct {
+		store   brokenStore
+		files   map[string]string
+		err     error
+		discard bool
+		want    error
+	}{
+		"stored":                    {files: refreshed, discard: true},
+		"nothing changed":           {},
+		"stored, the call failed":   {files: refreshed, err: context.Canceled, discard: true, want: context.Canceled},
+		"not stored":                {store: brokenStore{failSave: true}, files: refreshed, want: account.ErrCredentialWriteBack},
+		"not released":              {store: brokenStore{failRelease: true}, files: refreshed, want: errRelease},
+		"unchanged, not released":   {store: brokenStore{failRelease: true}, want: errRelease},
+		"failed and not released":   {store: brokenStore{failRelease: true}, err: context.Canceled, want: errRelease},
+		"signed in again meanwhile": {store: brokenStore{replace: true}, files: refreshed, discard: true, want: account.ErrCredentialWriteBack},
+		"may still run":             {files: refreshed, err: sandbox.ErrNotStopped, want: sandbox.ErrNotStopped},
+	} {
+		for _, call := range []string{"run", "check"} {
+			t.Run(name+"/"+call, func(t *testing.T) {
+				r := newRig(t)
+				r.addFile("oauth", "old")
+				store := tt.store
+				store.Store = r.store
+				var discarded []string
+				k := keepingRunner{resultRunner{files: tt.files, err: tt.err}, &discarded, func() {
+					if a := r.account("oauth"); a.ActiveLeases != 0 {
+						t.Error("discarded before the lease was released")
+					}
+				}}
+				var err error
+				if call == "run" {
+					r.pool.Store, r.pool.Runner = &store, k
+					_, _, err = r.pool.Run(r.ctx, baseRequest(t), "")
+				} else {
+					_, err = account.Check(r.ctx, &store, k, account.CheckRequest{AccountID: "oauth", Profile: "openai_codex"})
+				}
+				if !errors.Is(err, tt.want) {
+					t.Errorf("err = %v, want %v", err, tt.want)
+				}
+				if (len(discarded) == 1) != tt.discard {
+					t.Errorf("discarded %v, want %v", discarded, tt.discard)
+				}
+			})
+		}
 	}
 }

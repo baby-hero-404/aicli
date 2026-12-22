@@ -2,14 +2,15 @@ package docker
 
 import (
 	"context"
-	"github.com/baby-hero-404/aicli/sandbox"
-	"github.com/baby-hero-404/aicli/sandbox/internal/conformance"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/baby-hero-404/aicli/sandbox"
+	"github.com/baby-hero-404/aicli/sandbox/internal/conformance"
 )
 
 // requireDockerTests gates tests that need a running Docker daemon and a sandbox image.

@@ -412,8 +412,14 @@ func TestLoginTicketAndCompleteLogin(t *testing.T) {
 	if !ok || err != nil {
 		t.Fatalf("ticket: %v %v", ok, err)
 	}
-	if !strings.Contains(e.h.LoginBanner(tt), "agy") {
-		t.Errorf("banner = %q", e.h.LoginBanner(tt))
+	// The terminal is in a container, so the command must not wait for a browser there.
+	for ref, want := range map[string]string{
+		"antigravity": "Run agy login --no-browser,", "openai_codex": "Run codex login --device-auth,",
+		"claude_code": "Run claude auth login,", "unknown": "Run the CLI's login command,",
+	} {
+		if got := e.h.LoginBanner(ticket.Ticket{Value: `{"profile":"` + ref + `"}`}); !strings.Contains(got, want) {
+			t.Errorf("%s: banner = %q, want %q", ref, got, want)
+		}
 	}
 	if err := e.h.CompleteLogin(tt, capture.Result{Files: map[string]string{".bashrc": "x"}}); err == nil {
 		t.Error("a session without login files must fail")

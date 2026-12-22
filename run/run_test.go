@@ -14,6 +14,7 @@ import (
 
 	"github.com/baby-hero-404/aicli/cli/builtin"
 	"github.com/baby-hero-404/aicli/sandbox"
+	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
 )
 
 // fakeRuntime records requests and replies from a script of results.
@@ -617,6 +618,55 @@ func TestRun_StagedLoginsAreRemovedFromTheSessionDir(t *testing.T) {
 			}
 			if _, err := os.Stat(other); err != nil {
 				t.Errorf("the CLI's own session state was removed: %v", err)
+			}
+		})
+	}
+}
+
+// reclaimable is a runtime that keeps the files of a lease until Discard.
+type reclaimable struct {
+	*sandboxmock.Runtime
+	sandbox.Reclaimer
+}
+
+// With a lease, the session directory may hold the only copy of a login: it stays for Reclaim.
+func TestRun_LeavesALoginThatIsNotAccountedFor(t *testing.T) {
+	changed := &sandbox.CommandResult{UpdatedCredentialFiles: map[string]string{"/home/agent/.claude/.credentials.json": "NEW"}}
+	for name, tt := range map[string]struct {
+		lease string
+		res   *sandbox.CommandResult
+		err   error
+		plain bool // a runtime that cannot reclaim
+		kept  bool
+	}{
+		"unchanged":                     {lease: "L"},
+		"changed":                       {lease: "L", res: changed, kept: true},
+		"changed, no lease":             {res: changed},
+		"changed, nobody could find it": {lease: "L", res: changed, plain: true},
+		"may still run":                 {lease: "L", err: sandbox.ErrNotStopped, kept: true},
+		"may still run, no lease":       {err: sandbox.ErrNotStopped},
+		"failed":                        {lease: "L", err: errors.New("boom")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := baseReq(t)
+			req.SessionDir, req.LeaseID = filepath.Join(t.TempDir(), "s"), tt.lease
+			req.CredentialFiles = map[string]string{".claude/.credentials.json": "TOKEN"}
+			login := filepath.Join(req.SessionDir, ".claude", ".credentials.json")
+			mock := &sandboxmock.Runtime{Err: tt.err, OnRun: func(sandbox.CommandRequest) {
+				if err := errors.Join(os.MkdirAll(filepath.Dir(login), 0o755), os.WriteFile(login, []byte("NEW"), 0o600)); err != nil {
+					t.Error(err)
+				}
+			}}
+			if tt.res != nil {
+				mock.Results = []*sandbox.CommandResult{tt.res}
+			}
+			var rt sandbox.Runtime = reclaimable{Runtime: mock}
+			if tt.plain {
+				rt = mock
+			}
+			_, _ = (&Runner{Runtime: rt}).Run(t.Context(), req)
+			if _, err := os.Stat(login); (err == nil) != tt.kept {
+				t.Errorf("kept: %v, want %v", err == nil, tt.kept)
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/cli/builtin"
+	"github.com/baby-hero-404/aicli/internal/sealed"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/rules"
 )
@@ -20,6 +21,16 @@ func registry(t *testing.T) *cli.Registry {
 		t.Fatal(err)
 	}
 	return reg
+}
+
+// as returns a's capability T, failing the test when the adapter lacks it.
+func as[T any](t *testing.T, a cli.Adapter) T {
+	t.Helper()
+	c, ok := a.(T)
+	if !ok {
+		t.Fatalf("%s lacks the capability %T", a.Name(), *new(T))
+	}
+	return c
 }
 
 // The vendor signatures moved here from package rules; these are the corpus that pinned them.
@@ -189,7 +200,7 @@ func TestAdapter_StreamingArgs(t *testing.T) {
 				t.Fatalf("unknown ref %s", tt.ref)
 			}
 			in := slices.Clone(tt.args)
-			got, err := a.StreamingArgs(p, tt.args)
+			got, err := as[cli.Streamer](t, a).StreamingArgs(p, tt.args)
 			if tt.wantErr {
 				if !errors.Is(err, cli.ErrUnsupported) && !errors.Is(err, cli.ErrInvalidArgs) {
 					t.Fatalf("err = %v, want ErrUnsupported or ErrInvalidArgs", err)
@@ -213,7 +224,7 @@ func TestAdapter_BuiltinProfilesKeepPromptNextToDashP(t *testing.T) {
 	reg := registry(t)
 	for _, ref := range []string{"antigravity", "antigravity_notools"} {
 		p, a, _ := reg.Lookup(ref)
-		got, err := a.StreamingArgs(p, p.Args)
+		got, err := as[cli.Streamer](t, a).StreamingArgs(p, p.Args)
 		if err != nil {
 			t.Fatalf("%s: %v", ref, err)
 		}
@@ -232,7 +243,7 @@ func TestAdapter_StdinPrompt(t *testing.T) {
 
 	t.Run("agy no-tools sends one stream-json turn with its session args", func(t *testing.T) {
 		p, a, _ := reg.Lookup("antigravity_notools")
-		argv, stdin, err := a.StdinPrompt("antigravity_notools", p, p.Args, "hi \"x\"\nline2")
+		argv, stdin, err := as[cli.StdinPrompter](t, a).StdinPrompt("antigravity_notools", p, p.Args, "hi \"x\"\nline2")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,7 +256,7 @@ func TestAdapter_StdinPrompt(t *testing.T) {
 	})
 	t.Run("claude no-tools drops the prompt-file argument and keeps the boolean -p", func(t *testing.T) {
 		p, a, _ := reg.Lookup("claude_code_notools")
-		argv, stdin, err := a.StdinPrompt("claude_code_notools", p, p.Args, "text")
+		argv, stdin, err := as[cli.StdinPrompter](t, a).StdinPrompt("claude_code_notools", p, p.Args, "text")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -259,19 +270,26 @@ func TestAdapter_StdinPrompt(t *testing.T) {
 		}
 	})
 	t.Run("other profiles keep their args and send the text", func(t *testing.T) {
-		p, a, _ := reg.Lookup("openai_codex_notools")
-		argv, stdin, err := a.StdinPrompt("openai_codex_notools", p, p.Args, "text")
+		p, a, _ := reg.Lookup("claude_code")
+		argv, stdin, err := as[cli.StdinPrompter](t, a).StdinPrompt("claude_code", p, p.Args, "text")
 		if err != nil || !slices.Equal(argv, p.Args) || string(stdin) != "text" {
 			t.Errorf("argv = %q, stdin = %q, err = %v", argv, stdin, err)
+		}
+	})
+	t.Run("codex needs no framing of its own", func(t *testing.T) {
+		_, a, _ := reg.Lookup("openai_codex_notools")
+		if _, ok := a.(cli.StdinPrompter); ok {
+			t.Error("codex reads the plain prompt; it should not declare stdin framing")
 		}
 	})
 }
 
 func TestAdapter_EncodeTurnAndResultLines(t *testing.T) {
 	reg := registry(t)
-	_, agy, _ := reg.Lookup("antigravity")
-	_, claude, _ := reg.Lookup("claude_code")
-	_, codex, _ := reg.Lookup("openai_codex")
+	_, agyCLI, _ := reg.Lookup("antigravity")
+	_, claudeCLI, _ := reg.Lookup("claude_code")
+	_, codexCLI, _ := reg.Lookup("openai_codex")
+	agy, claude := as[cli.WarmStarter](t, agyCLI), as[cli.WarmStarter](t, claudeCLI)
 
 	if line, err := agy.EncodeTurn("p"); err != nil || string(line) != `{"event":"user","message":{"content":"p"}}` {
 		t.Errorf("agy turn = %s, %v", line, err)
@@ -279,8 +297,8 @@ func TestAdapter_EncodeTurnAndResultLines(t *testing.T) {
 	if line, err := claude.EncodeTurn("p"); err != nil || string(line) != `{"message":{"content":[{"text":"p","type":"text"}],"role":"user"},"type":"user"}` {
 		t.Errorf("claude turn = %s, %v", line, err)
 	}
-	if _, err := codex.EncodeTurn("p"); !errors.Is(err, cli.ErrUnsupported) {
-		t.Errorf("codex turn err = %v, want ErrUnsupported", err)
+	if _, ok := codexCLI.(cli.WarmStarter); ok {
+		t.Error("codex has no warm start and must not declare one")
 	}
 	if !agy.ResultLine([]byte(`{"event":"result"}`)) || agy.ResultLine([]byte(`{"event":"step_update"}`)) || agy.ResultLine([]byte("not json")) {
 		t.Error("agy result detection")
@@ -288,8 +306,11 @@ func TestAdapter_EncodeTurnAndResultLines(t *testing.T) {
 	if !claude.ResultLine([]byte(`{"type":"result"}`)) || claude.ResultLine([]byte(`{"type":"assistant"}`)) {
 		t.Error("claude result detection")
 	}
-	if !agy.WaitsForReady() || !agy.IsReadyLine([]byte(`{"event":"init"}`)) || claude.WaitsForReady() {
-		t.Error("readiness: agy waits for init, claude does not")
+	if !as[cli.ReadySignaler](t, agyCLI).IsReadyLine([]byte(`{"event":"init"}`)) {
+		t.Error("agy waits for init")
+	}
+	if _, ok := claudeCLI.(cli.ReadySignaler); ok {
+		t.Error("claude prints nothing before its first turn and must not declare readiness")
 	}
 }
 
@@ -310,10 +331,10 @@ func TestAdapter_OutputFormatAndDecoder(t *testing.T) {
 	if codex.OutputFormat([]string{"exec", "--json", "-"}) != cli.FormatJSONL || codex.OutputFormat([]string{"exec", "-"}) != cli.FormatText {
 		t.Error("codex output format")
 	}
-	if _, ok := agy.Decoder(cli.FormatJSONL); !ok {
+	if _, ok := as[cli.OutputDecoder](t, agy).Decoder(cli.FormatJSONL); !ok {
 		t.Error("agy stream-json has a decoder")
 	}
-	if _, ok := agy.Decoder(cli.FormatJSON); ok {
+	if _, ok := as[cli.OutputDecoder](t, agy).Decoder(cli.FormatJSON); ok {
 		t.Error("agy single-object json has no decoder in this release")
 	}
 }
@@ -321,18 +342,19 @@ func TestAdapter_OutputFormatAndDecoder(t *testing.T) {
 func TestAdapter_CodexModelAndSchemaAndState(t *testing.T) {
 	reg := registry(t)
 	p, codex, _ := reg.Lookup("openai_codex")
-	got, err := codex.WithModel([]string{"exec", "--json", "-"}, "gpt-x")
+	got, err := as[cli.ModelSelector](t, codex).WithModel([]string{"exec", "--json", "-"}, "gpt-x")
 	if err != nil || !slices.Equal(got, []string{"exec", "-m", "gpt-x", "--json", "-"}) {
 		t.Errorf("WithModel = %q, %v", got, err)
 	}
-	if _, err := codex.WithModel([]string{"--json"}, "gpt-x"); !errors.Is(err, cli.ErrInvalidArgs) {
+	if _, err := as[cli.ModelSelector](t, codex).WithModel([]string{"--json"}, "gpt-x"); !errors.Is(err, cli.ErrInvalidArgs) {
 		t.Errorf("WithModel without exec: %v", err)
 	}
-	if _, err := codex.WithOutputSchema(p, []string{"exec", "-"}, "{}"); !errors.Is(err, cli.ErrUnsupported) {
+	p.OutputSchemaFlag = ""
+	if _, err := as[cli.SchemaDeliverer](t, codex).WithOutputSchema(p, []string{"exec", "-"}, "{}"); !errors.Is(err, cli.ErrUnsupported) {
 		t.Errorf("profile without OutputSchemaFlag: %v", err)
 	}
 	p.OutputSchemaFlag = "--output-schema"
-	if got, err := codex.WithOutputSchema(p, []string{"exec", "-"}, "/s/schema.json"); err != nil || !slices.Equal(got, []string{"exec", "--output-schema", "/s/schema.json", "-"}) {
+	if got, err := as[cli.SchemaDeliverer](t, codex).WithOutputSchema(p, []string{"exec", "-"}, "/s/schema.json"); err != nil || !slices.Equal(got, []string{"exec", "--output-schema", "/s/schema.json", "-"}) {
 		t.Errorf("WithOutputSchema = %q, %v", got, err)
 	}
 }
@@ -367,66 +389,87 @@ func TestRegistry_Tools(t *testing.T) {
 	}
 }
 
-type fakeAdapter struct {
-	cli.Base
-	name string
-}
+// fakeAdapter has only the mandatory part: no optional capability at all.
+type fakeAdapter struct{ name string }
 
-func (f fakeAdapter) Name() string { return f.name }
+func (f fakeAdapter) Name() string                       { return f.name }
+func (fakeAdapter) OutputFormat([]string) cli.Format     { return cli.FormatText }
+func (fakeAdapter) ParseVersion(b []byte) (string, bool) { return cli.FirstVersion(b) }
 
 func TestNewRegistry_Validation(t *testing.T) {
-	adapters := builtin.Adapters()
-	extra := profile.Profile{CLI: "fake", Command: "fake", Args: []string{"-"}}
+	key := sealed.New()
+	fake := fakeAdapter{name: "fake"}
+	plain := profile.Profile{CLI: "fake", Command: "fake", Args: []string{"-"}}
+	with := func(change func(*profile.Profile)) map[string]profile.Profile {
+		p := plain.Clone()
+		change(&p)
+		return map[string]profile.Profile{"fake": p}
+	}
+	tests := []struct {
+		name     string
+		key      sealed.Key
+		adapters []cli.Adapter
+		profiles map[string]profile.Profile
+		wantErr  string
+	}{
+		{"a bare adapter and profile", key, []cli.Adapter{fake}, with(func(*profile.Profile) {}), ""},
+		{"a key not made by this module", sealed.Key{}, []cli.Adapter{fake}, nil, "closed"},
+		{"nil adapter", key, []cli.Adapter{nil}, nil, "empty name"},
+		{"adapter without a name", key, []cli.Adapter{fakeAdapter{}}, nil, "empty name"},
+		{"duplicate adapter name", key, []cli.Adapter{fake, fake}, nil, "duplicate"},
+		{"profile whose adapter is missing", key, builtin.Adapters(), with(func(*profile.Profile) {}), "not registered"},
+		{"stream args without streaming", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.StreamArgs = []string{"-s"} }), "streaming"},
+		{"session args without warm start", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.SessionArgs = []string{"-s"} }), "warm start"},
+		{"schema flag without schema delivery", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.OutputSchemaFlag = "--schema" }), "schema delivery"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := cli.NewRegistry(tt.key, tt.adapters, tt.profiles)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want one naming %q", err, tt.wantErr)
+			}
+		})
+	}
+}
 
-	t.Run("an out-of-tree adapter and profile register without touching aicli", func(t *testing.T) {
-		reg, err := cli.NewRegistry(append(slices.Clone(adapters), fakeAdapter{name: "fake"}), map[string]profile.Profile{"fake": extra})
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, a, ok := reg.Lookup("fake")
-		if !ok || a.Name() != "fake" || p.Command != "fake" {
-			t.Fatalf("Lookup(fake) = %+v, %v, %v", p, a, ok)
-		}
-		if !slices.Contains(reg.Refs(), "fake") || !slices.Contains(reg.Refs(), "claude_code") {
-			t.Errorf("Refs = %v", reg.Refs())
-		}
-		// The built-in registry never learns the extra profile.
-		if _, _, ok := registry(t).Lookup("fake"); ok {
-			t.Error("extra profile leaked into another registry")
-		}
-	})
-	t.Run("duplicate adapter name", func(t *testing.T) {
-		if _, err := cli.NewRegistry(append(slices.Clone(adapters), fakeAdapter{name: "codex"}), nil); err == nil {
-			t.Error("accepted a second adapter named codex")
-		}
-	})
-	t.Run("extra ref that is already built in", func(t *testing.T) {
-		if _, err := cli.NewRegistry(adapters, map[string]profile.Profile{"claude_code": {CLI: "claude"}}); err == nil {
-			t.Error("accepted an extra profile named like a built-in one")
-		}
-	})
-	t.Run("profile names an adapter that is not registered", func(t *testing.T) {
-		if _, err := cli.NewRegistry(adapters, map[string]profile.Profile{"fake": extra}); err == nil {
-			t.Error("accepted a profile without its adapter")
-		}
-		if _, err := cli.NewRegistry(adapters[:1], nil); err == nil {
-			t.Error("accepted built-in profiles whose adapters are missing")
-		}
-	})
-	t.Run("session args need an adapter that encodes turns", func(t *testing.T) {
-		p := extra
-		p.SessionArgs = []string{"--stdin"}
-		if _, err := cli.NewRegistry(append(slices.Clone(adapters), fakeAdapter{name: "fake"}), map[string]profile.Profile{"fake": p}); err == nil {
-			t.Error("accepted SessionArgs the adapter cannot serve")
-		}
-	})
-	t.Run("output schema flag needs an adapter that passes schemas", func(t *testing.T) {
-		p := extra
-		p.OutputSchemaFlag = "--schema"
-		if _, err := cli.NewRegistry(append(slices.Clone(adapters), fakeAdapter{name: "fake"}), map[string]profile.Profile{"fake": p}); err == nil {
-			t.Error("accepted an OutputSchemaFlag the adapter cannot serve")
-		}
-	})
+// A CLI without an optional capability is refused, never served by a stand-in.
+func TestRegistry_MissingCapabilities(t *testing.T) {
+	reg, err := cli.NewRegistry(sealed.New(), []cli.Adapter{fakeAdapter{name: "fake"}},
+		map[string]profile.Profile{"fake": {CLI: "fake", Command: "fake"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps, ok := reg.Capabilities("fake"); !ok || caps.Model || caps.Efforts != nil {
+		t.Errorf("Capabilities = %+v, %v", caps, ok)
+	}
+	if _, err := reg.ResumeInvocation("fake", "s1", []string{"-p", "x"}); !errors.Is(err, cli.ErrResumeUnsupported) {
+		t.Errorf("resume: %v", err)
+	}
+	if tools := reg.Tools(); len(tools) != 0 {
+		t.Errorf("Tools = %v", tools)
+	}
+	if hit, _ := reg.DetectQuotaExceeded("fake", "please try again later", 1); !hit {
+		t.Error("a CLI without its own quota signatures falls back to the generic ones")
+	}
+	if got := reg.DetectAuthInvalid("fake", "401 unauthorized"); got != rules.AuthInvalidSuspected {
+		t.Errorf("auth = %v, want suspected at most", got)
+	}
+}
+
+func TestRegistry_LookupReturnsCopies(t *testing.T) {
+	reg := registry(t)
+	p, _, _ := reg.Lookup("claude_code")
+	p.Args[0], p.StateEnv["CLAUDE_CONFIG_DIR"] = "changed", "changed"
+	again, _, _ := reg.Lookup("claude_code")
+	if again.Args[0] == "changed" || again.StateEnv["CLAUDE_CONFIG_DIR"] == "changed" {
+		t.Error("a Lookup result shares state with the registry")
+	}
 }
 
 func TestReplaceFlagPair(t *testing.T) {
@@ -469,12 +512,12 @@ func TestAdapter_ModelAndEffort(t *testing.T) {
 			args := tc.args
 			var err error
 			if tc.model != "" {
-				if args, err = a.WithModel(args, tc.model); err != nil {
+				if args, err = as[cli.ModelSelector](t, a).WithModel(args, tc.model); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if tc.effort != "" {
-				if args, err = a.WithEffort(args, tc.effort); err != nil {
+				if args, err = as[cli.EffortSelector](t, a).WithEffort(args, tc.effort); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -493,9 +536,6 @@ func TestAdapter_ModelAndEffort(t *testing.T) {
 	}
 	if _, ok := reg.Capabilities("nope"); ok {
 		t.Error("unknown ref has no capabilities")
-	}
-	if _, err := (cli.Base{}).WithEffort(nil, "low"); !errors.Is(err, cli.ErrUnsupported) {
-		t.Errorf("Base.WithEffort = %v", err)
 	}
 }
 

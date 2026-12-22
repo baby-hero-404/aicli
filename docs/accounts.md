@@ -30,8 +30,17 @@ res2, id, err := pool.Run(ctx, req, "")                                         
 
 **One lease per login file.** A refresh-token file must never be used by two processes: a refresh
 redeems the old token. `Put` therefore makes `MaxConcurrent` 1 for an account that holds files and
-refuses a larger value. API-key accounts keep the value given; 0 means unlimited. A crashed worker
-never releases; its lease simply stops counting when it expires.
+refuses a larger value. API-key accounts keep the value given; 0 means unlimited.
+
+**A crash.** A crashed worker never releases its lease. For an API key the lease simply stops
+counting when it expires. For login files it does not: the CLI may still be running, or may have
+redeemed the stored token without the new one being saved. The account then becomes `Uncertain`
+(state `uncertain`) and is not lent again until it is [recovered](#recovery-after-a-crash) or someone
+signs in again (`aicli-auth login --replace`).
+`check`, `enable` and `set` do not clear it, and storing the same files again is refused. Only the
+worker that holds the lease can still end it, by releasing it late, for example after the machine
+was suspended. Every new sign-in gets a new `Generation`; a run on the old login cannot change the
+new one.
 
 ## Outcomes
 
@@ -40,13 +49,47 @@ never releases; its lease simply stops counting when it expires.
 | Success | nothing |
 | Quota / rate limit | a cooldown until the reset time the CLI reported, else `DefaultCooldown` (5 minutes). It is recorded for the model the run named, otherwise for the whole account |
 | A login the CLI said is dead, in a way specific to that vendor (`AuthInvalidConfirmed`) | `AuthInvalid`: the account is skipped until it is replaced (`aicli-auth login --replace`, `import-dir --replace`, `add-key --replace`). A generic `401`, or a model-access error, never does this |
-| The refreshed login could not be stored | `AuthInvalid`, and the result is returned with an error wrapping `account.ErrCredentialWriteBack`: the stored token may already have been redeemed |
+| The refreshed login could not be stored | `Uncertain` (login files only), and the result is returned with an error wrapping `account.ErrCredentialWriteBack`: the stored token may already have been redeemed |
+| The lease could not be released | the run's result and the store's error; login files become `Uncertain` when the lease expires |
+| The lease was lost, or the runtime could not confirm that the CLI stopped (`sandbox.ErrNotStopped`) | `Uncertain` (login files only) |
+
+A cancelled or timed-out run still returns the login files the CLI rewrote, and `Pool` stores them.
 
 A failure is attributed to a login only if the run used the revision that is still current: a
 release against an old revision frees the lease and records cooldowns, and skips the quarantine, so
 a failure seen with an old login cannot disable one that has since been refreshed. The revision changes only when the
 credentials or their trust change, not on leases, renewals or cooldowns, so concurrent runs of an
 API-key account all release against the revision they acquired.
+
+The runtime keeps the login files a CLI changed, and those of a CLI that may still be running, until they
+are accounted for: `Pool` and `UseLease` call `Runner.Discard` after the store has the files and the lease
+is released. If the worker dies in between, or the store fails, recovery finds them. This includes files in
+a session directory. A `Runner` of your own that sets `LeaseID` must do the same.
+
+## Recovery after a crash
+
+`account.Recoverer`, run by `janitor` (`Config.Logins`, every 5 minutes) in the host application, works
+on accounts that are `Uncertain`. It waits a minute first, so a worker that was only suspended can
+report back. Then, for one account at a time and with the exclusive right to do so:
+
+1. It stops every container started for the crashed run and confirms that they are gone.
+2. It reads the login files that run last used, stores them if they changed, and deletes that copy.
+3. It runs the profile's login check. If the check passes, the account is usable again. If the CLI
+   confirms that the login is dead, the account is quarantined.
+
+The store refuses to end the state if a step was skipped, and there is no administrator override.
+
+| Situation | Result |
+|---|---|
+| The profile's check is not proven to detect a spent token (`Profile.AuthCheckDetectsSpentLogin`). **This is every built-in profile today** | Steps 1 and 2 are done, then the account waits for a new sign-in |
+| The run was on another machine or Docker daemon | Left to a `Recoverer` there |
+| The files are gone, for example `/tmp` was cleared by a reboot | A new sign-in is needed |
+| The container cannot be stopped, or the check could not run | Tried again at the next pass |
+| Another recovery is running, or one died | One at a time; a dead one is taken over after 10 minutes |
+| The run used `sandbox/host` | Not recoverable: a new sign-in is needed |
+
+`aicli-run` and `aicli-auth` record what a recovery needs but do not run one. Give the host application
+the same `TMPDIR` as the workers, because that is where the login copies are.
 
 ## Failover
 
@@ -55,7 +98,7 @@ API-key account all release against the revision they acquired.
   one deadline (`Timeout`, default 180 s). It does not retry a timeout, a cancel, a lost lease, an
   unconfirmed auth error or any other failure, and it tries at most 16 accounts. Running out of
   accounts is a result, not an error: `quota` (with the earliest `RetryAfter`) beats `auth`, and no
-  matching account at all is `auth`.
+  matching account at all, or only uncertain ones, is `auth`.
 - **`Pool.Run`** (agentic or resumed): leases once. It never replays a started turn on another
   account or model, because what the CLI did on the first one is not undone. `accountID` pins one
   account (a session's owner, or an explicit choice).
@@ -63,8 +106,9 @@ API-key account all release against the revision they acquired.
   the first lease it gets, so an idle account of a later target runs while an earlier one is busy.
   When every target is busy it waits (100 ms, doubling to 2 s, with jitter) until a lease frees or
   `ctx` ends (`timeout` for `OneShot`, the context error for `Run`). When nothing is busy it fails at once.
-- **A lost lease** (`Renew` fails or says the lease is gone) cancels the run, stores nothing and
-  returns `ErrLeaseLost`: the state of the login is unknown, so there is no failover.
+- **A lost lease** (`Renew` says the lease is gone, or keeps failing for a whole `LeaseTTL`) cancels the
+  run and returns `ErrLeaseLost`, with no failover. Login files become `Uncertain`; a token the CLI
+  had refreshed is still offered to the store, which takes it only if the lease can still be used.
 
 ## Who may use an account
 
@@ -146,8 +190,9 @@ func TestStore(t *testing.T) {
 
 `storetest` drives time through the `now` function it passes, so lease expiry and cooldowns are
 tested without sleeping. The behavior to keep: each method atomic per account; `Acquire` decides
-eligibility, stamps `LastSelectedAt` and adds the lease in one step; a `Release` of an unknown or
-expired lease returns `ErrLeaseLost` and changes nothing; `List` shows a record it cannot parse as
+eligibility, stamps `LastSelectedAt` and stores the lease, with the login's `Generation`, in one step
+before the credentials are returned; an expired lease on login files is kept and makes the account
+`Uncertain`; a `Release` of a lease that ended returns `ErrLeaseLost` and changes nothing; `List` shows a record it cannot parse as
 `Corrupt` and `Acquire` skips it; returned credentials are copies.
 
 A store must also persist `Owner`, `Scope`, `Groups` and `Label`, and honor `AcquireRequest`'s
@@ -155,14 +200,24 @@ A store must also persist `Owner`, `Scope`, `Groups` and `Label`, and honor `Acq
 `Routing` (`Subject.Tier` before `Priority` when tiered) and `Prefer` (first when eligible).
 `storetest` covers all three.
 
+`Among` limits a lease to the logins it lists, an account together with its `Generation`. `Inspect` takes a
+lease only to ask the CLI about the login, so a cooldown does not stand in the way and none is cleared.
+
+For recovery a store persists `AcquireRequest.Holder` with the lease and implements `ClaimRecovery`
+and `SaveRecovered`; `account/store.go` has the rules and `storetest` checks them.
+
 ## `account/filestore`
 
 A directory (mode `0700`; a symbolic link or a directory open to other users is refused). Each
-account is `<id>.json` (mode `0600`) holding its metadata, credentials and leases, replaced
+account is `<id>.account` (mode `0600`) holding its metadata, credentials and leases, replaced
 atomically (temporary file, `fsync`, one rename). Changing a record holds `flock` on `<id>.lock` for
 that change only: never across a run and never one lock for the whole store, so several processes
-share a directory. A leftover `<id>.json.tmp` from a crash is removed on the next access; a record
+share a directory. A leftover `<id>.account.tmp` from a crash is removed on the next access; a record
 that cannot be parsed, or that names another ID, is listed as `corrupt` and never leased.
+
+The marker file `.aicli-format` names the directory's format. `New` creates it in an empty directory
+and otherwise requires it: a directory with other content, another format version, or records of an
+older aicli beside the marker gives `ErrUnsupportedFormat` and is not touched.
 
 **Encryption is opt-in.** Without a passphrase the files are protected by operating-system permissions only (below). With `AICLI_ACCOUNT_PASSPHRASE_FILE` set, every record is encrypted (see [Encryption at rest](#encryption-at-rest)). Without it: Another process of
 the same user, a backup, a disk snapshot or an administrator reads them exactly as they read
@@ -205,7 +260,11 @@ aicli-auth remove     --id work [--force]
 aicli-auth encrypt                                         # encrypt every record (needs the passphrase file)
 ```
 
-- The store is `--store DIR`, else `AICLI_ACCOUNT_STORE`, else `$HOME/.aicli/accounts`.
+- `--models DIR` (or `AICLI_MODEL_CACHE`) names the model lists that go with the store, so that they learn
+  of a sign-in or removal. See [models.md](models.md).
+- The store is `--store DIR`, else `AICLI_ACCOUNT_STORE`, else `$HOME/.aicli/v2/accounts`. An older store
+  (`$HOME/.aicli/accounts`, records named `<id>.json`) is not read or converted: sign in again. Any
+  directory that is not empty and has no `.aicli-format` marker is refused and left unchanged.
 - `login` creates an empty `0700` temporary HOME, runs the profile's `LoginCommand` there attached to
   your terminal with a minimal environment (none of your API keys), reads the profile's login files
   from it, stores them and removes the HOME on every way out. Your own `$HOME` is neither read nor
@@ -218,7 +277,7 @@ aicli-auth encrypt                                         # encrypt every recor
   `--groups`. The CLI is an operator tool: it applies no `Policy`.
 - `check` leases the account (a check can refresh an OAuth token, so it must not run beside a real
   run; it waits up to 30 s for a busy account), runs the profile's auth check in a container, keeps a
-  refreshed login, and prints `ok` (exit 0), `auth_invalid`, `error`, `busy`, `disabled` (exit 1).
+  refreshed login, and prints `ok` (exit 0), `auth_invalid`, `uncertain`, `error`, `busy`, `disabled` (exit 1).
   Only a vendor-confirmed logout quarantines the account, and `check` never clears a quarantine.
 - `remove` refuses an account with a live lease unless `--force`.
 - Exit status: 0 success, 1 the command ran and failed, 2 a usage error or unknown account.

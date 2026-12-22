@@ -17,7 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/baby-hero-404/aicli/profile"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
 
@@ -123,7 +123,7 @@ func (s *Session) RunWith(ctx context.Context, term Terminal, opts RunOptions) (
 		return Result{}, fmt.Errorf("capture: sandbox layout: %w", err)
 	}
 	env := map[string]string{"TERM": "xterm", "HOME": layout.Workspace}
-	if p, ok := profile.Lookup(s.Profile); ok {
+	if p, ok := profileset.Lookup(s.Profile); ok {
 		maps.Copy(env, p.Env(layout.Workspace))
 	}
 	maps.Copy(env, s.Env)

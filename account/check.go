@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -28,7 +29,10 @@ const (
 	CheckError       CheckStatus = "error"
 	CheckBusy        CheckStatus = "busy"
 	CheckDisabled    CheckStatus = "disabled"
+	CheckUncertain   CheckStatus = "uncertain"
 )
+
+var errUncertain = errors.New("a run did not account for this login, so its token may be spent: log in again")
 
 // DefaultCheckBusyWait is how long Check waits for a run to free the account.
 const DefaultCheckBusyWait = 30 * time.Second
@@ -66,7 +70,7 @@ func Check(ctx context.Context, s Store, c Checker, req CheckRequest) (CheckStat
 	if ref == "" {
 		ref = acc.Profile
 	}
-	p, ok := profile.Lookup(ref)
+	p, ok := profileset.Lookup(ref)
 	switch {
 	case !ok:
 		return "", fmt.Errorf("%w: unknown profile %q", run.ErrInvalidRequest, ref)
@@ -81,62 +85,61 @@ func Check(ctx context.Context, s Store, c Checker, req CheckRequest) (CheckStat
 	if acc.AuthInvalid {
 		return CheckAuthInvalid, errors.New("the account is quarantined: log in again")
 	}
+	if acc.Uncertain {
+		return CheckUncertain, errUncertain
+	}
 
-	lease, status, err := acquireForCheck(ctx, s, acc, req)
+	lease, status, err := acquireForCheck(ctx, s, acc, req, holderOf(ctx, c))
 	if lease == nil {
 		return status, err
 	}
-	rev := lease.Account.Revision
-	outcome := Outcome{}
-	defer func() {
-		bg, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer stop()
-		_ = s.Release(bg, acc.ID, lease.ID, rev, "", outcome)
-	}()
+	return checkLeased(ctx, s, c, lease, p, ref, req.Base)
+}
 
-	files := make(map[string]string, len(lease.Creds.Files))
-	for k, v := range lease.Creds.Files {
-		files[k] = string(v)
-	}
-	r := req.Base
+// checkLeased runs the auth check of profile p (ref) on a leased login, keeps a refreshed login
+// and releases the lease with the outcome.
+func checkLeased(ctx context.Context, s Store, c Checker, lease *Lease, p profile.Profile, ref string, base run.Request) (CheckStatus, error) {
+	r := base
 	r.Profile, r.Command, r.AuthCheckCommand = ref, p.Command, p.AuthCheckCommand
-	r.CredentialFiles, r.CredentialEnv = files, lease.Creds.Env
+	r.CredentialFiles, r.CredentialEnv, r.LeaseID = lease.Creds.FileStrings(), lease.Creds.Env, lease.ID
 	if len(lease.Creds.Env) > 0 && r.NetworkMode == "" {
 		r.NetworkMode = sandbox.NetworkModeBridge
 	}
-	res, err := c.Check(ctx, r)
-	if err != nil {
-		return CheckError, fmt.Errorf("the check could not run: %w", err)
-	}
-	if len(res.UpdatedCredentialFiles) > 0 {
-		creds := lease.Creds.Clone()
-		if creds.Files == nil {
-			creds.Files = map[string][]byte{}
+	var status CheckStatus
+	var verdict error
+	err := UseLease(ctx, s, c, lease, func(ctx context.Context) Use {
+		res, checkErr := c.Check(ctx, r)
+		var use Use
+		if res != nil {
+			use.UpdatedFiles = res.UpdatedCredentialFiles
 		}
-		for k, v := range res.UpdatedCredentialFiles {
-			creds.Files[k] = []byte(v)
+		switch {
+		case checkErr != nil:
+			use.Outcome.Uncertain = errors.Is(checkErr, sandbox.ErrNotStopped)
+			status, verdict = CheckError, fmt.Errorf("the check could not run: %w", checkErr)
+		case res.OK():
+			use.Outcome.Success = true
+			status = CheckOK
+		case res.AuthInvalid:
+			use.Outcome.AuthInvalidConfirmed = res.AuthInvalidConfirmed
+			status, verdict = CheckAuthInvalid, errors.New("the login is not authenticated")
+		default:
+			status, verdict = CheckError, fmt.Errorf("the auth check was inconclusive (exit status %d)", res.ExitCode)
 		}
-		newRev, err := s.SaveCredentials(ctx, acc.ID, lease.ID, rev, creds)
-		if err != nil {
-			outcome.CredentialWriteBackFailed = true
-			return CheckError, fmt.Errorf("the refreshed login could not be stored, so the account is quarantined: %w", err)
-		}
-		rev = newRev
-	}
+		return use
+	})
 	switch {
-	case res.OK():
-		outcome.Success = true
-		return CheckOK, nil
-	case res.AuthInvalid:
-		outcome.AuthInvalidConfirmed = res.AuthInvalidConfirmed
-		return CheckAuthInvalid, errors.New("the login is not authenticated")
+	case errors.Is(err, ErrCredentialWriteBack):
+		return CheckError, fmt.Errorf("the refreshed login could not be stored, so the account must log in again: %w", err)
+	case err != nil:
+		return CheckError, fmt.Errorf("the check could not be recorded: %w", errors.Join(err, verdict))
 	}
-	return CheckError, fmt.Errorf("the auth check was inconclusive (exit status %d)", res.ExitCode)
+	return status, verdict
 }
 
 // acquireForCheck leases acc, waiting while a run holds it. On failure the lease is nil and the
 // status says why ("" for a store error).
-func acquireForCheck(ctx context.Context, s Store, acc Account, req CheckRequest) (*Lease, CheckStatus, error) {
+func acquireForCheck(ctx context.Context, s Store, acc Account, req CheckRequest, holder sandbox.Holder) (*Lease, CheckStatus, error) {
 	wait := req.BusyWait
 	if wait <= 0 {
 		wait = DefaultCheckBusyWait
@@ -148,7 +151,7 @@ func acquireForCheck(ctx context.Context, s Store, acc Account, req CheckRequest
 	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	for {
-		lease, err := s.Acquire(ctx, AcquireRequest{Provider: acc.Provider, AccountID: acc.ID, LeaseTTL: DefaultLeaseTTL})
+		lease, err := s.Acquire(ctx, AcquireRequest{Provider: acc.Provider, AccountID: acc.ID, LeaseTTL: DefaultLeaseTTL, Holder: holder})
 		var na *NoAccountError
 		switch {
 		case err == nil:
@@ -160,6 +163,8 @@ func acquireForCheck(ctx context.Context, s Store, acc Account, req CheckRequest
 				}
 				return nil, CheckBusy, fmt.Errorf("a run has held the account for %s", wait)
 			}
+		case errors.As(err, &na) && na.Kind == KindUncertain:
+			return nil, CheckUncertain, errUncertain
 		case errors.As(err, &na):
 			return nil, CheckError, fmt.Errorf("the account cannot be leased now (%v)", na)
 		default:
