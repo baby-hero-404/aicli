@@ -159,16 +159,26 @@ func TestRoutingExampleJSONValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discovery.New: %v", err)
 	}
-	// Ensure exact versions match docker/base/Dockerfile and agy has no static list.
+	// Ensure exact versions match docker/base/Dockerfile. agy lists the models of its login itself.
 	versions := map[string]string{}
 	for _, s := range rf.StaticModels {
 		versions[s.CLI] = s.Version
 	}
-	if versions["claude"] != "2.1.348" || versions["codex"] != "0.177.3" {
-		t.Errorf("static versions = %v, want claude=2.1.348 codex=0.177.3", versions)
+	if _, agy := versions["agy"]; agy || versions["claude"] != "2.1.348" || versions["codex"] != "0.177.3" {
+		t.Errorf("static versions = %v, want claude=2.1.348 codex=0.177.3 and no agy", versions)
 	}
-	if _, hasAgy := versions["agy"]; hasAgy {
-		t.Errorf("agy should not have a static list until recorded, got %q", versions["agy"])
+	// The effort is part of the names that agy lists, so it decides the tier.
+	for _, family := range []string{"gemini-helium", "gemini-4-hydrogen"} {
+		for effort, want := range map[string]model.Tier{"low": model.Low, "medium": model.Medium, "high": model.High, "xhigh": model.High} {
+			if class, ok := rules.Classify("agy", family+"-"+effort); !ok || class.Tier != want {
+				t.Errorf("agy %s-%s: tier = %q, classified = %v, want %q", family, effort, class.Tier, ok, want)
+			}
+		}
+	}
+	// "high" takes the first one, and Fable needs usage credits that a login may not have.
+	opus, _ := rules.Classify("claude", "claude-opus-5-5")
+	if fable, _ := rules.Classify("claude", "claude-fable-5-2"); opus.Priority >= fable.Priority {
+		t.Errorf("opus has priority %d and fable %d, want opus first", opus.Priority, fable.Priority)
 	}
 }
 
@@ -552,6 +562,29 @@ func TestDemoCodexTurnsShowTheirOwnTokens(t *testing.T) {
 	}
 	if want := []string{"20", "20", "20"}; !slices.Equal(got, want) {
 		t.Fatalf("tokens of the turns = %q, want %q", got, want)
+	}
+}
+
+// A routed request has no task ID, and the demo must still give every conversation a session of its own.
+func TestDemoSessionsAreSeparate(t *testing.T) {
+	p, _ := profileset.Lookup("openai_codex")
+	runner := run.Runner{Runtime: &demoRuntime{}}
+	seen := map[string]bool{}
+	for _, model := range []string{"demo-codex-mini", "demo-codex-standard"} {
+		req := run.Request{Profile: "openai_codex", Command: p.Command, Args: p.Args, Model: model, Prompt: "hi", Workspace: t.TempDir(), SessionDir: t.TempDir(), OnEvent: func(stream.Event) {}}
+		res, err := runner.Run(t.Context(), req)
+		if err != nil || !strings.HasPrefix(res.FinalMessage, "First turn") || res.Telemetry == nil || res.Telemetry.TokensUsed != 20 {
+			t.Fatalf("first turn = %+v, err = %v", res, err)
+		}
+		if seen[res.SessionID] {
+			t.Fatalf("session %q was given twice", res.SessionID)
+		}
+		seen[res.SessionID] = true
+		req.ResumeSessionID = res.SessionID
+		res, err = runner.Run(t.Context(), req)
+		if err != nil || !strings.HasPrefix(res.FinalMessage, "Session resumed") || res.Telemetry == nil || res.Telemetry.TokensUsed != 40 {
+			t.Fatalf("second turn = %+v, err = %v", res, err)
+		}
 	}
 }
 

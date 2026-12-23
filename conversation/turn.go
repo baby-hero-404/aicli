@@ -296,6 +296,7 @@ func (s *Service) executeProfile(ctx context.Context, p Principal, c Conversatio
 	// The model and effort were checked against the allowlist when the turn was accepted.
 	base.Profile, base.Command, base.Args, base.ExtraArgs = c.Profile, prof.Command, prof.Args, nil
 	base.Prompt, base.ResumeSessionID = message, c.SessionID
+	base.PromptViaStdin = true // a CLI that reads a prompt file shows it among its tool calls
 	usage.resumed = c.SessionID != ""
 	if t.Model != "" {
 		base.Model = t.Model

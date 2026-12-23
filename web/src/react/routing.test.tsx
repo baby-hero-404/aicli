@@ -422,6 +422,9 @@ describe("routed conversations", () => {
     expect(panel.getByRole<HTMLButtonElement>("button", { name: "Switch" }).disabled).toBe(true);
     await user.selectOptions(panel.getByRole("combobox", { name: "Provider" }), "claude");
     expect(panel.getByText(/claude will get a summary/)).toBeTruthy();
+    // It is told apart from the choice for the next message.
+    expect(panel.getByRole("group", { name: "Switch to" })).toBeTruthy();
+    expect(screen.getAllByRole("group", { name: "Model choice" })).toHaveLength(1);
     await user.click(panel.getByRole("button", { name: "Switch" }));
     await screen.findByText("The next message goes to claude.");
     expect(server.callsTo("/switch")[0]?.body).toEqual({ selection: { provider: "1:claude" } });

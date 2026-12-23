@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../client";
-import { addEvent, buildTurns, describeRoute, failureMessage, runningTurn, sessionExpired } from "./model";
+import { addEvent, buildTurns, describeRoute, failureMessage, runningTurn, sessionExpired, kindMessage } from "./model";
 
 const ev = (seq: number, kind: ConversationEvent["kind"], extra: Partial<ConversationEvent> = {}): ConversationEvent => ({
   seq,
@@ -150,5 +150,16 @@ describe("describeRoute", () => {
     { name: "names the model the CLI reports instead", reportedModel: "atlas-mini", want: "claude · atlas (atlas-v2), answered by atlas-mini · high" },
   ])("$name", ({ reportedModel, want }) => {
     expect(describeRoute({ provider: "claude", model: "atlas", rawModel: "atlas-v2", rawEffort: "high", reportedModel })).toBe(want);
+  });
+});
+
+describe("messages of a conversation that is bound to one login", () => {
+  it("does not claim that no account works when one login cannot be used", () => {
+    expect(kindMessage("login_unavailable")).not.toMatch(/No AI account/);
+    expect(kindMessage("login_unavailable")).toMatch(/new conversation/);
+  });
+
+  it("says what can still be done when the conversation cannot move", () => {
+    expect(failureMessage("transfer_refused")).toMatch(/new conversation/);
   });
 });

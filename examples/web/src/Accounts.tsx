@@ -125,13 +125,15 @@ function Providers({ client, demo, onStart }: { client: AccountsClient; demo: bo
           {data.providers.map((provider) => {
             const accounts = data.accounts.filter((a) => a.provider === provider.provider);
             const ready = accounts.some((a) => a.canUse && a.state === "ok");
+            // A busy account is signed in and working, for example on the summary of the last turn.
+            const inUse = !ready && accounts.some((a) => a.canUse && a.state === "busy");
             const profile = provider.profiles[0];
             const label = providerNames[provider.provider] ?? provider.label;
             return (
               <li key={provider.provider}>
                 <div className="provider-name"><ProviderIcon provider={provider.provider} /><strong>{label}</strong></div>
                 <span className="provider-count">{accounts.length} {accounts.length === 1 ? "account" : "accounts"}</span>
-                <span className="aicli-badge" data-state={ready ? "ok" : "none"}>{ready ? "Ready" : accounts.length ? "Not ready" : "No login"}</span>
+                <span className="aicli-badge" data-state={ready || inUse ? "ok" : "none"}>{ready ? "Ready" : inUse ? "In use" : accounts.length ? "Not ready" : "No login"}</span>
                 {!demo && provider.methods.pty && profile && (
                   <button type="button" disabled={!!busy} aria-label={`Sign in to ${label}`} onClick={() => void start(profile)}>
                     {busy === profile ? "Opening…" : "Sign in"}
@@ -142,7 +144,7 @@ function Providers({ client, demo, onStart }: { client: AccountsClient; demo: bo
           })}
         </ul>
       )}
-      {!demo && <p className="aicli-hint">Start the login shell, run the command shown, then select <strong>Save &amp; Exit</strong> after authorization. For login files or API keys, use <a href="#accounts">Accounts</a>.</p>}
+      {!demo && <p className="aicli-hint"><strong>Sign in</strong> gives you a link to open. The login is saved when you have finished there. For login files or API keys, use <a href="#accounts">Accounts</a>.</p>}
     </section>
   );
 }

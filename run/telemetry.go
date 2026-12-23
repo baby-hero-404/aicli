@@ -19,6 +19,11 @@ type cliTelemetry struct {
 		InputTokens  int64  `json:"input_tokens"`
 		OutputTokens int64  `json:"output_tokens"`
 		TotalTokens  *int64 `json:"total_tokens"`
+		// Claude leaves the cached part of the prompt out of input_tokens.
+		CacheCreation int64 `json:"cache_creation_input_tokens"`
+		CacheRead     int64 `json:"cache_read_input_tokens"`
+		// agy leaves it out of input_tokens and total_tokens.
+		AgyCacheRead int64 `json:"cache_read_tokens"`
 	} `json:"usage"`
 }
 
@@ -71,9 +76,9 @@ func ParseTelemetry(output string) (Telemetry, bool) {
 			matched = true
 		case t.Usage != nil:
 			if t.Usage.TotalTokens != nil {
-				candidate.TokensUsed = *t.Usage.TotalTokens
+				candidate.TokensUsed = *t.Usage.TotalTokens + t.Usage.AgyCacheRead
 			} else {
-				candidate.TokensUsed = t.Usage.InputTokens + t.Usage.OutputTokens
+				candidate.TokensUsed = t.Usage.InputTokens + t.Usage.CacheCreation + t.Usage.CacheRead + t.Usage.AgyCacheRead + t.Usage.OutputTokens
 			}
 			matched = true
 		}

@@ -282,7 +282,7 @@ func TestConversationKeepsItsRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.ok(h, "two")
-	if req := c.lastJob(); req.ResumeSessionID != "native-session-1" || req.Prompt != "two" || req.Model != "brook" || !strings.HasSuffix(req.SessionDir, bound.Dir+"/home") {
+	if req := c.lastJob(); req.ResumeSessionID != "native-session-1" || req.Prompt != "two" || req.Model != "brook" || !req.PromptViaStdin || !strings.HasSuffix(req.SessionDir, bound.Dir+"/home") {
 		t.Errorf("request = %+v", req)
 	}
 	if after := c.route(h).Binding; after != bound {

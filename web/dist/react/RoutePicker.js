@@ -84,7 +84,7 @@ function ChoiceStatus({ choices: { error, reload }, className }) {
 * Selects for quality, provider, model and effort. Each starts on Auto, which leaves the choice to the
 * settings. It only filters what the server offers: whether choices go together is the server's to say.
 */
-function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = [], disabled = false, className }) {
+function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = [], disabled = false, className, legend = "Model choice" }) {
 	const id = useId();
 	const { list } = choices;
 	if (!list) return /* @__PURE__ */ jsx(ChoiceStatus, {
@@ -167,7 +167,7 @@ function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = 
 	return /* @__PURE__ */ jsxs("fieldset", {
 		className: cls("aicli-picker", className),
 		children: [
-			/* @__PURE__ */ jsx("legend", { children: "Model choice" }),
+			/* @__PURE__ */ jsx("legend", { children: legend }),
 			!hide.includes("model") && select("Quality", exact ? AUTO : value.tier ?? AUTO, list.tiers.map((t) => ({
 				value: t.name,
 				label: t.name

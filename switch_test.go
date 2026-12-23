@@ -98,7 +98,7 @@ func TestSwitchProvider(t *testing.T) {
 		t.Errorf("route = %+v, %v", now, c.dirs(h))
 	}
 	c.ok(h, "message 4")
-	if req := c.lastJob(); req.ResumeSessionID != "native-session-2" || req.Prompt != "message 4" || req.Model != "atlas-v2" {
+	if req := c.lastJob(); req.ResumeSessionID != "native-session-2" || req.Prompt != "message 4" || !req.PromptViaStdin || req.Model != "atlas-v2" {
 		t.Errorf("request = %+v", req)
 	}
 	// The history goes on under the same ID, with the provider of each turn.
@@ -290,6 +290,46 @@ func TestTransferWithoutASummary(t *testing.T) {
 			t.Errorf("route = %+v", r)
 		}
 		c.ok(h, "goes on") // with the source
+	})
+	// A CLI without a text mode cannot be asked for a summary. None is needed while the messages
+	// themselves are handed over, every one of them.
+	noText := func(cfg *Config, c *chat) {
+		evidence := c.runner.evidence
+		c.runner.evidence = func(ref string) cli.Evidence {
+			e := evidence(ref)
+			e.Text = e.Text && ref != "openai_codex_notools"
+			return e
+		}
+	}
+	t.Run("a source without a text mode hands over a short conversation", func(t *testing.T) {
+		t.Parallel()
+		c := newChat(t, noText)
+		h := c.open()
+		c.talk(h, 1, 5)
+		c.switchTo(h, WithProvider("claude"))
+		c.ok(h, "next")
+		if p := c.lastPrompt(); !strings.Contains(p, "> message 1\n") || !strings.Contains(p, "> message 5\n") || strings.Contains(p, "Summary:") {
+			t.Errorf("prompt:\n%s", p)
+		}
+	})
+	t.Run("a source without a text mode keeps a conversation that would lose messages", func(t *testing.T) {
+		t.Parallel()
+		for name, change := range map[string]func(*conversation.Transfer){
+			"turns": func(tr *conversation.Transfer) { tr.MaxTurns = 2 },
+			"bytes": func(tr *conversation.Transfer) { tr.MaxBytes = 700 },
+		} {
+			c := newChat(t, func(cfg *Config, c *chat) {
+				noText(cfg, c)
+				change(cfg.Conversations.Routing.Transfer)
+			})
+			h := c.open()
+			c.talk(h, 1, 2)
+			c.ok(h, "message 3"+strings.Repeat(" long", 100))
+			c.switchTo(h, WithProvider("claude"))
+			if err := TurnError(c.send(h, "next")); routing.KindOf(err) != routing.KindSummaryUnavailable {
+				t.Errorf("%s: err = %v", name, err)
+			}
+		}
 	})
 	t.Run("recent messages alone", func(t *testing.T) {
 		t.Parallel()
@@ -1011,5 +1051,41 @@ func TestChoiceKeysFollowAccountRestrictions(t *testing.T) {
 	after, err := c.client.Catalog(t.Context(), false)
 	if err != nil || after.Revision == before.Revision {
 		t.Errorf("revision %q stayed, %v", after.Revision, err)
+	}
+}
+
+// A conversation that chooses its routes has no profile, so the export does not name one.
+func TestExportOfARoutedConversation(t *testing.T) {
+	t.Parallel()
+	c := newChat(t, nil)
+	h := c.open()
+	c.ok(h, "one")
+	out, err := h.Export(c.Context(), conversation.FormatMarkdown, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md := string(out.Data); strings.Contains(md, "Profile") || !strings.HasPrefix(md, "# t\n\n## You\n\none\n") {
+		t.Errorf("export = %q", md)
+	}
+}
+
+// The login of the conversation is refused in its own turn. Without declared secret formats the history
+// cannot be cleaned for another provider afterwards, so a switch is accepted and then refused.
+func TestSwitchAfterTheLoginWasRefused(t *testing.T) {
+	t.Parallel()
+	c := newChat(t, nil)
+	c.summarizer("s")
+	h := c.open()
+	c.ok(h, "one")
+	old := c.route(h).Binding
+	c.fail = func(run.Request) *run.Result {
+		return &run.Result{AuthInvalid: true, AuthInvalidConfirmed: true, ErrorKind: run.ErrorKindAuth}
+	}
+	kind(t, TurnError(c.send(h, "two")), routing.KindAuthFailed)
+	c.set(func() { c.fail = nil })
+	c.switchTo(h, WithProvider("claude"))
+	kind(t, TurnError(c.send(h, "three")), routing.KindTransferRefused)
+	if r := c.route(h); r.Binding.Provider != old.Provider || r.Switch != nil || r.Pending != nil {
+		t.Errorf("route = %+v", r)
 	}
 }

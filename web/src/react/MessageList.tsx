@@ -12,10 +12,14 @@ const pre = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
 export function MessageList({ turns, className }: { turns: readonly TurnView[]; className?: string }) {
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const last = useRef(0);
+  // On every render, not only for new turns: what appears around the list can make it shorter.
   useLayoutEffect(() => {
     const el = log.current;
-    if (el && follow.current) el.scrollTop = el.scrollHeight - el.clientHeight;
-  }, [turns]);
+    if (!el || !follow.current) return;
+    el.scrollTop = el.scrollHeight - el.clientHeight;
+    last.current = el.scrollTop;
+  });
 
   return (
     <div
@@ -26,7 +30,10 @@ export function MessageList({ turns, className }: { turns: readonly TurnView[]; 
       aria-label="Conversation"
       className={cls("aicli-messages", className)}
       onScroll={({ currentTarget: el }) => {
-        follow.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+        // Only the reader moves the list up. A scroll event can arrive after the list has shrunk.
+        if (el.scrollHeight - el.clientHeight - el.scrollTop <= 2) follow.current = true;
+        else if (el.scrollTop < last.current) follow.current = false;
+        last.current = el.scrollTop;
       }}
     >
       {turns.map((t) => (

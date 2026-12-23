@@ -14,10 +14,13 @@ const pre = {
 function MessageList({ turns, className }) {
 	const log = useRef(null);
 	const follow = useRef(true);
+	const last = useRef(0);
 	useLayoutEffect(() => {
 		const el = log.current;
-		if (el && follow.current) el.scrollTop = el.scrollHeight - el.clientHeight;
-	}, [turns]);
+		if (!el || !follow.current) return;
+		el.scrollTop = el.scrollHeight - el.clientHeight;
+		last.current = el.scrollTop;
+	});
 	return /* @__PURE__ */ jsx("div", {
 		ref: log,
 		role: "log",
@@ -26,7 +29,9 @@ function MessageList({ turns, className }) {
 		"aria-label": "Conversation",
 		className: cls("aicli-messages", className),
 		onScroll: ({ currentTarget: el }) => {
-			follow.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+			if (el.scrollHeight - el.clientHeight - el.scrollTop <= 2) follow.current = true;
+			else if (el.scrollTop < last.current) follow.current = false;
+			last.current = el.scrollTop;
 		},
 		children: turns.map((t) => /* @__PURE__ */ jsxs("article", {
 			className: "aicli-turn",

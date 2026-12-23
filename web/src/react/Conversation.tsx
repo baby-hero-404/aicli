@@ -211,7 +211,7 @@ function SwitchProvider({ info, choices, disabled, onSwitched }: { info: Convers
 
   return (
     <div role="group" aria-label="Switch provider" className="aicli-switch">
-      <RoutePicker choices={choices} value={choice} onChange={setChoice} exclude={[current]} hide={["fallbacks"]} disabled={busy} />
+      <RoutePicker legend="Switch to" choices={choices} value={choice} onChange={setChoice} exclude={[current]} hide={["fallbacks"]} disabled={busy} />
       <p>
         {choice.provider ?? "The other provider"} will get a summary of this conversation and the latest messages, and can work on the same files.
       </p>

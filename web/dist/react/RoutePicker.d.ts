@@ -29,10 +29,12 @@ export interface RoutePickerProps {
   exclude?: readonly string[];
   disabled?: boolean;
   className?: string;
+  /** The heading of the group. */
+  legend?: string;
 }
 export declare function ChoiceStatus({ choices: { error, reload }, className }: Pick<RoutePickerProps, "choices" | "className">): import("react").JSX.Element;
 /**
  * Selects for quality, provider, model and effort. Each starts on Auto, which leaves the choice to the
  * settings. It only filters what the server offers: whether choices go together is the server's to say.
  */
-export declare function RoutePicker({ choices, value, onChange, provider, hide, exclude, disabled, className }: RoutePickerProps): import("react").JSX.Element;
+export declare function RoutePicker({ choices, value, onChange, provider, hide, exclude, disabled, className, legend }: RoutePickerProps): import("react").JSX.Element;

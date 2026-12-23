@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/baby-hero-404/aicli/routing"
@@ -46,6 +47,7 @@ func (s *Service) transfer(ctx context.Context, c Conversation, r RouteState) (s
 	if cp.Tools && !t.IncludeTools {
 		cp = Checkpoint{} // it may say more than is allowed now
 	}
+	recent := scrubAll(after(done, cp.CoveredSeq), secrets)
 	if cp.Text == "" {
 		cp, err = s.summarize(ctx, r, Checkpoint{}, done, secrets)
 		switch {
@@ -55,6 +57,8 @@ func (s *Service) transfer(ctx context.Context, c Conversation, r RouteState) (s
 			}
 		case ctx.Err() != nil:
 			return "", err
+		case routing.KindOf(err) == routing.KindUnsupportedCapability && complete(recent, t.MaxTurns, t.MaxBytes):
+			// The CLI has no text mode, and the messages themselves say everything.
 		case !t.RecentOnly:
 			return "", &routing.Error{Kind: routing.KindSummaryUnavailable, Detail: "the provider that is left could not summarize the conversation", Err: err}
 		}
@@ -69,6 +73,12 @@ func (s *Service) outgoing(ctx context.Context, r RouteState) (*run.Scrubber, er
 		secrets.AddIDs(r.Sessions...)
 	}
 	return secrets, err
+}
+
+// complete reports whether compose would hand over every one of the exchanges without a summary.
+func complete(all []Exchange, maxTurns, maxBytes int) bool {
+	text, err := compose("", all, maxTurns, math.MaxInt)
+	return err == nil && len(all) <= maxTurns && len(text) <= maxBytes
 }
 
 // compose writes the history within both limits. The oldest exchanges go first; a summary is never cut.

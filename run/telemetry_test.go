@@ -102,3 +102,18 @@ func TestParseTelemetry_SessionID(t *testing.T) {
 		t.Errorf("session_id (from conversation_id) = %q, want def67890", got2.SessionID)
 	}
 }
+
+func TestParseTelemetry_TokensIncludeTheCache(t *testing.T) {
+	got, _ := ParseTelemetry(`{"total_cost_usd":0.01,"duration_ms":100,"usage":{"input_tokens":2,"cache_creation_input_tokens":6170,"cache_read_input_tokens":9498,"output_tokens":4}}`)
+	if got.TokensUsed != 15674 {
+		t.Errorf("TokensUsed = %d, want 15674", got.TokensUsed)
+	}
+}
+
+// agy leaves the cached part out of its total as well (recorded on 1.6.1).
+func TestParseTelemetry_AgyTotalLeavesOutTheCache(t *testing.T) {
+	got, _ := ParseTelemetry(`{"status":"SUCCESS","usage":{"input_tokens":13647,"output_tokens":115,"thinking_tokens":61,"cache_read_tokens":9092,"total_tokens":13762}}`)
+	if got.TokensUsed != 22854 {
+		t.Errorf("TokensUsed = %d, want 22854", got.TokensUsed)
+	}
+}

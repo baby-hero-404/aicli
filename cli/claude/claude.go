@@ -98,11 +98,11 @@ func (Adapter) ResumeInvocation(args []string, sessionID string) ([]string, erro
 	return append(slices.Clone(args), "--resume", sessionID), nil
 }
 
-// StdinPrompt implements cli.StdinPrompter. On the no-tools profile the prompt reaches claude on
-// stdin, so the argument that points it at a prompt file is dropped (-p is the boolean print
-// flag and stays).
+// StdinPrompt implements cli.StdinPrompter. claude -p reads its prompt from stdin, so on the built-in
+// profiles the argument that points it at a prompt file is dropped (-p is the boolean print flag and
+// stays).
 func (Adapter) StdinPrompt(ref string, p profile.Profile, args []string, prompt string) ([]string, []byte, error) {
-	if ref != "claude_code_notools" {
+	if ref != "claude_code" && ref != "claude_code_notools" {
 		return slices.Clone(args), []byte(prompt), nil
 	}
 	out := make([]string, 0, len(args))
@@ -110,6 +110,11 @@ func (Adapter) StdinPrompt(ref string, p profile.Profile, args []string, prompt 
 		if !strings.Contains(arg, "{prompt_file}") {
 			out = append(out, arg)
 		}
+	}
+	// Even with --disable-slash-commands claude answers a prompt that starts with "/" itself, as one of
+	// its commands (recorded on 2.1.348), and the message never reaches the model.
+	if strings.HasPrefix(prompt, "/") {
+		prompt = "\n" + prompt
 	}
 	return out, []byte(prompt), nil
 }

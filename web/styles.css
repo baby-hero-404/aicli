@@ -186,6 +186,8 @@
   .aicli-status { justify-content: space-between; }
   .aicli-status:has(> span:empty:only-child) { display: none; }
   .aicli-route-options { font-size: .85rem; }
+  /* The open choices scroll by themselves, so that the messages and the composer stay in view. */
+  .aicli-route-options[open] { flex: 0 1 auto; min-height: 5rem; max-height: 45%; overflow: auto; }
   .aicli-route-options > :not(summary), .aicli-switch { margin-top: .5rem; }
   .aicli-switch { background: var(--surface-subtle); padding: .75rem; border-radius: 9px; }
   .aicli-switch p { margin-block: .65rem; }

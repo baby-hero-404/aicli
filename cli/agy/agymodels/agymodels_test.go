@@ -1,6 +1,7 @@
 package agymodels
 
 import (
+	"os"
 	"slices"
 	"testing"
 
@@ -9,7 +10,24 @@ import (
 	"github.com/baby-hero-404/aicli/model"
 )
 
-// The outputs are made up: nobody has recorded a signed-in `agy models` yet.
+// Recorded from a signed-in account on agy 1.6.1.
+func TestRecordedList(t *testing.T) {
+	b, err := os.ReadFile("testdata/agy-1.6.1-models.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, l, err := modelstest.Play(New(Signals{Live: true}), b)
+	if err != nil || l.Source != model.SourceLive || len(l.Models) != 8 {
+		t.Fatalf("listing = %+v, %v", l, err)
+	}
+	if !slices.ContainsFunc(l.Models, func(e model.Entry) bool {
+		return e.ID == "gemini-4-hydrogen-xhigh" && e.Name == "Gemini Hydrogen (XHigh)"
+	}) {
+		t.Errorf("models = %+v", l.Models)
+	}
+}
+
+// These outputs are made up.
 func TestLines(t *testing.T) {
 	tests := []struct {
 		name   string

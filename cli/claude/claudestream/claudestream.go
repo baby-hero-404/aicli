@@ -82,6 +82,9 @@ type denial struct {
 type usage struct {
 	InputTokens  int64 `json:"input_tokens"`
 	OutputTokens int64 `json:"output_tokens"`
+	// Claude leaves the cached part of the prompt out of input_tokens.
+	CacheCreation int64 `json:"cache_creation_input_tokens"`
+	CacheRead     int64 `json:"cache_read_input_tokens"`
 }
 
 // Decode implements stream.Decoder.
@@ -177,9 +180,10 @@ func (d *Decoder) result(l line) []stream.Event {
 		}
 	}
 	if l.Usage != nil {
-		ev.Meta["input_tokens"] = strconv.FormatInt(l.Usage.InputTokens, 10)
+		input := l.Usage.InputTokens + l.Usage.CacheCreation + l.Usage.CacheRead
+		ev.Meta["input_tokens"] = strconv.FormatInt(input, 10)
 		ev.Meta["output_tokens"] = strconv.FormatInt(l.Usage.OutputTokens, 10)
-		ev.Meta["total_tokens"] = strconv.FormatInt(l.Usage.InputTokens+l.Usage.OutputTokens, 10)
+		ev.Meta["total_tokens"] = strconv.FormatInt(input+l.Usage.OutputTokens, 10)
 	}
 	return append(out, ev)
 }

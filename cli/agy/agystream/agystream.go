@@ -87,6 +87,8 @@ type usage struct {
 	OutputTokens   int64 `json:"output_tokens"`
 	ThinkingTokens int64 `json:"thinking_tokens"`
 	TotalTokens    int64 `json:"total_tokens"`
+	// agy leaves the cached part of the prompt out of input_tokens and total_tokens.
+	CacheRead int64 `json:"cache_read_tokens"`
 }
 
 // Decode implements stream.Decoder.
@@ -173,9 +175,9 @@ func finished(r *result) stream.Event {
 		ev.Meta["status"] = r.Status
 	}
 	if r.Usage != nil {
-		ev.Meta["input_tokens"] = strconv.FormatInt(r.Usage.InputTokens, 10)
+		ev.Meta["input_tokens"] = strconv.FormatInt(r.Usage.InputTokens+r.Usage.CacheRead, 10)
 		ev.Meta["output_tokens"] = strconv.FormatInt(r.Usage.OutputTokens, 10)
-		ev.Meta["total_tokens"] = strconv.FormatInt(r.Usage.TotalTokens, 10)
+		ev.Meta["total_tokens"] = strconv.FormatInt(r.Usage.TotalTokens+r.Usage.CacheRead, 10)
 	}
 	return ev
 }

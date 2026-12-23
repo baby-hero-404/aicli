@@ -1,8 +1,8 @@
-// Package agymodels reads the output of `agy models` (Antigravity's CLI), which is plain text.
+// Package agymodels reads what agy (Antigravity's CLI) says about a login: `agy models`, which is plain
+// text, and `agy usage --json`.
 //
-// The format is a hypothesis until it is recorded from a signed-in account: one model ID per line,
-// optionally followed by a tab and a label. The reader is strict, so any other format is a failed
-// probe and never a wrong list.
+// The list has one model ID per line, followed by a tab and a label (recorded on agy 1.6.1). The
+// reader is strict, so any other format is a failed probe and never a wrong list.
 package agymodels
 
 import (

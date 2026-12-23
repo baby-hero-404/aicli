@@ -35,6 +35,7 @@ var (
 	_ cli.Evidencer       = Adapter{}
 	_ cli.ModelLister     = Adapter{}
 	_ cli.QuotaReader     = Adapter{}
+	_ cli.StdinPrompter   = Adapter{}
 )
 
 // Name implements cli.Adapter.
@@ -87,6 +88,21 @@ func (Adapter) ResumeInvocation(args []string, sessionID string) ([]string, erro
 	out = append(out, "exec", "resume")
 	out = append(out, args[1:last]...)
 	return append(out, sessionID, args[last]), nil
+}
+
+// StdinPrompt implements cli.StdinPrompter. `codex exec -` reads the prompt from stdin, so the agent
+// profile's instruction to read a prompt file becomes "-", which stays last for ResumeInvocation. The
+// no-tools profile already ends with "-".
+func (Adapter) StdinPrompt(ref string, _ profile.Profile, args []string, prompt string) ([]string, []byte, error) {
+	out := slices.Clone(args)
+	if ref == "openai_codex" {
+		for i, arg := range out {
+			if strings.Contains(arg, "{prompt_file}") {
+				out[i] = "-"
+			}
+		}
+	}
+	return out, []byte(prompt), nil
 }
 
 // WithModel implements cli.ModelSelector: -m <model> right after exec.
@@ -199,9 +215,9 @@ func (Adapter) ModelProbe(version string, maxPages int) cli.ModelProbe {
 	return cli.ModelProbe{Args: codexmodels.Args(), Dialogue: codexmodels.New(version, maxPages, signals)}
 }
 
-// QuotaVerified implements cli.QuotaReader. No version is recorded yet: the reading was only seen
-// signed out, where codex refuses it.
-func (Adapter) QuotaVerified(string) bool { return false }
+// QuotaVerified implements cli.QuotaReader: read with a real file login on 2026-12-23
+// (docs/openspecs/aicli-v0.4/evidence.md).
+func (Adapter) QuotaVerified(version string) bool { return version == modelsVersion }
 
 // QuotaProbe implements cli.QuotaReader: `codex app-server`, asked for account/rateLimits/read.
 func (Adapter) QuotaProbe(version string) cli.QuotaProbe {

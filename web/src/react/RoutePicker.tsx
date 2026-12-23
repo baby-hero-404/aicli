@@ -72,6 +72,8 @@ export interface RoutePickerProps {
   exclude?: readonly string[];
   disabled?: boolean;
   className?: string;
+  /** The heading of the group. */
+  legend?: string;
 }
 
 const AUTO = "";
@@ -98,7 +100,7 @@ export function ChoiceStatus({ choices: { error, reload }, className }: Pick<Rou
  * Selects for quality, provider, model and effort. Each starts on Auto, which leaves the choice to the
  * settings. It only filters what the server offers: whether choices go together is the server's to say.
  */
-export function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = [], disabled = false, className }: RoutePickerProps) {
+export function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = [], disabled = false, className, legend = "Model choice" }: RoutePickerProps) {
   const id = useId();
   const { list } = choices;
   if (!list) return <ChoiceStatus choices={choices} className={className} />;
@@ -154,7 +156,7 @@ export function RoutePicker({ choices, value, onChange, provider, hide = [], exc
   const exact = Boolean(value.model || value.rawModel);
   return (
     <fieldset className={cls("aicli-picker", className)}>
-      <legend>Model choice</legend>
+      <legend>{legend}</legend>
       {!hide.includes("model") &&
         select("Quality", exact ? AUTO : (value.tier ?? AUTO), list.tiers.map((t) => ({ value: t.name, label: t.name })), (tier) => set({ ...value, tier }), exact)}
       {provider === undefined &&

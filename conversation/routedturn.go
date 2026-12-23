@@ -153,7 +153,8 @@ func (t *routedTurn) prepare(ctx context.Context, c routing.Candidate, a account
 			return err
 		}
 	}
-	req.SessionDir, req.Prompt = home, t.prompt
+	// On stdin: a CLI that reads a prompt file shows it, history of the conversation and all.
+	req.SessionDir, req.Prompt, req.PromptViaStdin = home, t.prompt, true
 	if t.step.kind != change {
 		req.ResumeSessionID = from.SessionID
 	}

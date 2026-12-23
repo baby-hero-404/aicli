@@ -1,7 +1,7 @@
 {
   "model_rules": [
-    { "cli": "claude", "id": "claude-fable-5-2", "canonical": "claude-fable-5-2", "tier": "high", "priority": 1 },
-    { "cli": "claude", "id": "claude-opus-5-5", "canonical": "claude-opus-5-5", "tier": "high", "priority": 2 },
+    { "cli": "claude", "id": "claude-opus-5-5", "canonical": "claude-opus-5-5", "tier": "high", "priority": 1 },
+    { "cli": "claude", "id": "claude-fable-5-2", "canonical": "claude-fable-5-2", "tier": "high", "priority": 2 },
     { "cli": "claude", "id": "claude-sonnet-5-5", "canonical": "claude-sonnet-5-5", "tier": "medium", "priority": 1 },
     { "cli": "claude", "id": "claude-haiku-5-5", "canonical": "claude-haiku-5-5", "tier": "low", "priority": 1 },
     { "cli": "codex", "id": "gpt-6.3-astra", "canonical": "gpt-6.3-astra", "tier": "high", "priority": 1 },
@@ -15,7 +15,15 @@
     { "cli": "codex", "id": "gpt-5.6-terra", "canonical": "gpt-5.6-terra", "tier": "medium", "priority": 6 },
     { "cli": "codex", "id": "gpt-5.5", "canonical": "gpt-5.5", "tier": "medium", "priority": 7 },
     { "cli": "codex", "id": "gpt-6-luna", "canonical": "gpt-6-luna", "tier": "low", "priority": 1 },
-    { "cli": "codex", "id": "gpt-5.6-luna", "canonical": "gpt-5.6-luna", "tier": "low", "priority": 2 }
+    { "cli": "codex", "id": "gpt-5.6-luna", "canonical": "gpt-5.6-luna", "tier": "low", "priority": 2 },
+    { "cli": "agy", "id": "gemini-helium-high", "canonical": "gemini-helium-high", "tier": "high", "priority": 1 },
+    { "cli": "agy", "id": "gemini-helium-xhigh", "canonical": "gemini-helium-xhigh", "tier": "high", "priority": 2 },
+    { "cli": "agy", "id": "gemini-4-hydrogen-high", "canonical": "gemini-4-hydrogen-high", "tier": "high", "priority": 3 },
+    { "cli": "agy", "id": "gemini-4-hydrogen-xhigh", "canonical": "gemini-4-hydrogen-xhigh", "tier": "high", "priority": 4 },
+    { "cli": "agy", "id": "gemini-helium-medium", "canonical": "gemini-helium-medium", "tier": "medium", "priority": 1 },
+    { "cli": "agy", "id": "gemini-4-hydrogen-medium", "canonical": "gemini-4-hydrogen-medium", "tier": "medium", "priority": 2 },
+    { "cli": "agy", "id": "gemini-helium-low", "canonical": "gemini-helium-low", "tier": "low", "priority": 1 },
+    { "cli": "agy", "id": "gemini-4-hydrogen-low", "canonical": "gemini-4-hydrogen-low", "tier": "low", "priority": 2 }
   ],
   "static_models": [
     {

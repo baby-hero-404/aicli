@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -57,8 +58,24 @@ func demoVersionOutput(cmd string) string {
 // argv, stages the prompt and decodes native events for aicli.Client.
 type demoRuntime struct {
 	sandbox.StubRuntime
-	mu    sync.Mutex
-	turns map[string]int // by session
+	mu       sync.Mutex
+	turns    map[string]int // by session
+	sessions int
+}
+
+// demoSessionID finds the session that a command resumes. It must match nothing else a command holds,
+// such as the names of the demo models.
+var demoSessionID = regexp.MustCompile(`demo-session-[0-9]+`)
+
+// session returns the session that command resumes, or a new one.
+func (d *demoRuntime) session(command []string) (id string, resumed bool) {
+	if id = demoSessionID.FindString(strings.Join(command, " ")); id != "" {
+		return id, true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.sessions++
+	return fmt.Sprintf("demo-session-%d", d.sessions), false
 }
 
 // turn returns how many turns a session has had, with the one that starts now.
@@ -92,8 +109,7 @@ func (d *demoRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*san
 		}
 		prompt = strings.TrimSpace(string(b))
 	}
-	id := "demo-" + req.TaskID
-	resumed := strings.Contains(strings.Join(req.Command, " "), id)
+	id, resumed := d.session(req.Command)
 	if prompt == "/expire" && resumed {
 		id = "expired"
 	}

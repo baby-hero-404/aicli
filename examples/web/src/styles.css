@@ -340,6 +340,15 @@ body { margin: 0; background: var(--surface); }
   white-space: pre-wrap;
 }
 .login-input-row input { flex: 1; }
+.login-steps { display: grid; gap: 1rem; margin: 0; padding-left: 1.4rem; }
+.login-steps > li > :first-child { margin-top: 0; }
+.login-steps .login-input-row { margin-top: .5rem; }
+.login-link { display: inline-block; border-radius: 8px; padding: .6rem 1.1rem; background: var(--accent); color: #fff; font-weight: 600; text-decoration: none; }
+.login-code { font-size: 1.25rem; font-weight: 700; letter-spacing: .08em; }
+.login-time { color: var(--text-muted); font-size: .875rem; font-variant-numeric: tabular-nums; }
+.login-time[data-low] { color: var(--danger, #b42318); font-weight: 600; }
+.login-shell summary { cursor: pointer; color: var(--text-muted); font-size: .875rem; }
+.login-shell[open] { display: grid; gap: .625rem; }
 
 @media (min-width: 901px) and (max-height: 800px) {
   .page-inner { padding: 1.6rem 0; }

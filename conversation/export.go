@@ -116,7 +116,10 @@ func markdown(c Conversation, events []Event) string {
 	if title == "" {
 		title = "Conversation"
 	}
-	fmt.Fprintf(&b, "# %s\n\n_Profile: %s_\n\n", oneLine(title), c.Profile)
+	fmt.Fprintf(&b, "# %s\n\n", oneLine(title))
+	if c.Profile != "" { // a conversation that chooses its routes has none
+		fmt.Fprintf(&b, "_Profile: %s_\n\n", c.Profile)
+	}
 	inAssistant := false
 	for _, e := range events {
 		switch e.Kind {

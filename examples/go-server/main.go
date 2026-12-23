@@ -525,6 +525,8 @@ func mountAccounts(mux *http.ServeMux, cfg serverConfig, store account.Store, ru
 				Runtime: cfg.rt,
 				Env:     map[string]string{"CLAUDE_CONFIG_DIR": "/workspace/.claude"},
 			},
+			// A one-time code lives 15 minutes, and a user who was too slow gets new ones in the same session.
+			SessionTimeout: time.Hour,
 			AllowedOrigins: allowed,
 			Banner:         api.LoginBanner,
 			OnComplete:     api.CompleteLogin,

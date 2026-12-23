@@ -263,6 +263,17 @@ func TestAdapter_StdinPrompt(t *testing.T) {
 			t.Errorf("stdin = %q, want %q", stdin, want)
 		}
 	})
+	t.Run("agy's agent profile takes the prompt as one stream-json turn too", func(t *testing.T) {
+		p, a, _ := reg.Lookup("antigravity")
+		argv, stdin, err := as[cli.StdinPrompter](t, a).StdinPrompt("antigravity", p, p.Args, "/usage of water")
+		want := []string{"--dangerously-skip-permissions", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json", "-p", ""}
+		if err != nil || !slices.Equal(argv, want) {
+			t.Errorf("argv = %q, err = %v, want %q", argv, err, want)
+		}
+		if want := `{"event":"user","message":{"content":"/usage of water"}}` + "\n"; string(stdin) != want {
+			t.Errorf("stdin = %q, want %q", stdin, want)
+		}
+	})
 	t.Run("claude no-tools drops the prompt-file argument and keeps the boolean -p", func(t *testing.T) {
 		p, a, _ := reg.Lookup("claude_code_notools")
 		argv, stdin, err := as[cli.StdinPrompter](t, a).StdinPrompt("claude_code_notools", p, p.Args, "text")
@@ -278,17 +289,31 @@ func TestAdapter_StdinPrompt(t *testing.T) {
 			t.Errorf("argv = %q, stdin = %q", argv, stdin)
 		}
 	})
-	t.Run("other profiles keep their args and send the text", func(t *testing.T) {
-		p, a, _ := reg.Lookup("claude_code")
-		argv, stdin, err := as[cli.StdinPrompter](t, a).StdinPrompt("claude_code", p, p.Args, "text")
-		if err != nil || !slices.Equal(argv, p.Args) || string(stdin) != "text" {
-			t.Errorf("argv = %q, stdin = %q, err = %v", argv, stdin, err)
+	t.Run("claude does not take a message for one of its commands", func(t *testing.T) {
+		for _, ref := range []string{"claude_code", "claude_code_notools"} {
+			p, a, _ := reg.Lookup(ref)
+			_, stdin, err := as[cli.StdinPrompter](t, a).StdinPrompt(ref, p, p.Args, "/cost of living")
+			if err != nil || string(stdin) != "\n/cost of living" {
+				t.Errorf("%s: stdin = %q, err = %v", ref, stdin, err)
+			}
 		}
 	})
-	t.Run("codex needs no framing of its own", func(t *testing.T) {
-		_, a, _ := reg.Lookup("openai_codex_notools")
-		if _, ok := a.(cli.StdinPrompter); ok {
-			t.Error("codex reads the plain prompt; it should not declare stdin framing")
+	t.Run("a profile that is not built in keeps its args and sends the text", func(t *testing.T) {
+		for _, ref := range []string{"claude_code", "openai_codex"} {
+			p, a, _ := reg.Lookup(ref)
+			argv, stdin, err := as[cli.StdinPrompter](t, a).StdinPrompt("mine", p, p.Args, "text")
+			if err != nil || !slices.Equal(argv, p.Args) || string(stdin) != "text" {
+				t.Errorf("%s: argv = %q, stdin = %q, err = %v", ref, argv, stdin, err)
+			}
+		}
+	})
+	t.Run("codex reads stdin where its last argument is a dash", func(t *testing.T) {
+		for _, ref := range []string{"openai_codex", "openai_codex_notools"} {
+			p, a, _ := reg.Lookup(ref)
+			argv, stdin, err := as[cli.StdinPrompter](t, a).StdinPrompt(ref, p, p.Args, "text")
+			if err != nil || len(argv) != len(p.Args) || argv[len(argv)-1] != "-" || string(stdin) != "text" {
+				t.Errorf("%s: argv = %q, stdin = %q, err = %v", ref, argv, stdin, err)
+			}
 		}
 	})
 }
@@ -602,5 +627,32 @@ func TestCodexProfilesLeaveAppsAndPluginsOff(t *testing.T) {
 	args, err := reg.ResumeInvocation("openai_codex", "T1", p.Args)
 	if err != nil || !off(args) || args[len(args)-1] != p.Args[len(p.Args)-1] {
 		t.Errorf("resumed: %q, %v", args, err)
+	}
+}
+
+// Asking about a login is allowed by default only on the versions it was recorded on.
+func TestRecordedLoginQuestions(t *testing.T) {
+	reg := registry(t)
+	tests := []struct {
+		ref, version  string
+		models, quota bool
+	}{
+		{"antigravity", "1.6.1", true, true},
+		{"antigravity", "1.6.3", false, false},
+		{"openai_codex", "0.177.3", true, true},
+		{"openai_codex", "0.180.0", false, false},
+	}
+	for _, tt := range tests {
+		l, err := reg.Models(tt.ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q, err := reg.Quota(tt.ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if safe, verified := l.ModelEvidence(tt.version).Safe, q.QuotaVerified(tt.version); safe != tt.models || verified != tt.quota {
+			t.Errorf("%s %s: models %v, quota %v; want %v, %v", tt.ref, tt.version, safe, verified, tt.models, tt.quota)
+		}
 	}
 }

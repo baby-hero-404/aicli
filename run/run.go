@@ -57,9 +57,9 @@ type Request struct {
 	// Prompt is the task text. It is written to a file the CLI is pointed at, not passed in
 	// argv, to avoid argument length and escaping limits.
 	Prompt string
-	// PromptViaStdin feeds the prompt over stdin instead of asking the CLI to open a file.
-	// With the registry's exact no-tools invocation, Claude and Codex receive text and agy
-	// receives one stream-json turn. Required for openai_codex_notools.
+	// PromptViaStdin feeds the prompt over stdin instead of asking the CLI to open a file, which it
+	// would show among its tool calls. With the registry's exact invocation, Claude and Codex receive
+	// text and agy receives one stream-json turn. Required for openai_codex_notools.
 	PromptViaStdin bool
 
 	// Workspace is the host directory the runtime exposes to the CLI (bind-mounted at
@@ -713,19 +713,23 @@ func (r *Runner) Run(ctx context.Context, req Request) (result *Result, _ error)
 	}
 	input := []byte(req.Prompt)
 	baseArgs := req.Args
-	if registered != "" && req.PromptViaStdin {
-		// The registered invocation may need its own argv for stdin input (agy's -p consumes a
-		// value; only stream-json reads stdin).
-		if sp, ok := adapter.(cli.StdinPrompter); ok {
-			var err error
-			if baseArgs, input, err = sp.StdinPrompt(registered, prof, req.Args, req.Prompt); err != nil {
-				return nil, fmt.Errorf("run: encode stdin: %w", err)
+	if req.PromptViaStdin {
+		// A built-in invocation may need its own argv for stdin input (codex takes "-", agy's -p
+		// consumes a value and only stream-json reads stdin). A setup or cleanup does not change that.
+		if p, a, ok := reg.Lookup(req.Profile); ok && req.Command == p.Command && slices.Equal(req.Args, p.Args) {
+			if sp, ok := a.(cli.StdinPrompter); ok {
+				var err error
+				if baseArgs, input, err = sp.StdinPrompt(req.Profile, p, req.Args, req.Prompt); err != nil {
+					return nil, fmt.Errorf("run: encode stdin: %w", err)
+				}
 			}
 		}
 	}
+	// Arguments that still name the prompt file mean that the CLI reads the file instead.
+	viaStdin := req.PromptViaStdin && !slices.ContainsFunc(baseArgs, hasPromptFile)
 	// A stdin run with nothing to script needs no shell and no prompt file: the CLI is started
 	// directly and the prompt is handed over in memory.
-	direct := req.PromptViaStdin && req.Setup == "" && req.Cleanup == "" && len(req.CaptureFiles) == 0
+	direct := viaStdin && req.Setup == "" && req.Cleanup == "" && len(req.CaptureFiles) == 0
 	if !direct {
 		if err := os.WriteFile(filepath.Join(hostState, "prompt.md"), input, 0o644); err != nil {
 			return nil, fmt.Errorf("run: write prompt file: %w", err)
@@ -811,7 +815,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (result *Result, _ error)
 	for _, a := range args {
 		invocation = append(invocation, shellQuote(a))
 	}
-	if req.PromptViaStdin && !direct {
+	if viaStdin && !direct {
 		invocation = append(invocation, "<", shellQuote(promptFile))
 	}
 	quoted := strings.Join(invocation, " ")

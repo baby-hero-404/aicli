@@ -19,8 +19,8 @@ make try
 This runs the real CLIs in Docker through `aicli.Client` and spends the quota of the logins you add. The first run builds an image with the pinned CLI versions (`claude` 2.1.348, `codex` 0.177.3, `agy` 1.6.1). The page starts with no account:
 
 1. Open [Sign in](http://127.0.0.1:8799) and choose the local user who should own the login. This identity switch is not authentication; keep the example on loopback.
-2. Click **Sign in** beside the CLI, then **Start login shell**. Run the command shown (`claude auth login`, `codex login --device-auth` or `agy login --no-browser`).
-3. Open the link it prints in your browser, finish signing in, then choose **Save & Exit**. Close the terminal and continue to **Accounts**. For other sign-in methods or access controls use **Add account** there.
+2. Click **Sign in** beside the CLI, then **Open the sign-in page**. For Codex, first copy the one-time code shown and enter it on that page before it expires (15 minutes); after that, click **Get a new code**. For Claude Code and Antigravity, paste the code that the page gives you into the window.
+3. The login is saved by itself when the CLI accepts it. Continue to **Accounts**. For other sign-in methods or access controls use **Add account** there. **Terminal** in the sign-in window shows the CLI's own output and takes commands.
 4. Check **Models** before trying **Ask**, **Run task** or **Chat**. The server needs both a usable login and a model list.
 
 Logins, model caches, routing settings, conversations and routed CLI sessions stay in `/var/tmp/aicli-try-<uid>` (readable by your user only, outside `$HOME`, not encrypted) for the next `make try`:
@@ -79,7 +79,7 @@ Follow **Continue** or jump to any step from the sidebar (the menu on small scre
 | `/slow` | Click **Cancel** during the 15-second delay and check for **Cancelled** |
 | `/broken` | Failed turn after malformed output |
 | `/auth`, `/quota` | Simulated error messages, no actual sign-in or spending |
-| `/expire` after a successful turn | Read-only conversation with export still available |
+| `/expire` after a successful turn | Failed turn: the CLI did not continue its session. Switch provider or start a new conversation |
 
 ## Accounts and the three demo identities
 

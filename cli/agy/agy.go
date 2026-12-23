@@ -34,6 +34,7 @@ var (
 	_ cli.ReadySignaler   = Adapter{}
 	_ cli.Evidencer       = Adapter{}
 	_ cli.ModelLister     = Adapter{}
+	_ cli.QuotaReader     = Adapter{}
 )
 
 // Name implements cli.Adapter.
@@ -90,17 +91,23 @@ func (Adapter) ResumeInvocation(args []string, sessionID string) ([]string, erro
 	return append(slices.Clone(args), "--conversation", sessionID), nil
 }
 
-// StdinPrompt implements cli.StdinPrompter. agy's -p consumes a value, so on its no-tools profile
-// the prompt is sent as one stream-json turn instead (only stream-json reads stdin).
+// StdinPrompt implements cli.StdinPrompter. agy's -p consumes a value, so on the built-in profiles the
+// prompt is sent as one stream-json turn instead (only stream-json reads stdin).
 func (a Adapter) StdinPrompt(ref string, p profile.Profile, args []string, prompt string) ([]string, []byte, error) {
-	if ref != "antigravity_notools" {
+	argv := slices.Clone(p.SessionArgs)
+	switch ref {
+	case "antigravity":
+		// Without --disable-slash-commands agy could take a message for one of its commands.
+		argv = []string{"--dangerously-skip-permissions", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json", "-p", ""}
+	case "antigravity_notools":
+	default:
 		return slices.Clone(args), []byte(prompt), nil
 	}
 	line, err := a.EncodeTurn(prompt)
 	if err != nil {
 		return nil, nil, err
 	}
-	return slices.Clone(p.SessionArgs), append(line, '\n'), nil
+	return argv, append(line, '\n'), nil
 }
 
 // EncodeTurn implements cli.WarmStarter. Pinned by the contract test in run/stream; re-check it
@@ -161,13 +168,29 @@ var authPatterns = []*regexp.Regexp{
 // DetectAuthInvalid implements cli.AuthClassifier.
 func (Adapter) DetectAuthInvalid(window string) bool { return rules.MatchAny(authPatterns, window) }
 
-// ModelEvidence implements cli.ModelLister. No version is recorded yet: signed out, agy lists nothing,
-// so its output format has never been seen.
-func (Adapter) ModelEvidence(string) cli.ModelEvidence { return cli.ModelEvidence{} }
+// probesVersion is the one version whose answers about a login were recorded with a real file login, on
+// 2026-12-23 (docs/openspecs/aicli-v0.4/evidence.md).
+const probesVersion = "1.6.1"
 
-// ModelProbe implements cli.ModelLister: `agy models`.
-func (Adapter) ModelProbe(string, int) cli.ModelProbe {
-	return cli.ModelProbe{Args: agymodels.Args(), Dialogue: agymodels.New(agymodels.Signals{})}
+// ModelEvidence implements cli.ModelLister. The effort is part of agy's model names, so no level is
+// recorded.
+func (Adapter) ModelEvidence(version string) cli.ModelEvidence {
+	return cli.ModelEvidence{Safe: version == probesVersion}
+}
+
+// ModelProbe implements cli.ModelLister: `agy models`. The list is the account's own: signed out, or
+// without its backend, agy fails instead of printing one.
+func (Adapter) ModelProbe(version string, _ int) cli.ModelProbe {
+	signals := agymodels.Signals{Live: version == probesVersion}
+	return cli.ModelProbe{Args: agymodels.Args(), Dialogue: agymodels.New(signals)}
+}
+
+// QuotaVerified implements cli.QuotaReader.
+func (Adapter) QuotaVerified(version string) bool { return version == probesVersion }
+
+// QuotaProbe implements cli.QuotaReader: `agy usage --json`.
+func (Adapter) QuotaProbe(string) cli.QuotaProbe {
+	return cli.QuotaProbe{Args: agymodels.QuotaArgs(), Dialogue: agymodels.NewQuota()}
 }
 
 // Tool implements cli.Installer.

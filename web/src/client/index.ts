@@ -21,6 +21,8 @@ export type {
 } from "./accounts";
 export type { Client, ExportedFile, NewConversation, NewMessage, SendResult, SettingsScope } from "./api";
 export { streamEvents } from "./events";
+export { plainTerminalText, readLoginOutput } from "./login";
+export type { LoginPrompt } from "./login";
 export type { StreamOptions, StreamStatus } from "./events";
 export { selectKeys } from "./routing";
 export type {

@@ -222,6 +222,7 @@ function SwitchProvider({ info, choices, disabled, onSwitched }) {
 		className: "aicli-switch",
 		children: [
 			/* @__PURE__ */ jsx(RoutePicker, {
+				legend: "Switch to",
 				choices,
 				value: choice,
 				onChange: setChoice,
