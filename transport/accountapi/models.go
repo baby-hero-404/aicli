@@ -194,6 +194,11 @@ func (h *Handler) discover(w http.ResponseWriter, r *http.Request, s account.Sub
 	refreshErr := h.cfg.Discovery.Refresh(r.Context(), acc.ID)
 	var pe *cli.ModelProbeError
 	switch {
+	case errors.Is(refreshErr, discovery.ErrNotStored):
+		// Before the probe's own error, which can be beside it: this one needs somebody's attention.
+		h.log.Error("accountapi: model discovery could not be stored", "account_id", acc.ID, "err", refreshErr)
+		h.fail(w, http.StatusInternalServerError, "internal", "internal error")
+		return
 	case refreshErr == nil, errors.As(refreshErr, &pe):
 	case errors.Is(refreshErr, discovery.ErrBusy):
 		h.fail(w, http.StatusConflict, "busy", "the login is in use; try again later")

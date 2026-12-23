@@ -662,3 +662,52 @@ func TestConversationConfig(t *testing.T) {
 	_, err := c.client.NewConversation(t.Context(), ConversationSettings{Task: "repo"})
 	kind(t, err, routing.KindInternal)
 }
+
+// A turn ID of somebody else's conversation gets nothing out of one's own.
+func TestTurnOfAnotherConversation(t *testing.T) {
+	t.Parallel()
+	c := newChat(t, nil)
+	theirs := c.open()
+	secret := c.ok(theirs, "secret")
+	c.mu.Lock()
+	c.subject = account.Subject{UserID: "mallory"}
+	c.mu.Unlock()
+	mine := c.open()
+	for name, read := range map[string]func(context.Context, string) (conversation.Turn, error){"Turn": mine.Turn, "Wait": mine.Wait} {
+		got, err := read(t.Context(), secret.ID)
+		kind(t, err, routing.KindNotFound)
+		if got != (conversation.Turn{}) {
+			t.Errorf("%s returned %+v", name, got)
+		}
+	}
+}
+
+// The limit of the usual model does not stop a message that names another one, and the other way round.
+func TestOverrideWhileAModelRests(t *testing.T) {
+	t.Parallel()
+	c := newChat(t, func(cfg *Config, _ *chat) { cfg.AllowUnverifiedJobs = true })
+	h := c.open(WithModel("brook"))
+	c.ok(h, "one")
+	rest := func(model string) {
+		l, err := c.accounts().Acquire(t.Context(), account.AcquireRequest{AccountID: "x", Provider: "cli:codex", Inspect: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := account.Outcome{QuotaExceeded: true, CooldownUntil: c.clock().Add(time.Hour), FilesStored: true}
+		if err := c.accounts().Release(t.Context(), "x", l.ID, l.Account.Revision, model, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rest("brook")
+	if turn := c.ok(h, "two", WithModel("atlas")); turn.Route.RawModel != "atlas" {
+		t.Errorf("route = %+v", turn.Route)
+	}
+	_, _, err := h.Send(t.Context(), "three", "m3")
+	kind(t, err, routing.KindQuotaExhausted)
+	rest("atlas")
+	_, _, err = h.Send(t.Context(), "three", "m3", WithModel("atlas"))
+	kind(t, err, routing.KindQuotaExhausted)
+	if turn := c.ok(h, "four", WithModel("reed")); turn.Route.RawModel != "reed" {
+		t.Errorf("route = %+v", turn.Route)
+	}
+}

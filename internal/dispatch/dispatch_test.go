@@ -578,3 +578,25 @@ func TestConcurrentCallsDoNotShareLogins(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// blindStore cannot read single accounts, but still leases them.
+type blindStore struct{ account.Store }
+
+func (blindStore) Get(context.Context, string) (account.Account, account.Credentials, error) {
+	return account.Account{}, account.Credentials{}, errors.New("store: try again")
+}
+
+func TestDispatchLimitHoldsWhenTheStoreFails(t *testing.T) {
+	f := newFixture(t, map[string]answer{"*": quota})
+	f.login("codex", "x", "a:medium", "b:medium", "c:medium", "d:medium")
+	f.d.Pool.Store, f.d.Limit = blindStore{f.store}, 2
+	_, route, err := f.ask(t.Context())
+	if routing.KindOf(err) != routing.KindAttemptsExhausted || route.Dispatches != 2 || len(f.cli.calls) != 2 || route.Candidate.Model != "b" {
+		t.Errorf("err = %v after %v, route %+v", err, f.cli.calls, route)
+	}
+	l, err := f.store.Acquire(t.Context(), account.AcquireRequest{AccountID: "x", Provider: domain("codex"), Inspect: true})
+	if err != nil {
+		t.Fatalf("the login was not given back: %v", err)
+	}
+	_ = f.store.Release(t.Context(), "x", l.ID, l.Account.Revision, "", account.Outcome{Success: true, FilesStored: true})
+}

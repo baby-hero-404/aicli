@@ -8,11 +8,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/baby-hero-404/aicli"
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/account/filestore"
 	"github.com/baby-hero-404/aicli/aiclimock"
+	"github.com/baby-hero-404/aicli/conversation"
+	convstore "github.com/baby-hero-404/aicli/conversation/filestore"
 	"github.com/baby-hero-404/aicli/discovery"
 	modelstore "github.com/baby-hero-404/aicli/discovery/filestore"
 	"github.com/baby-hero-404/aicli/model"
@@ -270,4 +273,31 @@ func TestStaticModels(t *testing.T) {
 	}
 	h.want(exitOK, "re: hi", "codex brook", "ask", "hi")
 	h.want(exitOK, "static", "", "models", "list")
+}
+
+// The process that ran a message died and its turn expires only after the message is repeated.
+func TestRepeatedMessageOfADeadProcess(t *testing.T) {
+	h := newHost(t, "true")
+	h.run("models", "refresh", "x")
+	_, out := h.run("conversation", "create", "--task", "repo")
+	id := strings.TrimSpace(out)
+	store, err := convstore.New(filepath.Join(filepath.Dir(h.config), "state", "conversations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := store.LoadRoute(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := conversation.Turn{ID: "dead", ConversationID: id, ClientMessageID: "m1", LeaseUntil: time.Now().Add(time.Second)}
+	if _, err := store.ClaimRoutedTurn(t.Context(), dead, r.Revision); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	code, _ := h.runIn(ctx, "", "conversation", "send", "--message-id", "m1", id, "one")
+	if ctx.Err() != nil || code != exitRunFail || !strings.Contains(h.stderr, "interrupted") {
+		t.Errorf("exit %d, %v: %s", code, ctx.Err(), h.stderr)
+	}
+	h.want(exitOK, "re: two", "", "conversation", "send", id, "two")
 }

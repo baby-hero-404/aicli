@@ -97,6 +97,8 @@ func TestPlan(t *testing.T) {
 		{"unknown provider", Selection{Provider: "other"}, nil, "", KindNoEligibleRoute},
 		{"forbidden model", Selection{Model: "brook"}, func(in *Input) { in.Permissions.Providers[0].Models = []string{"atlas"} }, "", KindNoEligibleRoute},
 		{"forbidden model with another tier", Selection{Model: "brook", Tier: model.High}, func(in *Input) { in.Permissions.Providers[0].Models = []string{"atlas"} }, "", KindNoEligibleRoute},
+		{"restricted model with another tier", Selection{Model: "brook", Tier: model.High}, func(in *Input) { in.Logins[0].Models[0].Restricted = true }, "", KindNoEligibleRoute},
+		{"model of a forbidden provider with another tier", Selection{Model: "spring", Tier: model.High}, func(in *Input) { in.Permissions.Providers = in.Permissions.Providers[:1] }, "", KindNoEligibleRoute},
 		{"pending model", Selection{RawProvider: "codex", RawModel: "new"}, func(in *Input) {
 			in.Logins[0].Models = append(in.Logins[0].Models, Model{ID: "new"})
 		}, "", KindNoEligibleRoute},

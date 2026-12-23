@@ -117,6 +117,8 @@ type Turn struct {
 	CancelRequested bool
 	// LeaseUntil is renewed while a live process owns the turn; an expired lease marks it stale.
 	LeaseUntil time.Time
+	// Recovering is set by Store.ClaimStaleTurn on a running turn: whoever ran it lost it.
+	Recovering bool
 	StartedAt  time.Time
 	FinishedAt time.Time
 }

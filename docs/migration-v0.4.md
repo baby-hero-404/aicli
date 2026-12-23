@@ -129,6 +129,11 @@ See the [spec set](openspecs/prompt-routing/proposal.md).
   profile-based service and handler still work. See [routing.md](routing.md).
 - **`conversation.Store` implementations** persist `Conversation.Task`, `Turn.Reason` and `Turn.Route`.
   Routed conversations also need `conversation.RoutingStore`; rerun `storetest`.
+- **`conversation.Store`**: add `ClaimStaleTurn` and a column for `Turn.Recovering`. `RenewLease` and
+  `FinishTurn` return `ErrTurnNotRunning` for a finished turn and for a worker whose turn was claimed;
+  rerun `storetest`.
+- **`sandbox.ErrNotStopped`** is also returned when a login file cannot be read back after a run. It was
+  taken for unchanged before.
 - **`@aicli/ui`**: `Conversation.profile` is optional, because a routed conversation has a `route` instead.
 - **`aicli-run`**: a first argument that is not a flag is a command. The form with `--profile` is unchanged.
 - **`sandbox.CommandRequest.StdinStream`** is new: stdin as a stream, for a command that must be

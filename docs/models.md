@@ -63,7 +63,8 @@ Names and labels come from the CLI: treat them as text, not markup.
 
 `Config.Static` offers a list you verified yourself, for one exact CLI version, when a login has no
 usable live list. It needs a persistent cache. A login that ever had a live list is only offered the
-static models that were on the latest one, so a model taken away does not come back.
+static models that were on the latest one, so a model taken away does not come back. A model that the
+latest list hid stays hidden, and the effort levels it reported stay in force.
 
 ## Your own store
 

@@ -219,6 +219,28 @@ describe("routed conversations", () => {
     await screen.findByText("claude · atlas (atlas-v2)");
   });
 
+  it("forgets the choice for the next message once a switch was asked for", async () => {
+    const { server, user } = mount(<Conversation conversationId="c1" />, {
+      info,
+      on: { "POST /conversations/c1/switch": () => jsonResponse({ id: "c1", resumable: true, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", ...info, switchTo: "claude" }, 202) },
+    });
+    await user.click(await screen.findByText("Model for the next message"));
+    await screen.findByRole("group", { name: "Model choice" });
+    await user.selectOptions(select("Model"), "atlas");
+    await user.click(button("Switch provider…"));
+    const panel = within(screen.getByRole("group", { name: "Switch provider" }));
+    await user.selectOptions(panel.getByRole("combobox", { name: "Provider" }), "claude");
+    await user.click(panel.getByRole("button", { name: "Switch" }));
+    await screen.findByText("The next message goes to claude.");
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    await waitFor(() => expect(box.disabled).toBe(false));
+    await user.type(box, "go");
+    await user.click(button("Send"));
+    await waitFor(() => expect(server.callsTo("/messages")).toHaveLength(1));
+    expect(server.callsTo("/messages")[0]?.body).toMatchObject({ message: "go" });
+    expect(server.callsTo("/messages")[0]?.body).not.toHaveProperty("selection");
+  });
+
   it("keeps the conversation where it is when the switch is refused", async () => {
     const { user } = mount(<Conversation conversationId="c1" />, { info, on: { "POST /conversations/c1/switch": () => failure("forbidden", 403) } });
     await user.click(await screen.findByText("Model for the next message"));

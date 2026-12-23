@@ -51,7 +51,7 @@ new one.
 | A login the CLI said is dead, in a way specific to that vendor (`AuthInvalidConfirmed`) | `AuthInvalid`: the account is skipped until it is replaced (`aicli-auth login --replace`, `import-dir --replace`, `add-key --replace`). A generic `401`, or a model-access error, never does this |
 | The refreshed login could not be stored | `Uncertain` (login files only), and the result is returned with an error wrapping `account.ErrCredentialWriteBack`: the stored token may already have been redeemed |
 | The lease could not be released | the run's result and the store's error; login files become `Uncertain` when the lease expires |
-| The lease was lost, or the runtime could not confirm that the CLI stopped (`sandbox.ErrNotStopped`) | `Uncertain` (login files only) |
+| The lease was lost, or the runtime could not confirm that the CLI stopped or could not read its login files back (`sandbox.ErrNotStopped`) | `Uncertain` (login files only) |
 
 A cancelled or timed-out run still returns the login files the CLI rewrote, and `Pool` stores them.
 

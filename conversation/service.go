@@ -297,10 +297,13 @@ func (s *Service) Turn(ctx context.Context, p Principal, id, turnID string) (Tur
 		return Turn{}, err
 	}
 	t, err := s.cfg.Store.GetTurn(ctx, turnID)
-	if err == nil && t.ConversationID != id {
-		err = ErrNotFound
+	if err != nil {
+		return Turn{}, err
 	}
-	return t, err
+	if t.ConversationID != id {
+		return Turn{}, ErrNotFound // and nothing of a turn that the principal may not read
+	}
+	return t, nil
 }
 
 // List returns the principal's conversations, newest first, and the cursor for the next page.

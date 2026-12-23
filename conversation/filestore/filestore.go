@@ -9,6 +9,7 @@
 package filestore
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -35,6 +36,9 @@ const (
 	eventsExt = ".events" // one JSON object a line
 	tmpExt    = ".tmp"
 	lockExt   = ".lock"
+
+	// readBuffer is how much of an event log is read at once, so that a page costs no more than itself.
+	readBuffer = 64 << 10
 )
 
 // ErrUnsupportedFormat means the directory holds something else than this version's conversations.
@@ -363,7 +367,7 @@ func (s *Store) FindTurn(_ context.Context, conversationID, clientMessageID stri
 // RenewLease implements conversation.Store.
 func (s *Store) RenewLease(ctx context.Context, turnID string, until time.Time) error {
 	return s.updateTurn(ctx, turnID, func(_ *record, t *conversation.Turn) error {
-		if t.Status.Finished() {
+		if t.Status.Finished() || t.Recovering {
 			return conversation.ErrTurnNotRunning
 		}
 		t.LeaseUntil = until
@@ -403,7 +407,10 @@ func (s *Store) CancelRequested(ctx context.Context, turnIDs []string) ([]string
 // FinishTurn implements conversation.Store.
 func (s *Store) FinishTurn(ctx context.Context, t conversation.Turn, sessionID string, resumable bool) error {
 	return s.updateTurn(ctx, t.ID, func(r *record, stored *conversation.Turn) error {
-		t.ConversationID, t.CancelRequested = stored.ConversationID, stored.CancelRequested
+		if stored.Status.Finished() || stored.Recovering && !t.Recovering {
+			return conversation.ErrTurnNotRunning
+		}
+		t.ConversationID, t.CancelRequested, t.Recovering = stored.ConversationID, stored.CancelRequested, false
 		*stored = t
 		c := &r.Conversation
 		if c.ActiveTurnID == t.ID {
@@ -429,6 +436,23 @@ func (s *Store) StaleTurns(ctx context.Context, now time.Time) ([]conversation.T
 		}
 	})
 	return out, err
+}
+
+// ClaimStaleTurn implements conversation.Store.
+func (s *Store) ClaimStaleTurn(ctx context.Context, turnID string, now, until time.Time) (conversation.Turn, error) {
+	var claimed conversation.Turn
+	err := s.updateTurn(ctx, turnID, func(_ *record, t *conversation.Turn) error {
+		if t.Status.Finished() || !t.LeaseUntil.Before(now) {
+			return conversation.ErrTurnNotRunning
+		}
+		t.Recovering, t.LeaseUntil = true, until
+		claimed = *t
+		return nil
+	})
+	if err != nil {
+		return conversation.Turn{}, err
+	}
+	return claimed, nil
 }
 
 // LoadRoute implements conversation.RoutingStore.
@@ -572,14 +596,14 @@ func (s *Store) read(f *os.File, id string, after int64, fn func(conversation.Ev
 	if after >= 0 && after < at.seq {
 		at = position{}
 	}
-	data, err := io.ReadAll(io.NewSectionReader(f, at.offset, 1<<62))
-	if err != nil {
-		return at, fmt.Errorf("conversation/filestore: %w", err)
-	}
+	in := bufio.NewReaderSize(io.NewSectionReader(f, at.offset, 1<<62), readBuffer)
 	for {
-		line, rest, whole := bytes.Cut(data, []byte("\n"))
-		if !whole {
-			break
+		line, err := in.ReadBytes('\n')
+		if errors.Is(err, io.EOF) {
+			break // whatever has no newline is not a whole event
+		}
+		if err != nil {
+			return at, fmt.Errorf("conversation/filestore: %w", err)
 		}
 		var e conversation.Event
 		if after < 0 || at.seq >= after {
@@ -587,7 +611,7 @@ func (s *Store) read(f *os.File, id string, after int64, fn func(conversation.Ev
 				return at, ErrCorrupt
 			}
 		}
-		data, at = rest, position{at.seq + 1, at.offset + int64(len(line)) + 1}
+		at = position{at.seq + 1, at.offset + int64(len(line))}
 		if after >= 0 && at.seq > after && !fn(e) {
 			break
 		}

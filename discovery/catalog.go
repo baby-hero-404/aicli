@@ -160,7 +160,7 @@ func (s *Service) staticFor(cliName, version string, h History) ([]model.Entry, 
 	case NeverDiscovered:
 		return list, true
 	case Discovered:
-		return slices.DeleteFunc(list, func(e model.Entry) bool { return !slices.Contains(h.Models, e.ID) }), true
+		return h.restrict(list), true
 	}
 	return nil, false
 }

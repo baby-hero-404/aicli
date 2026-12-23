@@ -17,8 +17,6 @@ type planRequest struct {
 	need routing.Features
 	// conversation is the layer of a conversation's own defaults, if there is one.
 	conversation *routing.Settings
-	// peek makes the plan without taking a turn in the rotation.
-	peek bool
 	// only, unless it is empty, and except limit the logins.
 	only, except []account.Login
 }
@@ -40,10 +38,7 @@ func (c *Client) plan(ctx context.Context, r planRequest) (dispatch.Call, routin
 	if logins, err = limit(logins, r.only, r.except); err != nil {
 		return dispatch.Call{}, routing.Plan{}, err
 	}
-	in := routing.Input{Selection: r.sel, Settings: settings.Effective, Permissions: who.perms, Need: r.need, Logins: logins}
-	if !r.peek {
-		in.Rotation = &c.rotation
-	}
+	in := routing.Input{Selection: r.sel, Settings: settings.Effective, Permissions: who.perms, Need: r.need, Logins: logins, Rotation: &c.rotation}
 	plan, err := routing.New(in)
 	if err != nil {
 		return dispatch.Call{}, routing.Plan{}, err

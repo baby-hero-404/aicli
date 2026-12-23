@@ -125,6 +125,14 @@ func cloneSelection(s routing.Selection) routing.Selection {
 	return s
 }
 
+// abandon drops a change that its turn did not confirm. The binding stays what it was.
+func (r *RouteState) abandon() {
+	if r.Pending != nil {
+		r.Switch = nil
+	}
+	r.Pending, r.Leaving = nil, ""
+}
+
 // used notes that the conversation ran with a login.
 func (r *RouteState) used(u LoginUse) {
 	// A covered revision needs no trace once a later one of the same login is there.

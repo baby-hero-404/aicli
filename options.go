@@ -49,7 +49,11 @@ func (c *Client) constrain(ch *choices, text bool) error {
 	if (text && ch.profile != p.Text) || (!text && ch.profile != p.Agent) {
 		return routing.Fail(routing.KindUnsupportedCapability, "the profile is not for this kind of call")
 	}
-	ch.sel.Provider = p.Name
+	if f := ch.sel.ProviderFallback; f != nil && *f {
+		return routing.Fail(routing.KindSelectionConflict, "a profile leaves no other provider to fall back to")
+	}
+	no := false
+	ch.sel.Provider, ch.sel.ProviderFallback = p.Name, &no // whatever the settings allow
 	return nil
 }
 
@@ -160,7 +164,8 @@ func WithChoices(keys ...string) Option {
 	return once("choice keys", len(keys) == 0, func(c *choices) { c.keys = keys })
 }
 
-// WithProfile limits a call to one profile of the host's list, by name.
+// WithProfile limits a call to one profile of the host's list, by name. No other provider serves it,
+// whatever the settings allow, so it cannot be combined with WithProviderFallback(true).
 func WithProfile(ref string) Option {
 	return once("profile", ref == "", func(c *choices) { c.profile = ref })
 }

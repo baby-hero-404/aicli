@@ -219,17 +219,20 @@ func New(in Input) (Plan, error) {
 	return p.plan, nil
 }
 
-// conflict finds a named tier that contradicts the named model. It looks at the caller's own logins
-// only, so it tells nothing about others.
+// conflict finds a named tier that contradicts the named model. It looks only at what the caller may use,
+// so it tells nothing about the rest.
 func (p *planner) conflict() error {
 	sel := p.Selection
 	if sel.Tier == "" || (sel.Model == "" && sel.RawModel == "") {
 		return nil
 	}
 	for _, l := range p.Logins {
-		perm, _ := p.Permissions.Provider(l.Provider)
+		perm, ok := p.Permissions.Provider(l.Provider)
+		if !ok {
+			continue
+		}
 		for _, m := range l.Models {
-			if m.Class != nil && p.named(l.Provider, m) && perm.allows(m) && m.Class.Tier != sel.Tier {
+			if m.Class != nil && !m.Restricted && p.named(l.Provider, m) && perm.allows(m) && m.Class.Tier != sel.Tier {
 				return Fail(KindSelectionConflict, "the model is not of the named tier")
 			}
 		}
@@ -435,7 +438,8 @@ func (p *planner) group(provider string, tier model.Tier, effort model.Effort, r
 			}
 			ref := LoginRef{o.login.AccountID, o.login.Generation, o.login.Version}
 			if i := slices.IndexFunc(out, func(x Candidate) bool {
-				return x.Model == c.Model && x.Alias == c.Alias && x.CLIEffort == c.CLIEffort
+				// Logins can disagree about what is hidden, and it decides which permission is needed.
+				return x.Model == c.Model && x.Alias == c.Alias && x.CLIEffort == c.CLIEffort && x.Hidden == c.Hidden
 			}); i < 0 {
 				c.Logins = []LoginRef{ref}
 				out = append(out, c)
@@ -521,7 +525,7 @@ func (p *planner) rotate(with []string, groups map[string][]Candidate) []string 
 func (p *planner) emit(group []Candidate) {
 	p.block++
 	for _, c := range group {
-		key := fmt.Sprintf("%q %q %q %q", c.Provider, c.Model, c.Alias, c.CLIEffort)
+		key := fmt.Sprintf("%q %q %q %q %t", c.Provider, c.Model, c.Alias, c.CLIEffort, c.Hidden)
 		if !p.seen[key] {
 			p.seen[key] = true
 			c.block = p.block

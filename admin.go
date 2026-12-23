@@ -252,6 +252,8 @@ func (c *Client) Catalog(ctx context.Context, jobs bool) (Catalog, error) {
 					continue
 				}
 				p.add(perm, m, cat)
+				// An account's own restrictions change without a new login or list.
+				parts = append(parts, "model", m.ID, strconv.FormatBool(m.Hidden))
 				if cat.Source == model.SourceStatic {
 					p.Static = true
 				} else if p.LiveAt.IsZero() || cat.LiveAt.Before(p.LiveAt) {
@@ -358,6 +360,8 @@ func probeError(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, account.ErrCredentialWriteBack):
 		return fail(routing.KindInternal, "the login could not be stored")
+	case errors.Is(err, discovery.ErrNotStored):
+		return fail(routing.KindInternal, "the login or its model list could not be stored")
 	case ctx.Err() != nil:
 		return planError(ctx, err)
 	case errors.Is(err, account.ErrNotFound):

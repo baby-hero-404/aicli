@@ -31,7 +31,11 @@ login, and can move between them, let `aicli.Client` set up the service: see [ro
   database). It is what guarantees one running turn per conversation. In-process locks are not enough.
 - `AppendEvents` must assign **consecutive** `Seq` per conversation, also under concurrent
   appends. Add an index on `(conversation_id, seq)`.
-- `FinishTurn` updates the turn and the conversation in one transaction.
+- `FinishTurn` updates the turn and the conversation in one transaction. A finished turn never changes
+  again, and a worker that lost its turn to `ClaimStaleTurn` cannot finish or renew it
+  (`ErrTurnNotRunning`).
+- `ClaimStaleTurn` checks the lease and takes the turn over in one step, so that recovery can never
+  replace the result of a worker that was alive after all.
 - Persist `Conversation.Model`/`Effort` and `Turn.Model`/`Effort`/`AccountID` (new in this
   version; a host store adds nullable columns, and old rows read as empty, which means the CLI
   default). `storetest` checks the round trip.

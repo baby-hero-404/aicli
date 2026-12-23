@@ -27,6 +27,9 @@ type fakeDaemon struct {
 	state  string
 	source string // host directory mounted at the CLI's config directory
 	start  func()
+	// refuse is how many stop and kill calls fail first; stopped runs when one succeeds.
+	refuse  int
+	stopped func()
 }
 
 func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +76,14 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case d.broken:
 		reply(http.StatusInternalServerError, failed)
+	case d.refuse > 0:
+		d.refuse--
+		reply(http.StatusInternalServerError, failed)
 	default: // stop, kill, remove
+		if d.stopped != nil {
+			d.stopped()
+			d.stopped = nil
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -130,5 +140,64 @@ func TestRun_CancelReturnsTheRefreshedLoginAndConfirmsTheStop(t *testing.T) {
 				t.Errorf("staged logins left: %v, %v, want them kept: %v", dirs, err, tt.kept)
 			}
 		})
+	}
+}
+
+// interruptedRun cancels a run on d and returns what Run says about its login.
+func interruptedRun(t *testing.T, d *fakeDaemon) (*sandbox.CommandResult, error, []string) {
+	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d.t, d.start = t, func() { time.AfterFunc(20*time.Millisecond, cancel) }
+	srv := httptest.NewServer(d)
+	defer srv.Close()
+	cli, err := client.NewClientWithOpts(client.WithHost("tcp://"+srv.Listener.Addr().String()), client.WithVersion("1.44"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	res, err := (&Runtime{client: cli, config: Config{Image: "img"}}).Run(ctx, sandbox.CommandRequest{
+		Workspace: t.TempDir(), Command: []string{"codex"}, KillGrace: time.Millisecond, LeaseID: "L1",
+		CredentialFiles: map[string]string{"/home/agent/.codex/auth.json": "old"},
+	})
+	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), stagingPrefix+"*"))
+	return res, err, dirs
+}
+
+// The first stop and kill fail, and the CLI changes its token once more before the cleanup stops it.
+func TestRun_TokenRotatedAfterAFailedStop(t *testing.T) {
+	d := &fakeDaemon{refuse: 2}
+	d.stopped = func() {
+		if err := os.WriteFile(filepath.Join(d.source, "auth.json"), []byte("rotated again"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	res, err, dirs := interruptedRun(t, d)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, sandbox.ErrNotStopped) {
+		t.Errorf("err = %v, want only context.Canceled", err)
+	}
+	if res == nil || res.UpdatedCredentialFiles["/home/agent/.codex/auth.json"] != "rotated again" || len(dirs) != 1 {
+		t.Errorf("result = %+v, staged %v", res, dirs)
+	}
+}
+
+// A login file that cannot be read back is not an unchanged one: it is kept and the login is in doubt.
+func TestRun_UnreadableLoginIsKept(t *testing.T) {
+	d := &fakeDaemon{}
+	d.stopped = func() {
+		file := filepath.Join(d.source, "auth.json")
+		if err := errors.Join(os.Remove(file), os.Mkdir(file, 0o700)); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err, dirs := interruptedRun(t, d); !errors.Is(err, sandbox.ErrNotStopped) || !errors.Is(err, context.Canceled) || len(dirs) != 1 {
+		t.Errorf("err = %v, staged %v", err, dirs)
+	}
+	// One that the command deleted holds nothing.
+	d = &fakeDaemon{}
+	d.stopped = func() { _ = os.Remove(filepath.Join(d.source, "auth.json")) }
+	if _, err, dirs := interruptedRun(t, d); errors.Is(err, sandbox.ErrNotStopped) || len(dirs) != 0 {
+		t.Errorf("deleted: err = %v, staged %v", err, dirs)
 	}
 }

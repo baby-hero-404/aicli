@@ -53,6 +53,7 @@ func Run(t *testing.T, newStore Factory) {
 		{"FinishTurn", testFinish},
 		{"CancelRequest", testCancel},
 		{"LeaseAndStaleTurns", testStale},
+		{"ClaimStaleTurn", testClaimStale},
 		{"AppendEventsAssignsConsecutiveSeq", testAppendSeq},
 		{"AppendEventsConcurrentSeqIsGapFree", testAppendConcurrent},
 		{"ListEventsPagination", testListEvents},
@@ -298,6 +299,56 @@ func testStale(t *testing.T, s conversation.Store) {
 	must(t, err)
 	if len(stale) != 1 || stale[0].ID != "expired" {
 		t.Errorf("StaleTurns = %+v, want only the expired running turn", stale)
+	}
+}
+
+func testClaimStale(t *testing.T, s conversation.Store) {
+	ctx := context.Background()
+	must(t, s.CreateConversation(ctx, conv("c1", "alice", 0)))
+	tr := turn("t1", "c1", "m1")
+	tr.LeaseUntil = epoch.Add(time.Minute)
+	tr, err := s.ClaimTurn(ctx, tr)
+	must(t, err)
+	late, until := epoch.Add(10*time.Minute), epoch.Add(20*time.Minute)
+	refused := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, conversation.ErrTurnNotRunning) {
+			t.Errorf("%s: err = %v, want ErrTurnNotRunning", what, err)
+		}
+	}
+
+	// The worker renewed after the turn was listed as stale.
+	must(t, s.RenewLease(ctx, "t1", epoch.Add(15*time.Minute)))
+	_, err = s.ClaimStaleTurn(ctx, "t1", late, until)
+	refused("claim of a renewed turn", err)
+
+	late, until = epoch.Add(16*time.Minute), epoch.Add(30*time.Minute)
+	claimed, err := s.ClaimStaleTurn(ctx, "t1", late, until)
+	must(t, err)
+	if !claimed.Recovering || !claimed.LeaseUntil.Equal(until) || claimed.ClientMessageID != "m1" {
+		t.Errorf("claimed = %+v", claimed)
+	}
+	_, err = s.ClaimStaleTurn(ctx, "t1", late, until)
+	refused("a second claim", err)
+	refused("renewal by the lost worker", s.RenewLease(ctx, "t1", epoch.Add(time.Hour)))
+	refused("finish by the lost worker", s.FinishTurn(ctx, withStatus(tr, conversation.TurnCompleted), "late", true))
+	if _, err = s.ClaimStaleTurn(ctx, "t1", epoch.Add(31*time.Minute), epoch.Add(40*time.Minute)); err != nil {
+		t.Errorf("claim after the claimant died too: %v", err)
+	}
+
+	must(t, s.FinishTurn(ctx, withStatus(claimed, conversation.TurnFailed), "", true))
+	refused("finish twice", s.FinishTurn(ctx, withStatus(claimed, conversation.TurnCompleted), "late", false))
+	_, err = s.ClaimStaleTurn(ctx, "t1", epoch.Add(time.Hour), epoch.Add(2*time.Hour))
+	refused("claim of a finished turn", err)
+	got, err := s.GetTurn(ctx, "t1")
+	must(t, err)
+	c, err := s.GetConversation(ctx, "c1")
+	must(t, err)
+	if got.Status != conversation.TurnFailed || got.Recovering || c.SessionID == "late" || !c.Resumable || c.ActiveTurnID != "" {
+		t.Errorf("turn = %+v, conversation = %+v", got, c)
+	}
+	if _, err := s.ClaimStaleTurn(ctx, "unknown", late, until); !errors.Is(err, conversation.ErrNotFound) {
+		t.Errorf("unknown turn: err = %v, want ErrNotFound", err)
 	}
 }
 

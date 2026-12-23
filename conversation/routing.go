@@ -369,8 +369,19 @@ func (s *Service) SendRouted(ctx context.Context, p Principal, id string, in Rou
 			return Turn{}, false, fmt.Errorf("conversation: load route: %w", err)
 		}
 		if r.Pending != nil {
-			// Only an active turn has one, or a lost turn that RecoverStale has yet to clear.
-			return Turn{}, false, ErrTurnInProgress
+			// An active turn has one, or a lost turn that RecoverStale has yet to clear: then this fails with
+			// ErrTurnInProgress. Without an active turn it is left from one that ended while the store
+			// failed, and nobody else would clear it.
+			r.abandon()
+			if r, err = s.routes.SaveRoute(ctx, id, "", r); err != nil {
+				if errors.Is(err, ErrRouteChanged) && try < maxClaimAttempts {
+					continue
+				}
+				if errors.Is(err, ErrTurnInProgress) || errors.Is(err, ErrRouteChanged) {
+					return Turn{}, false, err
+				}
+				return Turn{}, false, fmt.Errorf("conversation: clear an abandoned change: %w", err)
+			}
 		}
 		next, err := s.decide(ctx, p, c, &r, sel)
 		if err != nil {
@@ -431,6 +442,7 @@ func (s *Service) SwitchProvider(ctx context.Context, p Principal, id string, se
 	if _, err := s.routing.Dispatch.Plan(ctx, Query{Selection: destination(sel)}); err != nil {
 		return RouteView{}, err
 	}
+	r.abandon() // else the next message would drop the request along with it
 	r.Switch = &Switch{Selection: sel}
 	if _, err := s.routes.SaveRoute(ctx, id, "", r); err != nil {
 		return RouteView{}, fmt.Errorf("conversation: request switch: %w", err)

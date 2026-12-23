@@ -2,6 +2,7 @@ package accountapi_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ type stubDiscoveryRunner struct {
 	evidence cli.ModelEvidence
 	listing  model.Listing
 	err      error
+	updated  map[string]string // login files that the CLI rewrote
 }
 
 func (r *stubDiscoveryRunner) CLIVersion(context.Context, run.CLITarget) (string, error) {
@@ -37,7 +39,7 @@ func (r *stubDiscoveryRunner) ListModels(context.Context, run.ModelsRequest) (*r
 	if r.err != nil {
 		return nil, r.err
 	}
-	return &run.ModelsResult{Version: r.version, Listing: r.listing.Clone()}, nil
+	return &run.ModelsResult{Version: r.version, Listing: r.listing.Clone(), UpdatedCredentialFiles: r.updated}, nil
 }
 
 func newDiscoveryEnv(t *testing.T, runner discovery.Runner, allowUnverified, simulated bool, rules model.Rules) (*env, *discovery.Service) {
@@ -278,5 +280,62 @@ func TestModelsRefreshConflictStates(t *testing.T) {
 	}
 	if r := e.do(alice, "POST", "/accounts/"+id+"/discovery", ""); r.status != http.StatusConflict || r.code(t) != "login_unavailable" {
 		t.Errorf("disabled = %d %s", r.status, r.body)
+	}
+}
+
+type fullDisk struct{ account.Store }
+
+func (fullDisk) SaveCredentials(context.Context, string, string, uint64, account.Credentials) (uint64, error) {
+	return 0, errors.New("disk full")
+}
+
+type fullCache struct{ discovery.ModelCacheStore }
+
+func (fullCache) Put(context.Context, discovery.Record) (string, error) {
+	return "", errors.New("disk full")
+}
+
+// A failure to store something is not an answer about models, even when an older list can be shown.
+func TestRefreshThatCannotBeStored(t *testing.T) {
+	for name, broken := range map[string]func(*discovery.Config, *stubDiscoveryRunner){
+		"login": func(c *discovery.Config, r *stubDiscoveryRunner) {
+			c.Accounts = fullDisk{c.Accounts}
+			r.updated = map[string]string{".claude/.credentials.json": "rotated"}
+		},
+		"why it failed": func(c *discovery.Config, r *stubDiscoveryRunner) {
+			c.Cache = fullCache{c.Cache}
+			r.err = cli.ModelProbeFailure(cli.ModelProbeTimeout, "slow")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runner := &stubDiscoveryRunner{
+				version: "1.0.0", evidence: cli.ModelEvidence{Safe: true},
+				listing: model.Listing{Source: model.SourceLive, Models: []model.Entry{{ID: "m1"}}},
+			}
+			var cfg discovery.Config
+			var svc *discovery.Service
+			e := newEnv(t, func(c *accountapi.Config) {
+				cfg = discovery.Config{Accounts: c.Store, Cache: modelmem.New(), Runner: runner}
+				var err error
+				if svc, err = discovery.New(cfg); err != nil {
+					t.Fatal(err)
+				}
+				broken(&cfg, runner)
+				if c.Discovery, err = discovery.New(cfg); err != nil {
+					t.Fatal(err)
+				}
+			})
+			id := e.mustCreate(alice, `{"id":"c1","profile":"claude_code","files":{".claude/.credentials.json":"`+secret+`"}}`)
+			failure, updated := runner.err, runner.updated
+			runner.err, runner.updated = nil, nil
+			if err := svc.Refresh(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			runner.err, runner.updated = failure, updated
+			r := e.do(alice, "POST", "/accounts/"+id+"/discovery", "")
+			if r.status != http.StatusInternalServerError || r.code(t) != "internal" || strings.Contains(r.body, "disk full") {
+				t.Errorf("got %d %s", r.status, r.body)
+			}
+		})
 	}
 }

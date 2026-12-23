@@ -43,6 +43,9 @@ var (
 	ErrUnavailable = errors.New("discovery: the login cannot be used now")
 	// ErrReplaced: someone signed in again during the refresh, whose result was dropped.
 	ErrReplaced = errors.New("discovery: the login was replaced")
+	// ErrNotStored: what came of a refresh, or the login it used, could not be stored or given back. The
+	// probe's own *cli.ModelProbeError can be beside it.
+	ErrNotStored = errors.New("discovery: the result could not be stored")
 	// ErrInvalidConfig is a Config that New refuses.
 	ErrInvalidConfig = errors.New("discovery: invalid configuration")
 )
@@ -338,7 +341,7 @@ func (s *Service) probe(ctx context.Context, acc account.Account, login Login, v
 		return ErrReplaced // the lease ended with the login it was for
 	case err != nil:
 		// The login is in doubt, so nothing learned with it is published.
-		return errors.Join(fmt.Errorf("discovery: %w", err), s.failed(ctx, login, version, started, cli.ModelProbeFailure(cli.ModelProbeFailed, "the login could not be stored or given back")))
+		return errors.Join(fmt.Errorf("%w: %w", ErrNotStored, err), s.failed(ctx, login, version, started, cli.ModelProbeFailure(cli.ModelProbeFailed, "the login could not be stored or given back")))
 	case errors.As(probeErr, &pe):
 		return s.failed(ctx, login, version, started, probeErr)
 	case probeErr != nil:
@@ -398,7 +401,7 @@ func (s *Service) failed(ctx context.Context, login Login, version string, start
 		s.cfg.Logger.Warn("discovery: the models of an account could not be listed", "account_id", login.AccountID, "cli", login.CLI, "version", version, "class", class)
 	}
 	if err != nil {
-		return errors.Join(probeErr, err)
+		return errors.Join(probeErr, fmt.Errorf("%w: %w", ErrNotStored, err))
 	}
 	return probeErr
 }
@@ -419,7 +422,7 @@ func (s *Service) succeeded(ctx context.Context, before Record, version string, 
 		snap := &Snapshot{ID: rand.Text(), LiveAt: started, Models: l.Clone().Models}
 		st.Snapshot, st.Weak = snap, nil
 		if rec.History.SnapshotID == before.History.SnapshotID {
-			rec.History = History{State: Discovered, SnapshotID: snap.ID, Models: l.IDs()}
+			rec.History = historyOf(snap)
 		}
 		// An alias reported while the probe ran may have moved after the CLI answered.
 		st.MovedAliases = slices.DeleteFunc(st.MovedAliases, func(a string) bool { return slices.Contains(old.MovedAliases, a) })

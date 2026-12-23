@@ -691,3 +691,43 @@ func TestNewClientRefuses(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Two logins offer the same model, and only one of them hides it. Each keeps its own rule.
+func TestHiddenOnOneLoginOnly(t *testing.T) {
+	var f *fixture
+	armed, calls := false, 0
+	f = newFixture(t, func(c *Config, _ *fixture) {
+		c.Permissions = func(context.Context, account.Subject) (routing.Permissions, error) {
+			p := routing.ProviderPermission{Name: "codex", Hidden: []string{"brook"}}
+			if calls++; armed && calls > 1 {
+				p.Hidden = nil
+			}
+			return routing.Permissions{Providers: []routing.ProviderPermission{p}}, nil
+		}
+	})
+	hidden := entry("brook")
+	hidden.Hidden = true
+	f.runner.models["x"], f.runner.models["y"] = []model.Entry{entry("brook")}, []model.Entry{hidden}
+	f.signIn("y", "cli:codex", "openai_codex", nil)
+	f.refresh()
+	l, err := f.store.Acquire(t.Context(), account.AcquireRequest{AccountID: "x", Provider: "cli:codex"}) // so y is next
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ask(WithRawModel("codex", "brook")); err != nil {
+		t.Fatalf("with permission: %v", err)
+	}
+	armed, calls = true, 0
+	_, err = f.ask(WithRawModel("codex", "brook"))
+	kind(t, err, routing.KindForbidden)
+	if len(f.runner.asked) != 1 {
+		t.Error("the prompt was sent")
+	}
+	if err := f.store.Release(t.Context(), "x", l.ID, l.Account.Revision, "", account.Outcome{Success: true, FilesStored: true}); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	if _, err := f.ask(WithRawModel("codex", "brook")); err != nil {
+		t.Errorf("the login that shows it: %v", err)
+	}
+}

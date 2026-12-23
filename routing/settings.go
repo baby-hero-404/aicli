@@ -288,12 +288,10 @@ func (s Settings) Validate(perms Permissions) error {
 		if (d.Mode == Weighted) != (len(d.Weights) > 0) {
 			return bad("weights belong to the weighted distribution, which needs them")
 		}
-		total := 0
 		for p, w := range d.Weights {
 			if !known(p) || w <= 0 || w > maxWeight {
 				return bad(fmt.Sprintf("a weight must be from 1 to %d and name an enabled provider", maxWeight))
 			}
-			total += w
 		}
 	}
 	for key := range s.ModelPriority {

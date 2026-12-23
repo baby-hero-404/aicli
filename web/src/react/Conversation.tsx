@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ApiError,
   streamEvents,
@@ -46,19 +46,26 @@ function ConversationView({ conversationId, className }: ConversationProps) {
   const [choice, setChoice] = useState<RouteChoice>({});
   const choices = useChoices("jobs", info?.route !== undefined);
 
+  // A choice names models of one provider, so it ends when the next message goes to another one.
+  const show = useCallback((next: ConversationInfo) => {
+    const provider = next.switchTo ?? next.route?.provider;
+    setInfo(next);
+    setChoice((now) => (now.provider && now.provider !== provider ? {} : now));
+  }, []);
+
   useEffect(() => {
     const ac = new AbortController();
     const report = (err: unknown) => {
       if (!ac.signal.aborted) setError(describe(err));
     };
-    client.conversations.get(conversationId, ac.signal).then(setInfo, report);
+    client.conversations.get(conversationId, ac.signal).then(show, report);
     streamEvents(client, conversationId, {
       signal: ac.signal,
       onEvent: (e) => setEvents((prev) => addEvent(prev, e)),
       onStatus: setConnection,
     }).catch(report);
     return () => ac.abort();
-  }, [client, conversationId]);
+  }, [client, conversationId, show]);
 
   const turns = useMemo(() => buildTurns(events), [events]);
   const running = runningTurn(turns);
@@ -75,13 +82,13 @@ function ConversationView({ conversationId, className }: ConversationProps) {
     if (!routed || !lastFinished) return;
     const ac = new AbortController();
     const timer = setTimeout(() => {
-      client.conversations.get(conversationId, ac.signal).then(setInfo, () => {});
+      client.conversations.get(conversationId, ac.signal).then(show, () => {});
     }, 200);
     return () => {
       clearTimeout(timer);
       ac.abort();
     };
-  }, [client, conversationId, routed, lastFinished]);
+  }, [client, conversationId, routed, lastFinished, show]);
 
   const canSend = connection === "open" && !working && !expired;
 
@@ -101,6 +108,11 @@ function ConversationView({ conversationId, className }: ConversationProps) {
       setError(describe(err));
       throw err;
     }
+  }
+
+  function switched(next: ConversationInfo) {
+    show(next);
+    setChoice({}); // the switch says what the next message uses, and the picker is gone
   }
 
   function cancel() {
@@ -150,7 +162,7 @@ function ConversationView({ conversationId, className }: ConversationProps) {
           ) : (
             <>
               <RoutePicker choices={choices} value={choice} onChange={setChoice} provider={info.route.provider} hide={["fallbacks", ...(info.locks ?? [])]} disabled={working} />
-              <SwitchProvider info={info} choices={choices} disabled={working} onSwitched={setInfo} />
+              <SwitchProvider info={info} choices={choices} disabled={working} onSwitched={switched} />
             </>
           )}
         </details>

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net"
 	"os"
@@ -204,7 +205,7 @@ func sessionMountsOverlap(target string, sessionMounts map[string]string) bool {
 // /workspace; credential files, session mounts, cache mounts and the logs directory are mounted
 // as requested. Idle and loop watchdogs kill a stalled process, and credential files the process
 // rewrote are returned in CommandResult.UpdatedCredentialFiles.
-func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (_ *sandbox.CommandResult, err error) {
+func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (result *sandbox.CommandResult, err error) {
 	ctx, span := otel.Tracer(tracerName).Start(ctx, "sandbox.docker.run")
 	defer span.End()
 	resolvedNetworkMode := r.resolveNetworkMode(req.NetworkMode)
@@ -287,13 +288,6 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (_ *sandb
 
 	credentialHostPaths := make(map[string]stagedFile, len(req.CredentialFiles))
 	keepStaged := false // set when the files may be the only copy of a login, or still in use
-	refreshed := func() map[string]string {
-		updated := updatedCredentials(req, credentialHostPaths)
-		if len(updated) > 0 && req.LeaseID != "" {
-			keepStaged = true // until the lease holder has stored them and calls Discard
-		}
-		return updated
-	}
 	if len(req.CredentialFiles) > 0 {
 		credDir, err := os.MkdirTemp("", stagingPrefix+"*")
 		if err != nil {
@@ -446,18 +440,31 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (_ *sandb
 		timeout := 5
 		_, _ = r.client.ContainerStop(cctx, containerID, client.ContainerStopOptions{Timeout: &timeout})
 		_, rmErr := r.client.ContainerRemove(cctx, containerID, client.ContainerRemoveOptions{Force: true})
-		if started && !exited && rmErr != nil && !r.confirmStopped(containerID) {
-			err = errors.Join(err, sandbox.ErrNotStopped)
-			keepStaged = req.LeaseID != "" // Reclaim reads them once it has stopped
+		if !started {
+			return
 		}
+		doubt := false // about what became of the login: Reclaim then reads the files again
+		if !exited && rmErr != nil && !r.confirmStopped(containerID) {
+			err, doubt = errors.Join(err, sandbox.ErrNotStopped), true
+		}
+		// Only now are the login files final: a container that did not stop at the first attempt could
+		// still replace a token.
+		updated, readErr := updatedCredentials(req, credentialHostPaths)
+		if readErr != nil {
+			err, doubt = errors.Join(err, fmt.Errorf("%w, or what it did to its login: %w", sandbox.ErrNotStopped, readErr)), true
+		}
+		if result != nil {
+			result.UpdatedCredentialFiles = updated
+		}
+		// Kept until the lease holder has stored them and calls Discard.
+		keepStaged = req.LeaseID != "" && (doubt || len(updated) > 0)
 	}()
-	// interrupted is what a run that did not end by itself still returns beside its error. The
-	// container is stopped first: a login file it rewrote is only worth keeping once it is final.
+	// interrupted is what a run that did not end by itself still returns beside its error, with any login
+	// that the command refreshed, which the deferred function above adds.
 	interrupted := func(stdout, stderr string) *sandbox.CommandResult {
 		r.stopContainer(containerID, killGrace(req))
 		return &sandbox.CommandResult{
 			ExitCode: 137, Stdout: strings.TrimSpace(stdout), Stderr: strings.TrimSpace(stderr),
-			UpdatedCredentialFiles: refreshed(),
 		}
 	}
 
@@ -585,15 +592,14 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (_ *sandb
 		imageName = image.Ref
 	}
 	return &sandbox.CommandResult{
-		ExitCode:               int(statusCode),
-		Stdout:                 strings.TrimSpace(stdout.String()),
-		Stderr:                 strings.TrimSpace(stderr.String()),
-		UpdatedCredentialFiles: refreshed(),
-		Killed:                 killed,
-		KillReason:             killReason,
-		OutputLimitExceeded:    stdout.Exceeded() || stderr.Exceeded(),
-		OutputTruncated:        stdout.Truncated() || stderr.Truncated(),
-		Image:                  imageName, ImageInfo: image,
+		ExitCode:            int(statusCode),
+		Stdout:              strings.TrimSpace(stdout.String()),
+		Stderr:              strings.TrimSpace(stderr.String()),
+		Killed:              killed,
+		KillReason:          killReason,
+		OutputLimitExceeded: stdout.Exceeded() || stderr.Exceeded(),
+		OutputTruncated:     stdout.Truncated() || stderr.Truncated(),
+		Image:               imageName, ImageInfo: image,
 		NetworkMode: resolvedNetworkMode,
 	}, nil
 }
@@ -646,12 +652,20 @@ func (r *Runtime) confirmStopped(containerID string) bool {
 	return true
 }
 
-// updatedCredentials returns the credential files whose content differs from what was staged.
-func updatedCredentials(req sandbox.CommandRequest, files map[string]stagedFile) map[string]string {
+// updatedCredentials returns the credential files whose content differs from what was staged. One that the
+// command deleted is left out; one that cannot be read is an error, because it may hold a new token.
+func updatedCredentials(req sandbox.CommandRequest, files map[string]stagedFile) (map[string]string, error) {
 	var out map[string]string
+	var errs []error
 	for target, file := range files {
 		data, err := file.read()
-		if err != nil || string(data) == req.CredentialFiles[target] {
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("read back a credential file: %w", err))
+			}
+			continue
+		}
+		if string(data) == req.CredentialFiles[target] {
 			continue
 		}
 		if out == nil {
@@ -659,7 +673,7 @@ func updatedCredentials(req sandbox.CommandRequest, files map[string]stagedFile)
 		}
 		out[target] = string(data)
 	}
-	return out
+	return out, errors.Join(errs...)
 }
 
 // stopContainer asks the container to stop, waits up to grace (rounded up to whole seconds, the

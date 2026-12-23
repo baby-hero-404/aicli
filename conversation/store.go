@@ -26,7 +26,8 @@ type Store interface {
 	ClaimTurn(ctx context.Context, t Turn) (Turn, error)
 	// GetTurn returns ErrNotFound for an unknown ID.
 	GetTurn(ctx context.Context, id string) (Turn, error)
-	// RenewLease extends a running turn's lease.
+	// RenewLease extends a running turn's lease. It returns ErrTurnNotRunning when the turn is
+	// finished or was taken over by ClaimStaleTurn.
 	RenewLease(ctx context.Context, turnID string, until time.Time) error
 	// RequestCancel marks a running turn for cancellation. It is idempotent and returns
 	// ErrTurnNotRunning when the turn is finished.
@@ -35,10 +36,17 @@ type Store interface {
 	CancelRequested(ctx context.Context, turnIDs []string) ([]string, error)
 	// FinishTurn stores the final state of t (status, failure, finish time, flags), clears the
 	// conversation's ActiveTurnID and sets its Resumable flag; a non-empty sessionID replaces
-	// the stored CLI session ID. It is atomic.
+	// the stored CLI session ID. It is atomic. A finished turn never changes again: it returns
+	// ErrTurnNotRunning then, and also when the stored turn is Recovering and t is not, because
+	// t comes from the worker that lost it. The stored turn is no longer Recovering afterwards.
 	FinishTurn(ctx context.Context, t Turn, sessionID string, resumable bool) error
 	// StaleTurns returns running turns whose lease ended before now.
 	StaleTurns(ctx context.Context, now time.Time) ([]Turn, error)
+	// ClaimStaleTurn atomically takes a turn away from a worker that went away: it sets Recovering
+	// and the new lease, and returns the turn. It returns ErrTurnNotRunning unless the turn is
+	// running and its lease ended before now, which a listing by StaleTurns no longer proves. A claim
+	// whose own lease ended can be claimed again.
+	ClaimStaleTurn(ctx context.Context, turnID string, now, until time.Time) (Turn, error)
 
 	// AppendEvents appends events to the conversation's log and returns them with Seq
 	// assigned: consecutive values starting at 1, in the given order, even when several

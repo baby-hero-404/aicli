@@ -86,6 +86,12 @@ func (t *routedTurn) start(ctx context.Context, usage *map[string]string) (*run.
 	base.OnSession = t.confirm
 	return t.s.routing.Dispatch.Start(ctx, t.step.plan, func(c routing.Candidate, a account.Account) (run.Request, error) {
 		req := base
+		if t.step.kind == change {
+			// The grant was asked for when the turn was planned, and a summary can take minutes.
+			if err := t.s.granted(ctx, t.p, t.c, c.Provider); err != nil {
+				return run.Request{}, err
+			}
+		}
 		if err := t.prepare(ctx, c, a, &req); err != nil {
 			return run.Request{}, err
 		}
@@ -341,17 +347,16 @@ func (s *Service) recoverRoute(ctx context.Context, conversationID, turnID strin
 	if s.routing == nil {
 		return errors.New("conversation: routed conversations are not enabled")
 	}
-	r, err := s.routes.LoadRoute(ctx, conversationID)
-	if err != nil {
-		return err
+	for try := 0; ; try++ {
+		r, err := s.routes.LoadRoute(ctx, conversationID)
+		if err != nil {
+			return err
+		}
+		r.abandon()
+		// Saved even when nothing changes: with a new revision the lost worker can no longer save its own.
+		_, err = s.routes.SaveRoute(ctx, conversationID, turnID, r)
+		if !errors.Is(err, ErrRouteChanged) || try == maxClaimAttempts {
+			return err
+		}
 	}
-	if r.Pending == nil && r.Leaving == "" {
-		return nil
-	}
-	if r.Pending != nil {
-		r.Switch = nil
-	}
-	r.Pending, r.Leaving = nil, ""
-	_, err = s.routes.SaveRoute(ctx, conversationID, turnID, r)
-	return err
 }

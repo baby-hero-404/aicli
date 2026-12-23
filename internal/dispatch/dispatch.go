@@ -13,7 +13,6 @@ import (
 
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/discovery"
-	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/routing"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -94,6 +93,7 @@ type state struct {
 	tried      map[tried]bool
 	dispatches int
 	last       error // of the last failed attempt
+	at         Route // of the last attempt
 
 	quota, auth, busy, down, noCatalog, gone bool
 	retryAt                                  time.Time
@@ -191,9 +191,15 @@ func (s *state) block(ctx context.Context, block []routing.Candidate, once bool,
 					s.release(ctx, lease)
 					continue
 				}
+				if s.dispatches >= s.limit() {
+					// Usually untried sees this coming, but it cannot tell when the store fails.
+					s.release(ctx, lease)
+					return s.at, true, tooMany()
+				}
 				s.dispatches++
 				a := do(ctx, lease, c)
 				route.ReportedModel = a.reported
+				s.at = route
 				s.moved(ctx, c, lease, a.reported)
 				if a.retry == "" || once {
 					return route, true, a.fatal
@@ -207,7 +213,7 @@ func (s *state) block(ctx context.Context, block []routing.Candidate, once bool,
 					s.auth = true
 				}
 				if s.dispatches >= s.limit() && s.untried(ctx) {
-					return route, true, routing.Fail(routing.KindAttemptsExhausted, "too many failed attempts, with choices left")
+					return route, true, tooMany()
 				}
 			}
 		}
@@ -227,6 +233,10 @@ func (s *state) block(ctx context.Context, block []routing.Candidate, once bool,
 		s.grace[provider] -= max(s.now().Sub(began), wait)
 		poll = min(poll*2, pollMax)
 	}
+}
+
+func tooMany() error {
+	return routing.Fail(routing.KindAttemptsExhausted, "too many failed attempts, with choices left")
 }
 
 // lease takes one of the candidate's logins that this call has not tried it on.
@@ -486,9 +496,4 @@ func JobError(res *run.Result, now time.Time) error {
 		e.Kind = routing.KindOutputLimit
 	}
 	return e
-}
-
-// Efforts lists the canonical levels in ef, lowest first.
-func Efforts(ef map[model.Effort]string) []model.Effort {
-	return slices.DeleteFunc(model.Efforts(), func(e model.Effort) bool { _, ok := ef[e]; return !ok })
 }

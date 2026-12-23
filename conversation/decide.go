@@ -56,7 +56,12 @@ func (s *Service) decide(ctx context.Context, p Principal, c Conversation, r *Ro
 	if err != nil {
 		return step{}, &routing.Error{Kind: routing.KindInternal, Detail: "the login cannot be read", Err: err}
 	}
-	stop := s.obstacle(a, b)
+	// A limit of the usual model says nothing about another one that the message names.
+	model := b.RawModel
+	if namesModel(sel) {
+		model = ""
+	}
+	stop := s.obstacle(a, b, model)
 	if stop == nil {
 		q.Only = []account.Login{b.Login}
 		plan, err := s.routing.Dispatch.Plan(ctx, q)
@@ -68,8 +73,13 @@ func (s *Service) decide(ctx context.Context, p Principal, c Conversation, r *Ro
 		if err != nil {
 			return step{}, boundError(err, sel)
 		}
-		plan, err = s.resumable(plan, b, sel)
-		return step{kind: stay, plan: plan}, err
+		if plan, err = s.resumable(plan, b, sel); err != nil {
+			return step{}, err
+		}
+		if stop = s.limited(a, plan); stop == nil {
+			return step{kind: stay, plan: plan}, nil
+		}
+		q.Only = nil
 	}
 	if !stop.moves {
 		return step{}, stop.err
@@ -110,11 +120,8 @@ func query(r RouteState, sel routing.Selection) (Query, error) {
 			return Query{}, routing.Fail(routing.KindSelectionConflict, "the conversation is with another provider; switch it first")
 		}
 	}
-	if namesModel(sel) && slices.Contains(r.Locks, routing.FieldModel) {
-		return Query{}, routing.Fail(routing.KindSelectionConflict, "the model of this conversation is locked")
-	}
-	if namesEffort(sel) && slices.Contains(r.Locks, routing.FieldEffort) {
-		return Query{}, routing.Fail(routing.KindSelectionConflict, "the effort of this conversation is locked")
+	if err := unlocked(r, sel); err != nil {
+		return Query{}, err
 	}
 	q := Query{Selection: sel, Effort: b.Effort}
 	q.Selection.ProviderFallback = &no
@@ -128,6 +135,17 @@ func query(r RouteState, sel routing.Selection) (Query, error) {
 		q.Selection.RawEffort = b.RawEffort
 	}
 	return q, nil
+}
+
+// unlocked refuses a message that names what the conversation keeps from being overridden.
+func unlocked(r RouteState, sel routing.Selection) error {
+	if namesModel(sel) && slices.Contains(r.Locks, routing.FieldModel) {
+		return routing.Fail(routing.KindSelectionConflict, "the model of this conversation is locked")
+	}
+	if namesEffort(sel) && slices.Contains(r.Locks, routing.FieldEffort) {
+		return routing.Fail(routing.KindSelectionConflict, "the effort of this conversation is locked")
+	}
+	return nil
 }
 
 // boundError says of a model that a conversation is bound to that it is gone, not that it is unknown.
@@ -146,7 +164,8 @@ type obstacle struct {
 	moves bool
 }
 
-func (s *Service) obstacle(a account.Account, b Binding) *obstacle {
+// obstacle looks at the limit of the whole login, and at the one of model unless it is empty.
+func (s *Service) obstacle(a account.Account, b Binding, model string) *obstacle {
 	now := s.cfg.Now()
 	down := func(detail string) error { return routing.Fail(routing.KindLoginUnavailable, detail) }
 	switch {
@@ -159,13 +178,32 @@ func (s *Service) obstacle(a account.Account, b Binding) *obstacle {
 	case a.AuthInvalid:
 		return &obstacle{err: down("the login of this conversation must sign in again"), kind: routing.KindAuthFailed, moves: true}
 	}
-	if until := cooldown(a, b.RawModel); now.Before(until) {
-		return &obstacle{
-			err:  &routing.Error{Kind: routing.KindQuotaExhausted, Detail: "the login of this conversation has reached its limit", RetryAfter: until},
-			kind: routing.KindQuotaExhausted, moves: true,
-		}
+	if until := cooldown(a, model); now.Before(until) {
+		return exhausted(until)
 	}
 	return nil
+}
+
+func exhausted(until time.Time) *obstacle {
+	return &obstacle{
+		err:  &routing.Error{Kind: routing.KindQuotaExhausted, Detail: "the login of this conversation has reached its limit", RetryAfter: until},
+		kind: routing.KindQuotaExhausted, moves: true,
+	}
+}
+
+// limited is the obstacle when every model of plan has reached its limit on the login.
+func (s *Service) limited(a account.Account, plan routing.Plan) *obstacle {
+	var first time.Time
+	for _, c := range plan.Candidates {
+		until := cooldown(a, c.Model)
+		if !s.cfg.Now().Before(until) {
+			return nil
+		}
+		if first.IsZero() || until.Before(first) {
+			first = until
+		}
+	}
+	return exhausted(first)
 }
 
 func cooldown(a account.Account, model string) time.Time {
@@ -283,6 +321,10 @@ func (s *Service) ready(ctx context.Context) (func(routing.LoginRef, string) boo
 func (s *Service) decideAutomatic(ctx context.Context, p Principal, c Conversation, r RouteState, q Query, sel routing.Selection, why routing.Kind) (step, bool, error) {
 	t, b, pins := s.routing.Transfer, r.Binding, r.Selection
 	yes := func(v *bool) bool { return v != nil && *v }
+	// What this message says about the provider binds like what the conversation was created with.
+	if sel.ProviderFallback != nil && !*sel.ProviderFallback || (sel.Provider != "" || sel.RawProvider != "") && !yes(sel.ProviderFallback) {
+		return step{}, false, nil
+	}
 	if t == nil || !slices.Contains(t.Automatic, why) || names(sel) ||
 		(pins.Provider != "" || pins.RawProvider != "") && !yes(pins.ProviderFallback) || pins.RawModel != "" && !yes(pins.ModelFallback) {
 		return step{}, false, nil
@@ -356,11 +398,18 @@ func (s *Service) decideSwitch(ctx context.Context, p Principal, c Conversation,
 			return step{}, routing.Fail(routing.KindSelectionConflict, "the conversation is about to go to another provider")
 		}
 	}
+	if err := unlocked(*r, sel); err != nil {
+		return step{}, err
+	}
 	run := want
-	if names(sel) {
+	switch {
+	case namesModel(sel):
 		run = sel
 		run.Provider = want.Provider
+	case namesEffort(sel): // for the model that the switch asked for
+		run.Effort, run.RawEffort, run.EffortFallback = sel.Effort, "", sel.EffortFallback
 	}
-	plan, err := s.routing.Dispatch.Plan(ctx, Query{Selection: destination(run)})
+	// Under another model the effort of the switch is a default, as in query.
+	plan, err := s.routing.Dispatch.Plan(ctx, Query{Selection: destination(run), Effort: want.Effort})
 	return step{kind: change, plan: plan, sel: &want}, err
 }

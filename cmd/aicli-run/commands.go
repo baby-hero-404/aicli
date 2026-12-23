@@ -371,6 +371,11 @@ func sendCommand(fs *flag.FlagSet) func(context.Context, *terminal) error {
 		if err != nil {
 			return err
 		}
+		if repeated {
+			// The turn belongs to another process. If that one died, or dies now, nobody but this command
+			// is there to end the turn once it expired.
+			defer recoverWhile(ctx, t.client.ConversationService())()
+		}
 		text, err := t.follow(ctx, h, turn.ID)
 		if ctx.Err() != nil {
 			// The turn runs in this process, so it is ended before the process is.
@@ -402,6 +407,30 @@ func sendCommand(fs *flag.FlagSet) func(context.Context, *terminal) error {
 		}
 		return aicli.TurnError(turn)
 	}
+}
+
+// recoverEvery is how often a command that waits for another process's turn looks whether it expired.
+const recoverEvery = 2 * time.Second
+
+// recoverWhile keeps ending expired turns until the returned function is called.
+func recoverWhile(ctx context.Context, s *conversation.Service) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(recoverEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				// The service logs what it cannot recover, and the next tick tries again.
+				_, _ = s.RecoverStale(ctx)
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
 }
 
 // follow prints a turn's answer while it is written, and returns it.

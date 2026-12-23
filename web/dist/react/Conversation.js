@@ -9,7 +9,7 @@ import { RoutePicker, missingMessage, useChoices } from "./RoutePicker.js";
 import { ExportMenu, saveBlob } from "./ExportMenu.js";
 import { MessageInput } from "./MessageInput.js";
 import { TurnStatus } from "./TurnStatus.js";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 // src/react/Conversation.tsx
 /**
@@ -34,19 +34,28 @@ function ConversationView({ conversationId, className }) {
 	const [cancellingTurn, setCancellingTurn] = useState(null);
 	const [choice, setChoice] = useState({});
 	const choices = useChoices("jobs", info?.route !== void 0);
+	const show = useCallback((next) => {
+		const provider = next.switchTo ?? next.route?.provider;
+		setInfo(next);
+		setChoice((now) => now.provider && now.provider !== provider ? {} : now);
+	}, []);
 	useEffect(() => {
 		const ac = new AbortController();
 		const report = (err) => {
 			if (!ac.signal.aborted) setError(describe(err));
 		};
-		client.conversations.get(conversationId, ac.signal).then(setInfo, report);
+		client.conversations.get(conversationId, ac.signal).then(show, report);
 		streamEvents(client, conversationId, {
 			signal: ac.signal,
 			onEvent: (e) => setEvents((prev) => addEvent(prev, e)),
 			onStatus: setConnection
 		}).catch(report);
 		return () => ac.abort();
-	}, [client, conversationId]);
+	}, [
+		client,
+		conversationId,
+		show
+	]);
 	const turns = useMemo(() => buildTurns(events), [events]);
 	const running = runningTurn(turns);
 	const awaitingFirstEvent = pendingTurn !== null && !turns.some((t) => t.id === pendingTurn);
@@ -58,7 +67,7 @@ function ConversationView({ conversationId, className }) {
 		if (!routed || !lastFinished) return;
 		const ac = new AbortController();
 		const timer = setTimeout(() => {
-			client.conversations.get(conversationId, ac.signal).then(setInfo, () => {});
+			client.conversations.get(conversationId, ac.signal).then(show, () => {});
 		}, 200);
 		return () => {
 			clearTimeout(timer);
@@ -68,7 +77,8 @@ function ConversationView({ conversationId, className }) {
 		client,
 		conversationId,
 		routed,
-		lastFinished
+		lastFinished,
+		show
 	]);
 	const canSend = connection === "open" && !working && !expired;
 	async function send(message) {
@@ -90,6 +100,10 @@ function ConversationView({ conversationId, className }) {
 			setError(describe(err));
 			throw err;
 		}
+	}
+	function switched(next) {
+		show(next);
+		setChoice({});
 	}
 	function cancel() {
 		const id = running?.id ?? pendingTurn;
@@ -158,7 +172,7 @@ function ConversationView({ conversationId, className }) {
 					info,
 					choices,
 					disabled: working,
-					onSwitched: setInfo
+					onSwitched: switched
 				})] })]
 			}),
 			/* @__PURE__ */ jsx(MessageInput, {

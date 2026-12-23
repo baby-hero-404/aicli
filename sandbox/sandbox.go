@@ -313,7 +313,8 @@ type BinaryResolver interface {
 }
 
 // ErrNotStopped is part of a Run error when the runtime could not confirm that the command it
-// started is gone. The command may still be using the credential files it was given.
+// started is gone, or could not read back a credential file that the command may have changed. Either
+// way the login is in doubt: the command may still be using it, or hold the only copy of a new token.
 var ErrNotStopped = errors.New("sandbox: could not confirm that the command stopped")
 
 // Runtime executes sandboxed commands. sandbox/docker provides the Docker implementation.

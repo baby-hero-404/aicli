@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -149,6 +150,13 @@ func (s *Service) runTurn(parent context.Context, p Principal, c Conversation, t
 	t.Status, t.Failure, t.RetryAfter, t.CredentialsNotSaved = out.status, out.failure, out.retryAfter, credsNotSaved
 	t.AccountID, t.Reason, t.Route = accountID, out.reason, out.route
 	t.FinishedAt = s.cfg.Now()
+	if !s.stillOwned(t.ID) {
+		// RecoverStale took the turn, and says how it ended.
+		w.close()
+		s.log.Warn("conversation: the turn was recovered while it ran", "conversation_id", c.ID, "turn_id", t.ID)
+		s.audit(p, ActionSend, c.ID, t.ID, "lost")
+		return
+	}
 	final := Event{Kind: kindOf(out.status), Meta: map[string]string{}}
 	for k, v := range usage {
 		final.Meta[k] = v
@@ -187,6 +195,22 @@ func (s *Service) runTurn(parent context.Context, p Principal, c Conversation, t
 	if c.Routed() && out.status == TurnCompleted {
 		s.summarizeLater(context.WithoutCancel(parent), c)
 	}
+}
+
+// stillOwned renews the lease once more, so that nobody can recover the turn between its terminal event
+// and FinishTurn. It is false when somebody already did.
+func (s *Service) stillOwned(turnID string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
+	err := s.cfg.Store.RenewLease(ctx, turnID, s.cfg.Now().Add(s.cfg.LeaseDuration))
+	if errors.Is(err, ErrTurnNotRunning) {
+		return false
+	}
+	if err != nil {
+		// Not a reason to lose the answer: FinishTurn asks the store again.
+		s.log.Warn("conversation: renew lease", "turn_id", turnID, "err", err)
+	}
+	return true
 }
 
 func kindOf(s TurnStatus) stream.Kind {
@@ -394,7 +418,8 @@ func sessionOf(res *run.Result) string {
 
 // RecoverStale marks turns whose owner went away (lease expired) as interrupted, so the
 // conversation can be used again. Call it at startup and periodically. It returns how many
-// turns it recovered.
+// turns it recovered. A turn whose recovery fails halfway is tried again once the lease of the
+// attempt has ended.
 func (s *Service) RecoverStale(ctx context.Context) (int, error) {
 	stale, err := s.cfg.Store.StaleTurns(ctx, s.cfg.Now())
 	if err != nil {
@@ -408,35 +433,46 @@ func (s *Service) RecoverStale(ctx context.Context) (int, error) {
 		if local {
 			continue
 		}
-		c, err := s.cfg.Store.GetConversation(ctx, t.ConversationID)
-		if err != nil {
-			s.log.Error("conversation: recover: load conversation", "turn_id", t.ID, "err", err)
-			continue
+		switch err := s.recoverTurn(ctx, t.ID); {
+		case err == nil:
+			n++
+		case errors.Is(err, ErrTurnNotRunning):
+			// Its worker finished or renewed it since it was listed, or another instance recovers it.
+		default:
+			s.log.Error("conversation: recover", "turn_id", t.ID, "err", err)
 		}
-		ev := Event{TurnID: t.ID, Time: s.cfg.Now(), Kind: stream.KindTurnFailed, Meta: map[string]string{"failure": string(FailInterrupted)}}
-		if c.Routed() {
-			ev.Meta["reason"] = reasonInterrupted
-			if err := s.recoverRoute(ctx, c.ID, t.ID); err != nil {
-				s.log.Error("conversation: recover: route", "turn_id", t.ID, "err", err)
-				continue
-			}
-		}
-		stored, err := s.cfg.Store.AppendEvents(ctx, t.ConversationID, []Event{ev})
-		if err != nil {
-			s.log.Error("conversation: recover: store event", "turn_id", t.ID, "err", err)
-			continue
-		}
-		s.broker.publish(t.ConversationID, stored)
-		t.Status, t.Failure, t.FinishedAt = TurnFailed, FailInterrupted, s.cfg.Now()
-		if c.Routed() {
-			t.Reason = reasonInterrupted
-		}
-		if err := s.cfg.Store.FinishTurn(ctx, t, "", c.Resumable); err != nil {
-			s.log.Error("conversation: recover: finish turn", "turn_id", t.ID, "err", err)
-			continue
-		}
-		s.audit(Principal(""), ActionSend, t.ConversationID, t.ID, "recovered")
-		n++
 	}
 	return n, nil
+}
+
+func (s *Service) recoverTurn(ctx context.Context, id string) error {
+	now := s.cfg.Now()
+	t, err := s.cfg.Store.ClaimStaleTurn(ctx, id, now, now.Add(s.cfg.LeaseDuration))
+	if err != nil {
+		return fmt.Errorf("claim: %w", err)
+	}
+	// From here on the worker that lost the turn can neither renew nor finish it.
+	c, err := s.cfg.Store.GetConversation(ctx, t.ConversationID)
+	if err != nil {
+		return fmt.Errorf("load conversation: %w", err)
+	}
+	ev := Event{TurnID: t.ID, Time: now, Kind: stream.KindTurnFailed, Meta: map[string]string{"failure": string(FailInterrupted)}}
+	if c.Routed() {
+		t.Reason = reasonInterrupted
+		ev.Meta["reason"] = reasonInterrupted
+		if err := s.recoverRoute(ctx, c.ID, t.ID); err != nil {
+			return fmt.Errorf("route: %w", err)
+		}
+	}
+	stored, err := s.cfg.Store.AppendEvents(ctx, t.ConversationID, []Event{ev})
+	if err != nil {
+		return fmt.Errorf("store event: %w", err)
+	}
+	s.broker.publish(t.ConversationID, stored)
+	t.Status, t.Failure, t.FinishedAt = TurnFailed, FailInterrupted, now
+	if err := s.cfg.Store.FinishTurn(ctx, t, "", c.Resumable); err != nil {
+		return fmt.Errorf("finish turn: %w", err)
+	}
+	s.audit(Principal(""), ActionSend, t.ConversationID, t.ID, "recovered")
+	return nil
 }

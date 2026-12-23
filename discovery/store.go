@@ -69,6 +69,42 @@ type History struct {
 	// Models are the IDs of the latest complete live list, for Discovered. Empty means the account
 	// had none.
 	Models []string `json:"models,omitempty"`
+	// Hidden are those of Models that the list marked as hidden, and Efforts the levels it reported by
+	// model. They hold for a static list too.
+	Hidden  []string            `json:"hidden,omitempty"`
+	Efforts map[string][]string `json:"efforts,omitempty"`
+}
+
+func historyOf(s *Snapshot) History {
+	h := History{State: Discovered, SnapshotID: s.ID, Models: model.Listing{Models: s.Models}.IDs()}
+	for _, e := range s.Models {
+		if e.Hidden {
+			h.Hidden = append(h.Hidden, e.ID)
+		}
+		if e.Efforts.Known() {
+			if h.Efforts == nil {
+				h.Efforts = map[string][]string{}
+			}
+			h.Efforts[e.ID] = slices.Clone(e.Efforts.Value)
+		}
+	}
+	return h
+}
+
+// restrict returns the models of a static list that a login with this history may be offered.
+func (h History) restrict(list []model.Entry) []model.Entry {
+	var out []model.Entry
+	for _, e := range list {
+		if !slices.Contains(h.Models, e.ID) {
+			continue
+		}
+		e.Hidden = e.Hidden || slices.Contains(h.Hidden, e.ID)
+		if levels, ok := h.Efforts[e.ID]; ok {
+			e.Efforts = model.Observe(slices.Clone(levels))
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // Snapshot is a complete live list.
@@ -111,7 +147,11 @@ type Record struct {
 
 // Clone returns a deep copy.
 func (r Record) Clone() Record {
-	r.History.Models = slices.Clone(r.History.Models)
+	r.History.Models, r.History.Hidden = slices.Clone(r.History.Models), slices.Clone(r.History.Hidden)
+	r.History.Efforts = maps.Clone(r.History.Efforts)
+	for id, levels := range r.History.Efforts {
+		r.History.Efforts[id] = slices.Clone(levels)
+	}
 	r.Versions = maps.Clone(r.Versions)
 	for v, st := range r.Versions {
 		if st.Snapshot != nil {
@@ -138,7 +178,7 @@ func (r Record) Validate() error {
 	}
 	switch r.History.State {
 	case HistoryUnknown, NeverDiscovered:
-		if len(r.History.Models) > 0 {
+		if len(r.History.Models) > 0 || len(r.History.Hidden) > 0 || len(r.History.Efforts) > 0 {
 			return bad("models without a live list")
 		}
 	case Discovered:

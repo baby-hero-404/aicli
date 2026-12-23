@@ -353,6 +353,7 @@ func newServer(cfg serverConfig) (http.Handler, *aicli.Client, *janitor.Janitor,
 		}
 		var dir string
 		if conversationID == "" {
+			var err error // not newServer's: requests run at the same time
 			dir, err = os.MkdirTemp(workspacesRoot, "run-")
 			if err != nil {
 				return aicli.Task{}, fmt.Errorf("create run workspace: %w", err)

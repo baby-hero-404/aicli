@@ -637,6 +637,29 @@ func TestStaticList(t *testing.T) {
 		f.signIn("x", "t2", account.PutReplace)
 		f.wantModels("x", model.SourceStatic, "a")
 	})
+	t.Run("what the live list restricted stays so", func(t *testing.T) {
+		f := persistent(t, "a", "b")
+		f.runner.evidence.Efforts = map[string]model.Effort{"low": model.EffortLow, "high": model.EffortHigh}
+		f.signIn("x", "t", account.PutCreate)
+		f.runner.answer(func(context.Context, run.ModelsRequest) (*run.ModelsResult, error) {
+			return &run.ModelsResult{Listing: model.Listing{Source: model.SourceLive, Models: []model.Entry{
+				{ID: "a", Hidden: true}, {ID: "b", Efforts: model.Observe([]string{"low"})},
+			}}}, nil
+		})
+		f.refresh("x")
+		f.restart(func(c *discovery.Config) {
+			c.Static = []discovery.StaticList{{CLI: "codex", Version: "1.0.0", Models: []model.Entry{
+				{ID: "a"}, {ID: "b", Efforts: model.Observe([]string{"low", "high"})},
+			}}}
+		})
+		f.runner.answer(fails(cli.ModelProbeTimeout))
+		f.clock.Advance(discovery.DefaultLifetime)
+		f.due()
+		c := f.wantModels("x", model.SourceStatic, "a", "b")
+		if a, b := c.Models[0], c.Models[1]; !a.Hidden || a.Routable() || len(b.Efforts) != 1 || b.Efforts[model.EffortLow] != "low" {
+			t.Errorf("models = %+v", c.Models)
+		}
+	})
 	for _, tt := range []struct {
 		name   string
 		latest []string

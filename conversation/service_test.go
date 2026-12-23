@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -99,9 +100,23 @@ func (s *memStore) RenewLease(_ context.Context, id string, until time.Time) err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if t, ok := s.turns[id]; ok {
+		if t.Status.Finished() || t.Recovering {
+			return ErrTurnNotRunning
+		}
 		t.LeaseUntil = until
 	}
 	return nil
+}
+
+func (s *memStore) ClaimStaleTurn(_ context.Context, id string, now, until time.Time) (Turn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.turns[id]
+	if t.Status.Finished() || !t.LeaseUntil.Before(now) {
+		return Turn{}, ErrTurnNotRunning
+	}
+	t.Recovering, t.LeaseUntil = true, until
+	return *t, nil
 }
 
 func (s *memStore) RequestCancel(_ context.Context, id string) error {
@@ -134,8 +149,12 @@ func (s *memStore) FinishTurn(_ context.Context, t Turn, sessionID string, resum
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.turns[t.ID]
+	if st.Status.Finished() || st.Recovering && !t.Recovering {
+		return ErrTurnNotRunning
+	}
 	cancel := st.CancelRequested
 	*st = t
+	st.Recovering = false
 	st.CancelRequested = cancel
 	c := s.convs[t.ConversationID]
 	c.ActiveTurnID, c.Resumable = "", resumable
@@ -1196,4 +1215,83 @@ func TestResolverMountingHostHomeIsRejected(t *testing.T) {
 			}
 		})
 	}
+}
+
+// staleHook lets something happen between listing the stale turns and recovering them.
+type staleHook struct {
+	*memStore
+	after func()
+}
+
+func (s staleHook) StaleTurns(ctx context.Context, now time.Time) ([]Turn, error) {
+	out, err := s.memStore.StaleTurns(ctx, now)
+	s.after()
+	return out, err
+}
+
+// Another instance finds a turn stale while its worker is alive after all. Whoever is first decides how the
+// turn ended, and only one of them says so.
+func TestRecoveryRacesWithTheWorker(t *testing.T) {
+	ctx := context.Background()
+	terminal := func(h *harness, id string) (kinds []stream.Kind) {
+		for _, e := range h.history(id) {
+			switch e.Kind {
+			case stream.KindTurnCompleted, stream.KindTurnFailed, stream.KindTurnCancelled:
+				kinds = append(kinds, e.Kind)
+			}
+		}
+		return kinds
+	}
+	setup := func(t *testing.T, after func(h *harness, rt *blockingRuntime, c Conversation, id string)) (*harness, Conversation, Turn, int) {
+		rt := newBlocking()
+		h := newHarness(t, rt)
+		c := h.create(alice)
+		tr := h.send(alice, c.ID, "go", "m1")
+		<-rt.started
+		other, err := NewService(Config{
+			Runner: &run.Runner{Runtime: rt}, Authorizer: OwnerOnly{}, Resolver: h.res, Profiles: []string{"antigravity"},
+			Store: staleHook{h.st, func() { after(h, rt, c, tr.ID) }},
+			Now:   func() time.Time { return time.Now().Add(2 * time.Minute) }, // past the lease
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close(ctx)
+		n, err := other.RecoverStale(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h, c, tr, n
+	}
+
+	t.Run("completed after the listing", func(t *testing.T) {
+		h, c, tr, n := setup(t, func(h *harness, rt *blockingRuntime, c Conversation, _ string) {
+			close(rt.release)
+			h.settle(c.ID)
+		})
+		got, _ := h.st.GetTurn(ctx, tr.ID)
+		if kinds := terminal(h, c.ID); n != 0 || got.Status != TurnCompleted || !slices.Equal(kinds, []stream.Kind{stream.KindTurnCompleted}) {
+			t.Errorf("recovered %d, turn %+v, events %v", n, got, kinds)
+		}
+	})
+	t.Run("renewed after the listing", func(t *testing.T) {
+		h, c, tr, n := setup(t, func(h *harness, _ *blockingRuntime, _ Conversation, id string) {
+			_ = h.st.RenewLease(ctx, id, time.Now().Add(time.Hour))
+		})
+		if got, _ := h.st.GetTurn(ctx, tr.ID); n != 0 || got.Status.Finished() || len(terminal(h, c.ID)) != 0 {
+			t.Errorf("recovered %d, turn %+v", n, got)
+		}
+	})
+	t.Run("recovered before it completes", func(t *testing.T) {
+		var release chan struct{}
+		h, c, tr, n := setup(t, func(_ *harness, rt *blockingRuntime, _ Conversation, _ string) { release = rt.release })
+		close(release)
+		if err := h.svc.Close(ctx); err != nil { // the worker has ended
+			t.Fatal(err)
+		}
+		got, _ := h.st.GetTurn(ctx, tr.ID)
+		if kinds := terminal(h, c.ID); n != 1 || got.Status != TurnFailed || got.Failure != FailInterrupted || !slices.Equal(kinds, []stream.Kind{stream.KindTurnFailed}) {
+			t.Errorf("recovered %d, turn %+v, events %v", n, got, kinds)
+		}
+	})
 }

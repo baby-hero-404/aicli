@@ -171,7 +171,7 @@ func (s *Store) RenewLease(_ context.Context, turnID string, until time.Time) er
 	if !ok {
 		return conversation.ErrNotFound
 	}
-	if t.Status.Finished() {
+	if t.Status.Finished() || t.Recovering {
 		return conversation.ErrTurnNotRunning
 	}
 	t.LeaseUntil = until
@@ -214,9 +214,13 @@ func (s *Store) FinishTurn(_ context.Context, t conversation.Turn, sessionID str
 	if !ok {
 		return conversation.ErrNotFound
 	}
+	if stored.Status.Finished() || stored.Recovering && !t.Recovering {
+		return conversation.ErrTurnNotRunning
+	}
 	c := s.convs[stored.ConversationID]
 	cancel := stored.CancelRequested
 	*stored = cloneTurn(t)
+	stored.Recovering = false
 	stored.ConversationID = c.ID
 	stored.CancelRequested = cancel
 	if c.ActiveTurnID == t.ID {
@@ -242,6 +246,21 @@ func (s *Store) StaleTurns(_ context.Context, now time.Time) ([]conversation.Tur
 	}
 	slices.SortFunc(out, func(a, b conversation.Turn) int { return compareStrings(a.ID, b.ID) })
 	return out, nil
+}
+
+// ClaimStaleTurn implements conversation.Store.
+func (s *Store) ClaimStaleTurn(_ context.Context, turnID string, now, until time.Time) (conversation.Turn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.turns[turnID]
+	if !ok {
+		return conversation.Turn{}, conversation.ErrNotFound
+	}
+	if t.Status.Finished() || !t.LeaseUntil.Before(now) {
+		return conversation.Turn{}, conversation.ErrTurnNotRunning
+	}
+	t.Recovering, t.LeaseUntil = true, until
+	return cloneTurn(*t), nil
 }
 
 // AppendEvents implements conversation.Store.

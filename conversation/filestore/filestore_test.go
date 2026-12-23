@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -163,5 +165,38 @@ func TestForeignDirectoryIsLeftAlone(t *testing.T) {
 	}
 	if _, err := filestore.New(dir); !errors.Is(err, filestore.ErrUnsupportedFormat) {
 		t.Errorf("New: %v", err)
+	}
+}
+
+// A page reads what it returns and one buffer at most, not the rest of the history.
+func TestPageDoesNotReadTheRest(t *testing.T) {
+	s, ctx := open(t, filepath.Join(t.TempDir(), "c")), t.Context()
+	if err := s.CreateConversation(ctx, conversation.Conversation{ID: "c1", Owner: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	events := make([]conversation.Event, 200)
+	for i := range events {
+		events[i] = conversation.Event{TurnID: "t", Text: strings.Repeat("x", 4096)}
+	}
+	if _, err := s.AppendEvents(ctx, "c1", events); err != nil {
+		t.Fatal(err)
+	}
+	list := func(after int64) {
+		if got, err := s.ListEvents(ctx, "c1", after, 1); err != nil || len(got) != 1 || got[0].Seq != after+1 {
+			t.Fatalf("page after %d: %d events, %v", after, len(got), err)
+		}
+	}
+	list(0)
+	list(1)
+	least := uint64(1 << 62)
+	for range 5 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		list(0)
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
+	if least > 256<<10 {
+		t.Errorf("a page of one event takes %d bytes, the history is %d", least, 200*4096)
 	}
 }

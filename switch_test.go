@@ -657,6 +657,28 @@ func TestAutomaticSwitch(t *testing.T) {
 			t.Errorf("%d jobs, route %+v", len(c.runner.jobs), r)
 		}
 	})
+	for name, opts := range map[string][]Option{
+		"the message names the provider":  {WithProvider("codex")},
+		"the message names it, strictly":  {WithProvider("codex"), WithProviderFallback(false)},
+		"the message forbids another one": {WithProviderFallback(false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newChat(t, on)
+			h := c.open()
+			c.ok(h, "one")
+			c.tire("x")
+			_, _, err := h.Send(t.Context(), "two", "m2", opts...)
+			kind(t, err, routing.KindQuotaExhausted)
+			if len(c.runner.jobs) != 1 {
+				t.Error("something was sent")
+			}
+			// It bound that message only.
+			if turn := c.ok(h, "three", WithProvider("codex"), WithProviderFallback(true)); turn.Route.Provider != "claude" {
+				t.Errorf("route = %+v", turn.Route)
+			}
+		})
+	}
 	t.Run("not in the same turn", func(t *testing.T) {
 		t.Parallel()
 		c := newChat(t, on)
@@ -776,5 +798,151 @@ func TestWithProfile(t *testing.T) {
 	}
 	if res, err := c.client.RunTask(t.Context(), "nope", "do", nil); routing.KindOf(err) != routing.KindForbidden {
 		t.Errorf("%+v, %v", res, err)
+	}
+}
+
+// The grant is withdrawn while the summary is made, after the turn was planned.
+func TestGrantWithdrawnDuringTheTransfer(t *testing.T) {
+	t.Parallel()
+	c := newChat(t, func(cfg *Config, c *chat) {
+		cfg.Conversations.Routing.Transfer.Summarize = func(context.Context, conversation.SummaryRequest) (string, error) {
+			c.set(func() { c.granted["claude"] = false })
+			return "s", nil
+		}
+	})
+	h := c.open()
+	c.ok(h, "one")
+	old := c.route(h).Binding
+	c.switchTo(h, WithProvider("claude"))
+	kind(t, TurnError(c.send(h, "two")), routing.KindForbidden)
+	if r := c.route(h); len(c.runner.jobs) != 1 || r.Binding != old || r.Pending != nil || r.Switch != nil {
+		t.Errorf("%d jobs, route %+v", len(c.runner.jobs), r)
+	}
+	c.ok(h, "three")
+}
+
+// The store fails just when a failed change should be cleared. The turn ends, so no recovery finds it, and
+// the next message or switch has to get past what it left.
+func TestAbandonedChangeDoesNotBlock(t *testing.T) {
+	for _, next := range []string{"message", "switch"} {
+		t.Run(next, func(t *testing.T) {
+			t.Parallel()
+			var launched, refuse atomic.Bool
+			c := newChat(t, func(cfg *Config, c *chat) {
+				cfg.Conversations.Store = failingStore{c.store, func(r conversation.RouteState) bool {
+					if r.Pending != nil && r.Pending.State == conversation.PendingLaunched {
+						launched.Store(true)
+						return false
+					}
+					return launched.Load() && refuse.Load()
+				}}
+			})
+			c.summarizer("s")
+			h := c.open()
+			c.ok(h, "one")
+			old := c.route(h).Binding
+			c.switchTo(h, WithProvider("claude"))
+			refuse.Store(true)
+			c.set(func() { c.silent = true })
+			c.fail = func(run.Request) *run.Result { return &run.Result{ErrorKind: run.ErrorKindExit} }
+			kind(t, TurnError(c.send(h, "two")), routing.KindCLIFailed)
+			if r := c.route(h); r.Pending == nil {
+				t.Fatalf("the test left nothing behind: %+v", r)
+			}
+			refuse.Store(false)
+			c.set(func() { c.silent, c.fail = false, nil })
+			want := "codex"
+			if next == "switch" {
+				want = "claude"
+				c.switchTo(h, WithProvider("claude"))
+			}
+			if turn := c.ok(h, "three"); turn.Route.Provider != want {
+				t.Errorf("route = %+v", turn.Route)
+			}
+			if r := c.route(h); r.Pending != nil || r.Switch != nil || want == "codex" && r.Binding.SessionID != old.SessionID {
+				t.Errorf("route = %+v", r)
+			}
+		})
+	}
+}
+
+// What a message names goes on top of a requested switch, within the conversation's locks.
+func TestSwitchWithOverrides(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		opts []Option
+		want string
+	}{
+		{"nothing", nil, "atlas-v2@low"},
+		{"effort", []Option{WithEffort(model.EffortHigh)}, "atlas-v2@high"},
+		{"model", []Option{WithModel("spring")}, "spring@low"},
+		{"both", []Option{WithTier(model.Medium), WithEffort(model.EffortHigh)}, "spring@high"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := newChat(t, nil)
+			h := c.open()
+			c.switchTo(h, WithProvider("claude"), WithTier(model.High), WithEffort(model.EffortLow))
+			r := c.ok(h, "one", tt.opts...).Route
+			if got := r.RawModel + "@" + string(r.Effort); got != tt.want {
+				t.Errorf("ran %s, want %s", got, tt.want)
+			}
+		})
+	}
+	t.Run("locked", func(t *testing.T) {
+		t.Parallel()
+		c := newChat(t, nil)
+		h, err := c.client.NewConversation(t.Context(), ConversationSettings{Task: "repo", LockModel: true, LockEffort: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.switchTo(h, WithProvider("claude"))
+		for _, opt := range []Option{WithTier(model.High), WithEffort(model.EffortHigh)} {
+			_, _, err := h.Send(t.Context(), "one", "m1", opt)
+			kind(t, err, routing.KindSelectionConflict)
+		}
+		if turn := c.ok(h, "one"); turn.Route.Provider != "claude" {
+			t.Errorf("route = %+v", turn.Route)
+		}
+	})
+}
+
+// No setting lets another provider serve a call that names a profile.
+func TestProfileExcludesFallback(t *testing.T) {
+	t.Parallel()
+	c := newChat(t, func(cfg *Config, _ *chat) { cfg.Settings.ProviderFallback = ptr(true) })
+	c.tire("c")
+	res, err := c.ask(WithProfile("claude_code_notools"))
+	kind(t, err, routing.KindQuotaExhausted)
+	if len(c.runner.asked) != 0 {
+		t.Errorf("ran on %+v", res.Route)
+	}
+	_, err = c.ask(WithProfile("claude_code_notools"), WithProviderFallback(true))
+	kind(t, err, routing.KindSelectionConflict)
+	if res, err = c.ask(WithProvider("claude")); err != nil || res.Route.Provider != "codex" {
+		t.Errorf("without the profile: %+v, %v", res.Route, err)
+	}
+}
+
+// A key is no longer good once the account may not use the model any more.
+func TestChoiceKeysFollowAccountRestrictions(t *testing.T) {
+	t.Parallel()
+	c := newChat(t, nil)
+	before, err := c.client.Catalog(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _, err := c.accounts().Get(t.Context(), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Models = []string{"brook", "reed"}
+	if _, err := c.accounts().Put(t.Context(), a, nil, account.PutUpdate); err != nil {
+		t.Fatal(err)
+	}
+	after, err := c.client.Catalog(t.Context(), false)
+	if err != nil || after.Revision == before.Revision {
+		t.Errorf("revision %q stayed, %v", after.Revision, err)
 	}
 }

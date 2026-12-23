@@ -498,6 +498,32 @@ func TestClientRunSingleJobCreatesWorkspace(t *testing.T) {
 	}
 }
 
+// Jobs that start at the same time share nothing; the race detector watches.
+func TestClientRunsJobsAtTheSameTime(t *testing.T) {
+	ts, _, _ := newDemoServer(t)
+	codes := make(chan int, 6)
+	for range cap(codes) {
+		go func() {
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/aicli/runs", strings.NewReader(`{"task":"workspace","prompt":"job"}`))
+			req.Header.Set("X-Demo-User", "alice")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", "http://localhost:5173")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				codes <- 0
+				return
+			}
+			_ = resp.Body.Close()
+			codes <- resp.StatusCode
+		}()
+	}
+	for range cap(codes) {
+		if code := <-codes; code != http.StatusOK && code != http.StatusTooManyRequests && code != http.StatusServiceUnavailable {
+			t.Errorf("status %d", code)
+		}
+	}
+}
+
 func TestClientPersistsConversationsAcrossRestart(t *testing.T) {
 	dataDir := t.TempDir()
 	store := accountmock.New(nil)
