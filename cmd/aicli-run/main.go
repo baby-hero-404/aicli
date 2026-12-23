@@ -443,7 +443,7 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		if opt.authDir != "" {
 			loginRoot = opt.authDir
 		}
-		if creds, err = readCredentials(loginRoot, p.CredentialFiles); err != nil {
+		if creds, err = readCredentials(loginRoot, p); err != nil {
 			return fail(err)
 		}
 	}

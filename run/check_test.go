@@ -67,3 +67,35 @@ func TestCheck_RejectsAForeignCredentialVariable(t *testing.T) {
 		t.Errorf("err = %v, want ErrInvalidRequest", err)
 	}
 }
+
+// A check that exits non-zero is read for one thing only: the vendor's own word that the login is
+// dead. Anything less stays inconclusive, so a network fault never quarantines an account.
+func TestCheck_NonZeroExit(t *testing.T) {
+	// What `agy models` printed on agy 1.6.1 for a login the server refuses.
+	const refused = "Fetching available models...\n" +
+		`Error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"`
+	tests := []struct {
+		name   string
+		stderr string
+		dead   bool
+	}{
+		{"login refused by the server", refused, true},
+		{"signed out", "Error: Please sign in to view available models.", true},
+		{"generic 401 only suggests it", "request failed: 401 unauthorized", false},
+		{"network fault", `Error: Post "https://example.invalid": dial tcp: lookup example.invalid: no such host`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := baseReq(t)
+			req.Profile, req.Command, req.AuthCheckCommand = "antigravity", "agy", "agy models"
+			runner, _ := newRunner(&sandbox.CommandResult{}, &sandbox.CommandResult{ExitCode: 1, Stderr: tt.stderr})
+			res, err := runner.Check(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.OK() || res.Checked || res.ExitCode != 1 || res.AuthInvalid != tt.dead || res.AuthInvalidConfirmed != tt.dead {
+				t.Errorf("res = %+v, want dead = %v", res, tt.dead)
+			}
+		})
+	}
+}

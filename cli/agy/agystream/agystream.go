@@ -2,7 +2,7 @@
 // `--output-format stream-json` into stream events.
 //
 // The format is not documented by agy; it is pinned by the fixtures in testdata (recorded from
-// agy 1.4.8). Each line is one of:
+// agy 1.4.8, and a refused tool call from 1.6.1). Each line is one of:
 //
 //	{"event":"init","conversation_id":…,"init":{…}}
 //	{"event":"step_update","step_update":{"conversation_id":…,"step_type":…,"state":…,…}}
@@ -16,9 +16,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/baby-hero-404/aicli/run/stream"
 )
+
+// deniedMarker is in the error of a call agy refused to run. Recorded on agy 1.6.1 for a shell
+// command headless mode could not prompt for; refusals of other tools are not recorded.
+const deniedMarker = "user denied permission"
 
 // Decoder implements stream.Decoder for agy. The zero value is ready to use.
 type Decoder struct {
@@ -48,7 +53,24 @@ type toolInfo struct {
 	Name       string          `json:"name"`
 	Parameters json.RawMessage `json:"parameters"`
 	Output     string          `json:"output"`
-	Error      string          `json:"error"`
+	Error      toolError       `json:"error"`
+}
+
+// toolError is a tool's error text: agy 1.4.8 was recorded with a string, 1.6.1 sends an object.
+type toolError string
+
+func (e *toolError) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '{' {
+		var o struct {
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(b, &o); err != nil {
+			return err
+		}
+		*e = toolError(o.Message)
+		return nil
+	}
+	return json.Unmarshal(b, (*string)(e))
 }
 
 type result struct {
@@ -117,13 +139,15 @@ func (d *Decoder) tool(s *stepUpdate) []stream.Event {
 			Tool:      &stream.Tool{Name: name, Summary: stream.Truncate(summary, d.MaxSummary)},
 			SessionID: s.ConversationID,
 		}}
-	case "DONE":
-		t := &stream.Tool{Name: name}
+	case "DONE", "ERROR":
+		t := &stream.Tool{Name: name, IsError: s.State == "ERROR"}
 		if s.ToolInfo != nil {
+			message := string(s.ToolInfo.Error)
 			t.Summary = stream.Truncate(s.ToolInfo.Output, d.MaxSummary)
-			t.IsError = s.ToolInfo.Error != ""
+			t.IsError = t.IsError || message != ""
+			t.Denied = strings.Contains(message, deniedMarker)
 			if t.IsError && t.Summary == "" {
-				t.Summary = stream.Truncate(s.ToolInfo.Error, d.MaxSummary)
+				t.Summary = stream.Truncate(message, d.MaxSummary)
 			}
 		}
 		return []stream.Event{{Kind: stream.KindToolResult, Tool: t, SessionID: s.ConversationID}}

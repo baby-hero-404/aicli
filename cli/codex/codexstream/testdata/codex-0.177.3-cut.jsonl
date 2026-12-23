@@ -1,0 +1,3 @@
+{"type":"thread.started","thread_id":"55555555-5555-4555-8555-000000000001"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll focus on Linux containers, check the technical details against primary sources, and write for readers with a basic understanding of operating systems.","phase":"commentary"}}

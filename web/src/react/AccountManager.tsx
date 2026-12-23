@@ -16,6 +16,8 @@ export interface AccountManagerProps {
   onStartLogin?: (login: { ticket: string; accountId: string; profile: string }) => void;
   /** Change it to reload the list, for example after a terminal login ended. */
   refreshKey?: number;
+  /** Omit actions the host does not offer, or the catalog when shown separately. */
+  hide?: readonly ("login" | "check" | "catalog")[];
   className?: string;
 }
 
@@ -81,7 +83,9 @@ function parseScope(v: string): { scope: AccountScope; groups?: string[] } {
  * the caller is allowed: reorder, check, re-login, clear cooldown, enable or disable, change
  * access, restrict models, delete, and add an account.
  */
-export function AccountManager({ client, onStartLogin, refreshKey = 0, className }: AccountManagerProps) {
+export function AccountManager({ client, onStartLogin, refreshKey = 0, hide = [], className }: AccountManagerProps) {
+  const showCatalog = !hide.includes("catalog");
+  const showLogin = !hide.includes("login");
   const [list, setList] = useState<AccountList | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [catalogs, setCatalogs] = useState<Record<string, ModelCatalog>>({});
@@ -105,10 +109,12 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
     Promise.all([
       client.list(ac.signal),
       client.providers(ac.signal),
-      client.models(ac.signal).catch((err: unknown) => {
-        if (err instanceof ApiError && err.status === 501) return null;
-        throw err;
-      }),
+      showCatalog
+        ? client.models(ac.signal).catch((err: unknown) => {
+            if (err instanceof ApiError && err.status === 501) return null;
+            throw err;
+          })
+        : null,
     ]).then(
       ([l, p, m]) => {
         setList(l);
@@ -130,7 +136,7 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
       },
     );
     return () => ac.abort();
-  }, [client, refreshKey, version]);
+  }, [client, refreshKey, version, showCatalog]);
 
   const cooling = list?.items.some((a) => a.cooldownUntil) ?? false;
   useEffect(() => {
@@ -144,6 +150,9 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
     if (list?.subject.isAdmin) t.push("others");
     return t;
   }, [list]);
+
+  // Hiding login unmounts the credential fields; discard the open form's target too.
+  if (!showLogin && form !== null) setForm(null);
 
   async function act(id: string, what: string, fn: () => Promise<unknown>) {
     setBusy(id);
@@ -223,15 +232,30 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
               id={`aicli-tab-${t}`}
               aria-selected={t === tab}
               aria-controls="aicli-accounts-panel"
+              onKeyDown={(e) => {
+                const i = tabs.indexOf(t);
+                let target: number;
+                if (e.key === "ArrowLeft") target = (i + tabs.length - 1) % tabs.length;
+                else if (e.key === "ArrowRight") target = (i + 1) % tabs.length;
+                else if (e.key === "Home") target = 0;
+                else if (e.key === "End") target = tabs.length - 1;
+                else return;
+                e.preventDefault();
+                setTab(tabs[target]!);
+                e.currentTarget.parentElement?.querySelectorAll("button")[target]?.focus();
+              }}
+              tabIndex={tab === t ? 0 : -1}
               onClick={() => setTab(t)}
             >
               {TAB_LABELS[t]} ({list.items.filter((a) => tabOf(a) === t).length})
             </button>
           ))}
         </div>
-        <button type="button" onClick={() => setForm({})}>
-          Add account
-        </button>
+        {showLogin && (
+          <button type="button" onClick={() => setForm({})}>
+            Add account
+          </button>
+        )}
       </div>
       {error && (
         <p role="alert" className="aicli-error">
@@ -239,7 +263,7 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
         </p>
       )}
       {notice && <p role="status">{notice}</p>}
-      {form && (
+      {showLogin && form && (
         <AccountForm
           client={client}
           list={list}
@@ -261,7 +285,7 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
           const prov = providers.find((p) => p.provider === provider);
           return (
             <section key={provider} aria-label={providerLabel(provider)} className="aicli-accounts-provider">
-              <h3>{providerLabel(provider)}</h3>
+              <h2>{providerLabel(provider)}</h2>
               <ol>
                 {accounts.map((a) => {
                   const name = a.label || a.id;
@@ -303,12 +327,16 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
                           >
                             ↓
                           </button>
-                          <button type="button" disabled={disabled} onClick={() => void act(a.id, `Check ${name}`, () => client.check(a.id))}>
-                            Check
-                          </button>
-                          <button type="button" disabled={disabled} onClick={() => setForm({ account: a })}>
-                            Re-login
-                          </button>
+                          {!hide.includes("check") && (
+                            <button type="button" disabled={disabled} onClick={() => void act(a.id, `Check ${name}`, () => client.check(a.id))}>
+                              Check
+                            </button>
+                          )}
+                          {showLogin && (
+                            <button type="button" disabled={disabled} onClick={() => setForm({ account: a })}>
+                              Re-login
+                            </button>
+                          )}
                           {(a.cooldownUntil || a.modelCooldowns) && (
                             <button type="button" disabled={disabled} onClick={() => void act(a.id, "Clear cooldown", () => client.clearCooldown(a.id))}>
                               Clear cooldown
@@ -388,7 +416,7 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, className
                           Remove unreadable record
                         </button>
                       )}
-                      {discoveryEnabled && a.state !== "corrupt" && (catalogs[a.id] !== undefined || a.canManage) && (
+                      {showCatalog && discoveryEnabled && a.state !== "corrupt" && (catalogs[a.id] !== undefined || a.canManage) && (
                         <AccountModels
                           accountName={name}
                           {...(catalogs[a.id] ? { catalog: catalogs[a.id] } : {})}
@@ -482,7 +510,7 @@ function AccountForm({ client, list, providers, account, onStartLogin, onDone, o
 
   return (
     <form className="aicli-account-form" aria-label={title} onSubmit={(e) => void submit(e)}>
-      <h3>{title}</h3>
+      <h2>{title}</h2>
       {!account && (
         <label>
           Provider

@@ -398,7 +398,8 @@ type CheckResult struct {
 	// ExitCode is the auth check's exit status.
 	ExitCode int
 	// AuthInvalid means the check's output says "not authenticated"; AuthInvalidConfirmed that it
-	// matched a vendor-specific signature, so the login is dead and not just doubtful.
+	// matched a vendor-specific signature, so the login is dead and not just doubtful. A check
+	// that exited non-zero (Checked is false) sets both only for such a signature.
 	AuthInvalid, AuthInvalidConfirmed bool
 	// UpdatedCredentialFiles holds login files the check rewrote (a refreshed token), keyed by
 	// path relative to HOME. Keep them or the next run replays a stale one.
@@ -487,6 +488,11 @@ func (r *Runner) Check(ctx context.Context, req Request) (*CheckResult, error) {
 	}
 	out := &CheckResult{ExitCode: authRes.ExitCode, UpdatedCredentialFiles: relativeToHome(layout.Home, authRes.UpdatedCredentialFiles)}
 	if authRes.ExitCode != 0 {
+		// `agy models` and `codex login status` exit non-zero for a dead login. The same exit
+		// also covers a network fault, so only the vendor's own signature counts here.
+		if reg.DetectAuthInvalid(req.Profile, joinOutput(authRes.Stdout, authRes.Stderr)) == rules.AuthInvalidConfirmed {
+			out.AuthInvalid, out.AuthInvalidConfirmed = true, true
+		}
 		return out, nil
 	}
 	out.Checked = true

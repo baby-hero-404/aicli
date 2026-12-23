@@ -22,12 +22,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/baby-hero-404/aicli"
 	"github.com/baby-hero-404/aicli/account"
@@ -98,9 +101,13 @@ func demoGroups(user string) []string {
 	return nil
 }
 
-// subjectOf maps the example's identity to an account subject: "admin" is the administrator.
-func subjectOf(user string) account.Subject {
-	return account.Subject{UserID: user, Groups: demoGroups(user), IsAdmin: user == "admin"}
+// The UI sends encodeURIComponent(name). Decode once, leaving literal plus signs intact.
+func subjectOf(r *http.Request) (account.Subject, error) {
+	user, err := url.PathUnescape(r.Header.Get("X-Demo-User"))
+	if err != nil || !utf8.ValidString(user) || strings.TrimSpace(user) == "" || strings.ContainsFunc(user, unicode.IsControl) {
+		return account.Subject{}, errors.New("missing or invalid X-Demo-User")
+	}
+	return account.Subject{UserID: user, Groups: demoGroups(user), IsAdmin: user == "admin"}, nil
 }
 
 func parseProfiles(raw string) []string {
@@ -411,15 +418,9 @@ func newServer(cfg serverConfig) (http.Handler, *aicli.Client, *janitor.Janitor,
 	if cfg.origin != "" {
 		allowed = []string{cfg.origin}
 	}
-	subject := func(r *http.Request) (account.Subject, error) {
-		if u := r.Header.Get("X-Demo-User"); u != "" {
-			return subjectOf(u), nil
-		}
-		return account.Subject{}, errors.New("missing X-Demo-User")
-	}
 	api, err := httpapi.NewHandler(httpapi.Config{
 		Client:         client,
-		Subject:        subject,
+		Subject:        subjectOf,
 		AllowedOrigins: allowed,
 		AllowNoOrigin:  true, // curl sends no Origin
 		Logger:         logger,
@@ -429,13 +430,13 @@ func newServer(cfg serverConfig) (http.Handler, *aicli.Client, *janitor.Janitor,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/api/aicli/", http.StripPrefix("/api/aicli", api))
-	if err := mountAccounts(mux, cfg, watchedStore, baseRunner, discoverySvc, subject, allowed, profiles, absData, demo); err != nil {
+	if err := mountAccounts(mux, cfg, watchedStore, baseRunner, discoverySvc, allowed, profiles, absData, demo); err != nil {
 		return nil, nil, nil, err
 	}
 	if demo {
 		mountChecks(mux, allowed)
 	}
-	mountStatus(mux, watchedStore, subject, profiles, demo)
+	mountStatus(mux, watchedStore, profiles, demo)
 
 	// Background housekeeping, no cron: turns whose owner died are marked interrupted, unused routed
 	// sessions are cleaned, logins such an owner held are recovered where safe, model lists that are
@@ -487,7 +488,7 @@ func checkBase(data string) func(context.Context) (run.Request, func(), error) {
 
 // mountAccounts serves the account API under /api/pool and, outside the demo, a login terminal
 // that stores what it captures straight into the account store.
-func mountAccounts(mux *http.ServeMux, cfg serverConfig, store account.Store, runner *run.Runner, discoverySvc *discovery.Service, subject func(*http.Request) (account.Subject, error), allowed, profiles []string, data string, demo bool) error {
+func mountAccounts(mux *http.ServeMux, cfg serverConfig, store account.Store, runner *run.Runner, discoverySvc *discovery.Service, allowed, profiles []string, data string, demo bool) error {
 	var offered []string
 	for _, ref := range profiles {
 		if p, ok := profileset.Lookup(ref); ok && p.CredentialProvider != "" {
@@ -497,7 +498,7 @@ func mountAccounts(mux *http.ServeMux, cfg serverConfig, store account.Store, ru
 	tickets := ticket.NewMemory(0)
 	acfg := accountapi.Config{
 		Store:              store,
-		Authenticate:       subject,
+		Authenticate:       subjectOf,
 		Policy:             account.Policy{AllowUserPublish: cfg.allowUserPublish},
 		Profiles:           offered,
 		Discovery:          discoverySvc,
@@ -535,10 +536,10 @@ func mountAccounts(mux *http.ServeMux, cfg serverConfig, store account.Store, ru
 	return nil
 }
 
-func mountStatus(mux *http.ServeMux, store account.Store, subject func(*http.Request) (account.Subject, error), profiles []string, demo bool) {
+func mountStatus(mux *http.ServeMux, store account.Store, profiles []string, demo bool) {
 	mux.HandleFunc("GET /api/login/status", func(w http.ResponseWriter, r *http.Request) {
-		subj, err := subject(r)
-		if err != nil || subj.UserID == "" {
+		subj, err := subjectOf(r)
+		if err != nil {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
 		}

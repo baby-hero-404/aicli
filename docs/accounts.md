@@ -177,6 +177,9 @@ new accounts and the per-profile `Models` (the same map as `conversation.Config.
 The React component `AccountManager` in `@aicli/ui/react` is a ready UI for this API (tabs for my,
 group and global accounts, plus other users' for an administrator; reorder, check, re-login, clear
 cooldown, access and models). Create its client with `createAccountsClient` from `@aicli/ui/client`.
+Use `hide={["login", "check", "catalog"]}` to omit credential entry, login checks or the inline
+model catalog when those features are unavailable or shown separately. This only changes the UI;
+the server still enforces access.
 
 ## Writing a `Store`
 
@@ -231,7 +234,7 @@ on Linux with agy 1.6.1, claude 2.1.353 and codex 0.179.0 — mode `0600`, reada
 | --- | --- |
 | Codex CLI | The OS keyring if the CLI is set to use it; in file mode `auth.json` is plaintext. aicli reads the file. |
 | Claude Code | macOS: Keychain (encrypted). Linux, and macOS fallback: `.credentials.json`, mode `0600`. Windows: the user directory's access rights. aicli reads the file, so on macOS a keychain-only login has no file to import. |
-| Antigravity CLI | A login held in the OS store (for example Linux Secret Service) is protected by it. Where the keyring is unreachable (a container, a confined snap) agy falls back to the file `antigravity-oauth-token`, which is what aicli imports. |
+| Antigravity CLI | A login held in the OS store (for example Linux Secret Service) is protected by it. Where the keyring is unreachable (a container, a confined snap) agy falls back to the file `antigravity-oauth-token` (`antigravity-oauth-token-unified` for a login of agy 1.6.1), which aicli imports. |
 | aicli account store | The same as a login file: permissions only. Importing a login moves it out of a keyring and into this store, which lowers its protection. |
 
 Every copy of a login is another place to protect. Keep the store on an encrypted disk, keep

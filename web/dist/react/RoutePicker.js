@@ -10,8 +10,8 @@ import { jsx, jsxs } from "react/jsx-runtime";
 /** Loads what the user may choose, again shortly before the keys expire, and whenever `reload` is called. */
 function useChoices(use, enabled = true) {
 	const client = useClient();
-	const [list, setList] = useState();
-	const [error, setError] = useState();
+	const [catalog, setCatalog] = useState();
+	const { list, error } = catalog?.use === use ? catalog : {};
 	const [version, setVersion] = useState(0);
 	const reload = useCallback(() => setVersion((v) => v + 1), []);
 	useEffect(() => {
@@ -20,14 +20,18 @@ function useChoices(use, enabled = true) {
 		let timer;
 		client.choices(use, ac.signal).then((next) => {
 			if (ac.signal.aborted) return;
-			setList(next);
-			setError(void 0);
+			setCatalog({
+				use,
+				list: next
+			});
 			const left = Date.parse(next.expiresAt) - Date.now() - 6e4;
 			if (Number.isFinite(left)) timer = setTimeout(reload, Math.max(left, 6e4));
 		}, (err) => {
 			if (ac.signal.aborted) return;
-			setList(void 0);
-			setError(describe(err));
+			setCatalog({
+				use,
+				error: describe(err)
+			});
 		});
 		return () => {
 			ac.abort();
@@ -53,13 +57,7 @@ function missingMessage(choices, missing) {
 	return choices.list ? `Not available any more: ${what}. Choose again.` : `The models are not loaded, so your choice (${what}) cannot be used now. Reload them and try again.`;
 }
 const AUTO = "";
-/**
-* Selects for quality, provider, model and effort. Each starts on Auto, which leaves the choice to the
-* settings. It only filters what the server offers: whether choices go together is the server's to say.
-*/
-function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = [], disabled = false, className }) {
-	const id = useId();
-	const { list, error, reload } = choices;
+function ChoiceStatus({ choices: { error, reload }, className }) {
 	if (error) return /* @__PURE__ */ jsxs("div", {
 		className: cls("aicli-picker", className),
 		children: [/* @__PURE__ */ jsx("p", {
@@ -72,9 +70,22 @@ function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = 
 			children: "Reload models"
 		})]
 	});
-	if (!list) return /* @__PURE__ */ jsx("p", {
+	return /* @__PURE__ */ jsx("p", {
+		role: "status",
 		className: cls("aicli-picker", className),
 		children: "Loading models…"
+	});
+}
+/**
+* Selects for quality, provider, model and effort. Each starts on Auto, which leaves the choice to the
+* settings. It only filters what the server offers: whether choices go together is the server's to say.
+*/
+function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = [], disabled = false, className }) {
+	const id = useId();
+	const { list } = choices;
+	if (!list) return /* @__PURE__ */ jsx(ChoiceStatus, {
+		choices,
+		className
 	});
 	const providers = list.providers.filter((p) => !exclude.includes(p.name));
 	const at = provider ?? value.provider;
@@ -178,25 +189,25 @@ function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = 
 				value: `raw:${e.name}`,
 				label: `${e.name} (${chosen?.name} only)`
 			}))], chooseEffort),
+			exact && !hide.includes("model") && /* @__PURE__ */ jsx("p", {
+				className: "aicli-hint",
+				children: "Set Model to Auto to choose a quality instead."
+			}),
 			!hide.includes("fallbacks") && list.fallbacks.length > 0 && /* @__PURE__ */ jsxs("details", {
 				className: "aicli-picker-fallbacks",
-				children: [/* @__PURE__ */ jsx("summary", { children: "If that cannot serve it" }), list.fallbacks.map((f) => /* @__PURE__ */ jsxs("label", { children: [
-					/* @__PURE__ */ jsx("input", {
-						type: "checkbox",
-						disabled,
-						checked: value.fallbacks?.includes(f.name) ?? false,
-						onChange: (e) => {
-							const rest = (value.fallbacks ?? []).filter((x) => x !== f.name);
-							const fallbacks = e.target.checked ? [...rest, f.name] : rest;
-							set({
-								...value,
-								fallbacks: fallbacks.length > 0 ? fallbacks : void 0
-							});
-						}
-					}),
-					"Allow another ",
-					f.name
-				] }, f.name))]
+				children: [/* @__PURE__ */ jsxs("summary", { children: ["Fallback options", value.fallbacks?.length ? ` (${value.fallbacks.length} selected)` : ""] }), list.fallbacks.map((f) => /* @__PURE__ */ jsxs("label", { children: [/* @__PURE__ */ jsx("input", {
+					type: "checkbox",
+					disabled,
+					checked: value.fallbacks?.includes(f.name) ?? false,
+					onChange: (e) => {
+						const rest = (value.fallbacks ?? []).filter((x) => x !== f.name);
+						const fallbacks = e.target.checked ? [...rest, f.name] : rest;
+						set({
+							...value,
+							fallbacks: fallbacks.length > 0 ? fallbacks : void 0
+						});
+					}
+				}), f.name === "tier" ? "Allow lower quality when quota runs out" : f.name === "effort" ? "Allow less reasoning effort" : `Allow another ${f.name}`] }, f.name))]
 			}),
 			(chosen ? [chosen] : providers).some((p) => p.stale) && /* @__PURE__ */ jsx("p", {
 				className: "aicli-hint",
@@ -207,7 +218,7 @@ function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = 
 				children: [
 					p.name,
 					": ",
-					failureMessage(p.unavailable)
+					p.unavailable === "unsupported_capability" ? "Unavailable for this type of request." : failureMessage(p.unavailable)
 				]
 			}, p.name)),
 			providers.every((p) => p.models.length === 0) && unavailable.length === 0 && /* @__PURE__ */ jsx("p", {
@@ -217,4 +228,4 @@ function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = 
 		]
 	});
 }
-export { RoutePicker, missingMessage, useChoices };
+export { ChoiceStatus, RoutePicker, missingMessage, useChoices };

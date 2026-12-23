@@ -193,6 +193,16 @@ message and the provider switch by itself. `@aicli/ui/client` has the calls: `ch
 `settings`, `conversations.switchProvider`, and `selectKeys`, which turns remembered names into current keys.
 The components only filter what the server offers; the rules stay on the server.
 
+Use `<AskPanel />` for a single question, `<AskPanel task={{ key: "workspace", label: "Workspace" }} />`
+for a dedicated job on that host task, or pass `tasks` for a choice between answers and jobs.
+An optional `examplePrompt` offers an editable draft without sending it.
+
+`AskPanel` starts on **Prompt only**; a new routed conversation starts on **Automatic**.
+Neither needs to load the list of choices. **By quality** sends only the tier you select.
+**Advanced** starts with that tier, then keeps its own draft for provider, model or quality,
+reasoning effort and permitted fallbacks. Only the active mode applies. The answer shows
+**Requested** and **Used** from the server, even if you have since changed the form.
+
 ## Moving an installation
 
 Accounts, model lists, settings, conversations and sessions live in directories with a marker of their

@@ -63,6 +63,17 @@ type message struct {
 	Content json.RawMessage `json:"content"`
 }
 
+// UnmarshalJSON accepts the plain-string message of a system line such as permission_denied
+// (claude 2.1.348). Nothing is read from it: the refusal is reported again in the result's
+// permission_denials.
+func (m *message) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		return nil
+	}
+	type object message
+	return json.Unmarshal(b, (*object)(m))
+}
+
 type block struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`

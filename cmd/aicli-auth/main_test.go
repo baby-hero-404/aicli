@@ -393,6 +393,7 @@ func TestCheck(t *testing.T) {
 		{"ok", okThen(`{"loggedIn": true}`, nil), exitOK, "ok", false},
 		{"confirmed logout quarantines", okThen(`{"loggedIn": false}`, nil), exitFail, "auth_invalid", true},
 		{"inconclusive check is an error and quarantines nothing", []*sandbox.CommandResult{{}, {ExitCode: 3, Stderr: "boom"}}, exitFail, "error", false},
+		{"confirmed logout with a non-zero exit quarantines", []*sandbox.CommandResult{{}, {ExitCode: 1, Stderr: "Not logged in"}}, exitFail, "auth_invalid", true},
 		{"missing binary is an error", []*sandbox.CommandResult{{ExitCode: 1}}, exitFail, "error", false},
 	}
 	for _, tt := range tests {

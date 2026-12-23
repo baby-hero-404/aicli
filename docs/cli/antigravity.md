@@ -107,10 +107,13 @@ a failed resume — and must never switch accounts across turns of one session.
   the pinned `agy` binary prove zero tool/MCP exposure, [aicli v0.4.0](../openspecs/aicli-v0.4/proposal.md)
   marks `antigravity_notools` `NoTools: false` by default for unconfined one-shot
   calls.
-- Neither profile declares plain host `CredentialFiles` in `v0.3.3` (on hosts
-  using the OS keyring there is no plain file to copy). In Docker, capture login
-  state inside an isolated per-account sandbox directory via package `capture`;
-  never mount the host's `HOME`.
+- Both profiles list `.gemini/antigravity-cli/antigravity-oauth-token` in
+  `CredentialFiles`. A login of agy 1.6.1 (recorded 2026-12-23) writes
+  `antigravity-oauth-token-unified` instead: aicli reads that name when it exists
+  and passes it on under the listed name, from which agy still signs in. On hosts
+  using the OS keyring there is no plain file to copy. In Docker, sign in inside
+  an isolated per-account directory, or capture it via package `capture`; never
+  mount the host's `HOME`.
 
 Upstream: [installation](https://antigravity.google/docs/getting-started#antigravity-cli),
 [headless usage](https://antigravity.google/docs/cli/headless/),

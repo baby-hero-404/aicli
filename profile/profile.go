@@ -38,6 +38,10 @@ type Profile struct {
 	// (for example agy on a host that keeps it in the system keyring), so nothing can be reused
 	// by copying.
 	CredentialFiles []string `json:"credential_files,omitempty"`
+	// CredentialAliases maps an entry of CredentialFiles to a newer HOME-relative name the CLI
+	// writes the same login under. A caller reading a login takes the alias when it exists and
+	// still passes it on under the CredentialFiles name, which the CLI also reads.
+	CredentialAliases map[string]string `json:"credential_aliases,omitempty"`
 	// StateEnv maps an environment variable to a directory relative to HOME. Setting it makes
 	// the CLI keep all of its state inside StateDirs (for example claude otherwise also writes
 	// ~/.claude.json at the root of HOME). Resolve it for a given HOME with Env.
@@ -128,12 +132,25 @@ func (p Profile) Clone() Profile {
 	p.SessionArgs = slices.Clone(p.SessionArgs)
 	p.StateDirs = slices.Clone(p.StateDirs)
 	p.CredentialFiles = slices.Clone(p.CredentialFiles)
+	p.CredentialAliases = maps.Clone(p.CredentialAliases)
 	p.StateEnv = maps.Clone(p.StateEnv)
 	return p
 }
 
 // maxCredentialBytes bounds one login file read by ReadCredentials.
 const maxCredentialBytes = 1 << 20
+
+// CredentialPath returns where to read the login file rel, an entry of CredentialFiles, under
+// dir: its alias when that exists, otherwise rel itself.
+func (p Profile) CredentialPath(dir, rel string) string {
+	if alias := p.CredentialAliases[rel]; alias != "" {
+		path := filepath.Join(dir, filepath.FromSlash(alias))
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			return path
+		}
+	}
+	return filepath.Join(dir, filepath.FromSlash(rel))
+}
 
 // ReadCredentials reads the login files p lists (CredentialFiles) from dir, the way they sit
 // under a CLI's HOME. Each must be a regular file that is not a symbolic link and at most 1 MiB;
@@ -145,7 +162,7 @@ func (p Profile) ReadCredentials(dir string) (map[string][]byte, error) {
 	}
 	out := make(map[string][]byte, len(p.CredentialFiles))
 	for _, rel := range p.CredentialFiles {
-		path := filepath.Join(dir, filepath.FromSlash(rel))
+		path := p.CredentialPath(dir, rel)
 		info, err := os.Lstat(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):

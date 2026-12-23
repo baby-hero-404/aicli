@@ -33,6 +33,7 @@ function AccountModels({ accountName, catalog, simulated = false, canManage, ref
 	const reason = !catalog ? "No model list has been collected yet." : !available ? formatProbeReason(catalog.lastError) : null;
 	return /* @__PURE__ */ jsxs("div", {
 		className: cls("aicli-models", className),
+		role: "group",
 		"aria-label": `Models for ${accountName}`,
 		children: [
 			/* @__PURE__ */ jsxs("div", {

@@ -179,7 +179,7 @@ func mountChecks(mux *http.ServeMux, origins []string) {
 			http.Error(w, "origin not allowed", 403)
 			return
 		}
-		if r.Header.Get("X-Demo-User") == "" {
+		if _, err := subjectOf(r); err != nil {
 			http.Error(w, "sign in first", 401)
 			return
 		}

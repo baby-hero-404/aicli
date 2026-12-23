@@ -21,6 +21,8 @@ import { TurnStatus } from "./TurnStatus";
 
 export interface ConversationProps {
   conversationId: string;
+  /** Optional text to offer as editable drafts, never sent automatically. */
+  suggestions?: readonly string[];
   className?: string;
 }
 
@@ -30,12 +32,12 @@ export interface ConversationProps {
  * `conversationId` starts over with the new conversation. On a routed conversation it also shows the
  * route, lets a message choose another model or effort, and moves the conversation to another provider.
  */
-export function Conversation({ conversationId, className }: ConversationProps) {
+export function Conversation(props: ConversationProps) {
   // Keyed so that all state resets when the conversation changes.
-  return <ConversationView key={conversationId} conversationId={conversationId} {...(className ? { className } : {})} />;
+  return <ConversationView key={props.conversationId} {...props} />;
 }
 
-function ConversationView({ conversationId, className }: ConversationProps) {
+function ConversationView({ conversationId, suggestions, className }: ConversationProps) {
   const client = useClient();
   const [events, setEvents] = useState<ConversationEvent[]>([]);
   const [connection, setConnection] = useState<StreamStatus>("connecting");
@@ -142,6 +144,7 @@ function ConversationView({ conversationId, className }: ConversationProps) {
         {info?.route && <span className="aicli-route">{describeRoute(info.route)}</span>}
         <ExportMenu onExport={exportAs} disabled={turns.length === 0} />
       </div>
+      {canSend && turns.length === 0 && <p className="aicli-empty">Send a message to start this conversation.</p>}
       <MessageList turns={turns} />
       <TurnStatus
         connection={connection}
@@ -167,7 +170,7 @@ function ConversationView({ conversationId, className }: ConversationProps) {
           )}
         </details>
       )}
-      <MessageInput onSend={send} disabled={!canSend} {...(hint ? { hint } : {})} />
+      <MessageInput onSend={send} disabled={!canSend} {...(suggestions ? { suggestions } : {})} {...(hint ? { hint } : {})} />
     </section>
   );
 }

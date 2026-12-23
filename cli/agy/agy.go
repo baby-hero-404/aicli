@@ -151,6 +151,9 @@ var authPatterns = []*regexp.Regexp{
 	// Printed by `agy -p` when no account is signed in (verified against agy 1.4.2).
 	regexp.MustCompile(`(?i)authentication (failed|interrupted)`),
 	regexp.MustCompile(`(?i)(oauth )?(access )?token (has been |was )?revoked`),
+	// The server refused the stored refresh token (recorded on agy 1.6.1, plain and inside the
+	// JSON summary). Tied to agy's own prefix: a plain-text run also scans the agent's reply.
+	regexp.MustCompile(`Eligibility check failed: .*oauth2: \\?"invalid_grant`),
 }
 
 // DetectAuthInvalid implements cli.AuthClassifier.

@@ -456,3 +456,26 @@ func TestOriginAndAuth(t *testing.T) {
 		t.Errorf("anonymous = %d", r.status)
 	}
 }
+
+// A terminal login of agy 1.6.1 leaves its token under a "-unified" name.
+func TestCompleteLoginAntigravityNewName(t *testing.T) {
+	const canonical = ".gemini/antigravity-cli/antigravity-oauth-token"
+	tickets := ticket.NewMemory(time.Minute)
+	e := newEnv(t, func(c *accountapi.Config) { c.PTYLogin, c.Tickets = true, tickets })
+	var tk struct{ Ticket, AccountID string }
+	e.do(alice, "POST", "/login/ticket", `{"profile":"antigravity","label":"Laptop"}`).decode(t, &tk)
+	tt, _, err := tickets.Consume(context.Background(), tk.Ticket, accountapi.TicketScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.h.CompleteLogin(tt, capture.Result{Files: map[string]string{canonical + "-unified": "fresh"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, creds, err := e.store.Get(context.Background(), tk.AccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(creds.Files) != 1 || string(creds.Files[canonical]) != "fresh" {
+		t.Errorf("stored files = %q, want the login under %s", creds.Files, canonical)
+	}
+}

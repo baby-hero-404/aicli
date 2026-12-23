@@ -22,8 +22,8 @@ export interface Choices {
 /** Loads what the user may choose, again shortly before the keys expire, and whenever `reload` is called. */
 export function useChoices(use: "ask" | "jobs", enabled = true): Choices {
   const client = useClient();
-  const [list, setList] = useState<ChoiceList | undefined>();
-  const [error, setError] = useState<string | undefined>();
+  const [catalog, setCatalog] = useState<{ use: typeof use; list?: ChoiceList; error?: string }>();
+  const { list, error } = catalog?.use === use ? catalog : {};
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => setVersion((v) => v + 1), []);
 
@@ -34,16 +34,14 @@ export function useChoices(use: "ask" | "jobs", enabled = true): Choices {
     client.choices(use, ac.signal).then(
       (next) => {
         if (ac.signal.aborted) return;
-        setList(next);
-        setError(undefined);
+        setCatalog({ use, list: next });
         const left = Date.parse(next.expiresAt) - Date.now() - 60_000;
         // A clock that is far off must not turn this into a loop.
         if (Number.isFinite(left)) timer = setTimeout(reload, Math.max(left, 60_000));
       },
       (err: unknown) => {
         if (ac.signal.aborted) return;
-        setList(undefined);
-        setError(describe(err));
+        setCatalog({ use, error: describe(err) });
       },
     );
     return () => {
@@ -78,13 +76,7 @@ export interface RoutePickerProps {
 
 const AUTO = "";
 
-/**
- * Selects for quality, provider, model and effort. Each starts on Auto, which leaves the choice to the
- * settings. It only filters what the server offers: whether choices go together is the server's to say.
- */
-export function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = [], disabled = false, className }: RoutePickerProps) {
-  const id = useId();
-  const { list, error, reload } = choices;
+export function ChoiceStatus({ choices: { error, reload }, className }: Pick<RoutePickerProps, "choices" | "className">) {
   if (error) {
     return (
       <div className={cls("aicli-picker", className)}>
@@ -97,7 +89,17 @@ export function RoutePicker({ choices, value, onChange, provider, hide = [], exc
       </div>
     );
   }
-  if (!list) return <p className={cls("aicli-picker", className)}>Loading models…</p>;
+  return <p role="status" className={cls("aicli-picker", className)}>Loading models…</p>;
+}
+
+/**
+ * Selects for quality, provider, model and effort. Each starts on Auto, which leaves the choice to the
+ * settings. It only filters what the server offers: whether choices go together is the server's to say.
+ */
+export function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = [], disabled = false, className }: RoutePickerProps) {
+  const id = useId();
+  const { list } = choices;
+  if (!list) return <ChoiceStatus choices={choices} className={className} />;
 
   const providers = list.providers.filter((p) => !exclude.includes(p.name));
   const at = provider ?? value.provider;
@@ -178,9 +180,10 @@ export function RoutePicker({ choices, value, onChange, provider, hide = [], exc
           ],
           chooseEffort,
         )}
+      {exact && !hide.includes("model") && <p className="aicli-hint">Set Model to Auto to choose a quality instead.</p>}
       {!hide.includes("fallbacks") && list.fallbacks.length > 0 && (
         <details className="aicli-picker-fallbacks">
-          <summary>If that cannot serve it</summary>
+          <summary>Fallback options{value.fallbacks?.length ? ` (${value.fallbacks.length} selected)` : ""}</summary>
           {list.fallbacks.map((f) => (
             <label key={f.name}>
               <input
@@ -193,7 +196,7 @@ export function RoutePicker({ choices, value, onChange, provider, hide = [], exc
                   set({ ...value, fallbacks: fallbacks.length > 0 ? fallbacks : undefined });
                 }}
               />
-              Allow another {f.name}
+              {f.name === "tier" ? "Allow lower quality when quota runs out" : f.name === "effort" ? "Allow less reasoning effort" : `Allow another ${f.name}`}
             </label>
           ))}
         </details>
@@ -201,7 +204,7 @@ export function RoutePicker({ choices, value, onChange, provider, hide = [], exc
       {(chosen ? [chosen] : providers).some((p) => p.stale) && <p className="aicli-hint">Some model lists are out of date.</p>}
       {unavailable.map((p) => (
         <p key={p.name} className="aicli-hint">
-          {p.name}: {failureMessage(p.unavailable)}
+          {p.name}: {p.unavailable === "unsupported_capability" ? "Unavailable for this type of request." : failureMessage(p.unavailable)}
         </p>
       ))}
       {providers.every((p) => p.models.length === 0) && unavailable.length === 0 && <p className="aicli-empty">There is no model that you may use.</p>}

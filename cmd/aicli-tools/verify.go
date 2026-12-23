@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/profile"
 	runner "github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/notoolstest"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -64,7 +65,7 @@ func verifyNoTools(ctx context.Context, args []string, out io.Writer, newRuntime
 
 	opts := notoolstest.Options{Profile: *ref, Image: *image}
 	if *authDir != "" {
-		files, err := readLoginDir(*authDir, p.CredentialFiles)
+		files, err := readLoginDir(*authDir, p)
 		if err != nil {
 			return fmt.Errorf("%w: %v", errUsage, err)
 		}
@@ -114,10 +115,10 @@ func verifyNoTools(ctx context.Context, args []string, out io.Writer, newRuntime
 }
 
 // readLoginDir reads the profile's login files from dir, regular files only.
-func readLoginDir(dir string, rels []string) (map[string]string, error) {
+func readLoginDir(dir string, p profile.Profile) (map[string]string, error) {
 	files := map[string]string{}
-	for _, rel := range rels {
-		path := filepath.Join(dir, filepath.FromSlash(rel))
+	for _, rel := range p.CredentialFiles {
+		path := p.CredentialPath(dir, rel)
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

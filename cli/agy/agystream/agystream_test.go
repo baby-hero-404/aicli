@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -241,5 +242,52 @@ func TestDecodeInvalidJSON(t *testing.T) {
 		if evs, err := d.Decode([]byte(in)); err == nil {
 			t.Errorf("Decode(%q) = %v, nil; want an error", in, evs)
 		}
+	}
+}
+
+// Recorded on agy 1.6.1: a call headless mode could not prompt for is a tool step in state
+// ERROR whose error is an object, and the turn still ends SUCCESS.
+func TestRefusedToolCall(t *testing.T) {
+	const id = "44444444-4444-4444-8444-444444444444"
+	evs := decodeFixture(t, "agy-1.6.1-denied.jsonl")
+	want := []stream.Kind{stream.KindTurnStarted, stream.KindToolUse, stream.KindToolResult, stream.KindTurnCompleted}
+	if got := kinds(evs); !slices.Equal(got, want) {
+		t.Fatalf("kinds = %v, want %v", got, want)
+	}
+	res := evs[2].Tool
+	if res.Name != "run_command" || !res.IsError || !res.Denied || !strings.Contains(res.Summary, "user denied permission") {
+		t.Errorf("tool.result = %+v", res)
+	}
+	if evs[3].SessionID != id {
+		t.Errorf("session ID = %q, want %q", evs[3].SessionID, id)
+	}
+}
+
+func TestFailedToolCallIsNotDenied(t *testing.T) {
+	tests := []struct {
+		name        string
+		state       string
+		toolError   string
+		wantSummary string
+	}{
+		{"object error", "ERROR", `{"type":"TOOL_ERROR","message":"exit status 1"}`, "exit status 1"},
+		{"string error", "ERROR", `"boom"`, "boom"},
+		{"no error text", "ERROR", `null`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var d Decoder
+			evs, err := d.Decode([]byte(`{"event":"step_update","step_update":{"step_type":"tool","state":"` + tt.state +
+				`","tool_name":"run_command","tool_info":{"error":` + tt.toolError + `}}}`))
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			if len(evs) != 1 || evs[0].Kind != stream.KindToolResult {
+				t.Fatalf("events = %+v, want one tool.result", evs)
+			}
+			if tool := evs[0].Tool; !tool.IsError || tool.Denied || tool.Summary != tt.wantSummary {
+				t.Errorf("Tool = %+v", tool)
+			}
+		})
 	}
 }

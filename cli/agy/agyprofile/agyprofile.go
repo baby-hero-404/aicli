@@ -34,7 +34,8 @@ func All() map[string]profile.Profile {
 			StateDirs:          []string{".gemini"},
 			StreamArgs:         streamArgs(),
 			// Recorded 2026-12-19 from a login inside a container (agy 1.6.1): the OAuth token is a file.
-			CredentialFiles: []string{".gemini/antigravity-cli/antigravity-oauth-token"},
+			CredentialFiles:   []string{".gemini/antigravity-cli/antigravity-oauth-token"},
+			CredentialAliases: loginAliases(),
 			// Prints the link and takes the code back in the terminal (agy 1.6.1 --help).
 			RemoteLoginCommand: []string{"agy", "login", "--no-browser"},
 		},
@@ -52,7 +53,8 @@ func All() map[string]profile.Profile {
 			StateDirs:          []string{".gemini"},
 			StreamArgs:         streamArgs(),
 			// Recorded 2026-12-19 from a login inside a container (agy 1.6.1): the OAuth token is a file.
-			CredentialFiles: []string{".gemini/antigravity-cli/antigravity-oauth-token"},
+			CredentialFiles:   []string{".gemini/antigravity-cli/antigravity-oauth-token"},
+			CredentialAliases: loginAliases(),
 			// Prints the link and takes the code back in the terminal (agy 1.6.1 --help).
 			RemoteLoginCommand: []string{"agy", "login", "--no-browser"},
 			// Verified against the real binary (2026-10-31): agy prints {"event":"init",…} as soon
@@ -62,6 +64,13 @@ func All() map[string]profile.Profile {
 			SessionArgs: []string{"--sandbox", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json", "-p", ""},
 		},
 	}
+}
+
+// loginAliases names the file a login of agy 1.6.1 writes (recorded 2026-12-23). That binary
+// still signs in from the CredentialFiles name alone, so the login is staged under it.
+func loginAliases() map[string]string {
+	const file = ".gemini/antigravity-cli/antigravity-oauth-token"
+	return map[string]string{file: file + "-unified"}
 }
 
 // streamArgs makes agy print NDJSON events instead of one summary object. Replaces

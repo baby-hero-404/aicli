@@ -4,7 +4,7 @@ import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient } from "../client";
 import { ev, fakeServer, type FakeServerOptions } from "../client/testutil";
-import { AicliProvider, Conversation, ConversationList } from "./index";
+import { AicliProvider, Conversation, ConversationList, MessageInput } from "./index";
 
 afterEach(cleanup);
 
@@ -15,7 +15,7 @@ function mount(opts: FakeServerOptions = {}, ui?: (id: string) => React.ReactNod
   return { server, client, ...view };
 }
 
-const isDisabled = (el: HTMLElement): boolean => (el as HTMLButtonElement | HTMLTextAreaElement).disabled;
+const isDisabled = (el: HTMLElement): boolean => (el as HTMLButtonElement | HTMLTextAreaElement | HTMLSelectElement).disabled;
 const textbox = () => screen.getByRole("textbox", { name: "Message" });
 const sendButton = () => screen.getByRole("button", { name: "Send" });
 const open = () => waitFor(() => expect(isDisabled(textbox())).toBe(false));
@@ -27,6 +27,33 @@ const history = [
   ev(4, "assistant.text", { text: "How can I help?" }),
   ev(5, "turn.completed"),
 ];
+
+describe("<MessageInput>", () => {
+  it("shows each suggestion once and disables only those over maxLength", async () => {
+    const user = userEvent.setup();
+    render(<MessageInput maxLength={4} suggestions={["List", "List", "Build"]} onSend={vi.fn()} />);
+    const tooLong = screen.getByRole("button", { name: "Build" });
+    expect(isDisabled(tooLong)).toBe(true);
+    await user.click(tooLong);
+    expect((textbox() as HTMLTextAreaElement).value).toBe("");
+    await user.click(screen.getByRole("button", { name: "List" }));
+    expect((textbox() as HTMLTextAreaElement).value).toBe("List");
+  });
+
+  it("hides suggestions while disabled or while the user has a typed draft", async () => {
+    const user = userEvent.setup();
+    const props = { suggestions: ["Inspect files"], onSend: vi.fn() };
+    const { rerender } = render(<MessageInput {...props} disabled />);
+    const suggestion = () => screen.queryByRole("button", { name: "Inspect files" });
+    expect(suggestion()).toBeNull();
+    rerender(<MessageInput {...props} />);
+    expect(suggestion()).not.toBeNull();
+    await user.type(textbox(), "My draft");
+    expect(suggestion()).toBeNull();
+    await user.clear(textbox());
+    expect(suggestion()).not.toBeNull();
+  });
+});
 
 describe("<Conversation>", () => {
   it("follows new output unless the reader has scrolled up", async () => {
@@ -111,6 +138,20 @@ describe("<Conversation>", () => {
     await user.clear(textbox());
     await user.type(textbox(), "go{Control>}{Enter}{/Control}");
     await waitFor(() => expect(server.callsTo("/messages")).toHaveLength(1));
+  });
+
+  it("fills a suggestion for editing without sending it or overwriting a draft", async () => {
+    const user = userEvent.setup();
+    const { server } = mount({}, (id) => <Conversation conversationId={id} suggestions={["Inspect files", "List changes"]} />);
+    await open();
+    await user.click(screen.getByRole("button", { name: "Inspect files" }));
+    expect(document.activeElement).toBe(textbox());
+    expect(screen.queryByRole("button", { name: "List changes" })).toBeNull();
+    expect(server.callsTo("/messages")).toEqual([]);
+    await user.keyboard(" first");
+    await user.click(sendButton());
+    await waitFor(() => expect(server.callsTo("/messages").map((c) => c.body)).toEqual([expect.objectContaining({ message: "Inspect files first" })]));
+    expect(screen.queryByRole("button", { name: "Inspect files" })).toBeNull();
   });
 
   it("shows an error and keeps the text when sending fails", async () => {
@@ -254,6 +295,76 @@ describe("<Conversation>", () => {
 });
 
 describe("<ConversationList>", () => {
+  it("can reopen history without asking for new routes when no account is available", async () => {
+    const onSelect = vi.fn();
+    const { server } = mount({}, () => <ConversationList canCreate={false} tasks={[{ key: "repo", label: "Repo" }]} onSelect={onSelect} />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: /My chat/ }));
+    expect(onSelect).toHaveBeenCalledWith("c1");
+    expect(screen.queryByRole("button", { name: "New conversation" })).toBeNull();
+    expect(server.callsTo("/models")).toEqual([]);
+  });
+
+  it("skips profile discovery when creation is disabled even with a configured profile", async () => {
+    const { server } = mount({}, () => <ConversationList profile="claude_code" canCreate={false} onSelect={vi.fn()} />);
+    await screen.findByRole("button", { name: /My chat/ });
+    expect(screen.queryByRole("button", { name: "New conversation" })).toBeNull();
+    expect(server.callsTo("/profiles")).toEqual([]);
+  });
+
+  it.each([
+    {
+      mode: "profile",
+      props: { profiles: ["claude_code", "antigravity"] },
+      fields: [
+        { name: "Model", initial: "", alternative: "opus" },
+        { name: "Effort", initial: "", alternative: "high" },
+        { name: "Profile", initial: "claude_code", alternative: "antigravity" },
+      ],
+    },
+    {
+      mode: "routed",
+      props: { tasks: [{ key: "repo", label: "Repo" }, { key: "review", label: "Review" }] },
+      fields: [{ name: "Task", initial: "repo", alternative: "review" }],
+    },
+  ])("prevents repeat creation and edits to $mode selectors until creation finishes", async ({ props, fields }) => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const server = fakeServer({ profiles: [{ profile: "claude_code", models: ["opus"], efforts: ["high"] }] });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const client = createClient({
+      baseUrl: "/api",
+      fetch: async (input, init) => {
+        const response = await server.fetch(input, init);
+        if (init?.method === "POST" && String(input).endsWith("/conversations")) await pending;
+        return response;
+      },
+    });
+    render(<AicliProvider client={client}><ConversationList {...props} onSelect={onSelect} /></AicliProvider>);
+    await screen.findByRole("button", { name: /My chat/ });
+    for (const { name } of fields) {
+      expect(isDisabled(await screen.findByRole("combobox", { name }))).toBe(false);
+    }
+    await user.click(screen.getByRole("button", { name: "New conversation" }));
+    const creating = await screen.findByRole("button", { name: "Creating…" });
+    expect(isDisabled(creating)).toBe(true);
+    await user.click(creating);
+    for (const { name, initial, alternative } of fields) {
+      const select = screen.getByRole("combobox", { name });
+      expect(isDisabled(select)).toBe(true);
+      await user.selectOptions(select, alternative);
+      expect((select as HTMLSelectElement).value).toBe(initial);
+    }
+    expect(server.callsTo("/conversations").filter((c) => c.method === "POST")).toHaveLength(1);
+    expect(onSelect).not.toHaveBeenCalled();
+    release();
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith("c-new"));
+    expect(isDisabled(screen.getByRole("button", { name: "New conversation" }))).toBe(false);
+    for (const { name } of fields) {
+      expect(isDisabled(screen.getByRole("combobox", { name }))).toBe(false);
+    }
+  });
+
   it("lists conversations, pages, and creates a new one", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();

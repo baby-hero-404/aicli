@@ -76,7 +76,9 @@ function parseScope(v) {
 * the caller is allowed: reorder, check, re-login, clear cooldown, enable or disable, change
 * access, restrict models, delete, and add an account.
 */
-function AccountManager({ client, onStartLogin, refreshKey = 0, className }) {
+function AccountManager({ client, onStartLogin, refreshKey = 0, hide = [], className }) {
+	const showCatalog = !hide.includes("catalog");
+	const showLogin = !hide.includes("login");
 	const [list, setList] = useState(null);
 	const [providers, setProviders] = useState([]);
 	const [catalogs, setCatalogs] = useState({});
@@ -97,10 +99,10 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, className }) {
 		Promise.all([
 			client.list(ac.signal),
 			client.providers(ac.signal),
-			client.models(ac.signal).catch((err) => {
+			showCatalog ? client.models(ac.signal).catch((err) => {
 				if (err instanceof ApiError && err.status === 501) return null;
 				throw err;
-			})
+			}) : null
 		]).then(([l, p, m]) => {
 			setList(l);
 			setProviders(p);
@@ -122,7 +124,8 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, className }) {
 	}, [
 		client,
 		refreshKey,
-		version
+		version,
+		showCatalog
 	]);
 	const cooling = list?.items.some((a) => a.cooldownUntil) ?? false;
 	useEffect(() => {
@@ -139,6 +142,7 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, className }) {
 		if (list?.subject.isAdmin) t.push("others");
 		return t;
 	}, [list]);
+	if (!showLogin && form !== null) setForm(null);
 	async function act(id, what, fn) {
 		setBusy(id);
 		setError(null);
@@ -210,6 +214,19 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, className }) {
 						id: `aicli-tab-${t}`,
 						"aria-selected": t === tab,
 						"aria-controls": "aicli-accounts-panel",
+						onKeyDown: (e) => {
+							const i = tabs.indexOf(t);
+							let target;
+							if (e.key === "ArrowLeft") target = (i + tabs.length - 1) % tabs.length;
+							else if (e.key === "ArrowRight") target = (i + 1) % tabs.length;
+							else if (e.key === "Home") target = 0;
+							else if (e.key === "End") target = tabs.length - 1;
+							else return;
+							e.preventDefault();
+							setTab(tabs[target]);
+							e.currentTarget.parentElement?.querySelectorAll("button")[target]?.focus();
+						},
+						tabIndex: tab === t ? 0 : -1,
 						onClick: () => setTab(t),
 						children: [
 							TAB_LABELS[t],
@@ -218,7 +235,7 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, className }) {
 							")"
 						]
 					}, t))
-				}), /* @__PURE__ */ jsx("button", {
+				}), showLogin && /* @__PURE__ */ jsx("button", {
 					type: "button",
 					onClick: () => setForm({}),
 					children: "Add account"
@@ -233,7 +250,7 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, className }) {
 				role: "status",
 				children: notice
 			}),
-			form && /* @__PURE__ */ jsx(AccountForm, {
+			showLogin && form && /* @__PURE__ */ jsx(AccountForm, {
 				client,
 				list,
 				providers,
@@ -259,7 +276,7 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, className }) {
 					return /* @__PURE__ */ jsxs("section", {
 						"aria-label": providerLabel(provider),
 						className: "aicli-accounts-provider",
-						children: [/* @__PURE__ */ jsx("h3", { children: providerLabel(provider) }), /* @__PURE__ */ jsx("ol", { children: accounts.map((a) => {
+						children: [/* @__PURE__ */ jsx("h2", { children: providerLabel(provider) }), /* @__PURE__ */ jsx("ol", { children: accounts.map((a) => {
 							const name = a.label || a.id;
 							const mi = movable.indexOf(a);
 							const disabled = busy !== null;
@@ -319,13 +336,13 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, className }) {
 												onClick: () => void move(movable, mi, 1),
 												children: "↓"
 											}),
-											/* @__PURE__ */ jsx("button", {
+											!hide.includes("check") && /* @__PURE__ */ jsx("button", {
 												type: "button",
 												disabled,
 												onClick: () => void act(a.id, `Check ${name}`, () => client.check(a.id)),
 												children: "Check"
 											}),
-											/* @__PURE__ */ jsx("button", {
+											showLogin && /* @__PURE__ */ jsx("button", {
 												type: "button",
 												disabled,
 												onClick: () => setForm({ account: a }),
@@ -395,7 +412,7 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, className }) {
 										onClick: () => void act(a.id, "Delete", () => client.remove(a.id, { force: true })),
 										children: "Remove unreadable record"
 									}),
-									discoveryEnabled && a.state !== "corrupt" && (catalogs[a.id] !== void 0 || a.canManage) && /* @__PURE__ */ jsx(AccountModels, {
+									showCatalog && discoveryEnabled && a.state !== "corrupt" && (catalogs[a.id] !== void 0 || a.canManage) && /* @__PURE__ */ jsx(AccountModels, {
 										accountName: name,
 										...catalogs[a.id] ? { catalog: catalogs[a.id] } : {},
 										simulated: discoverySimulated || Boolean(catalogs[a.id]?.simulated),
@@ -488,7 +505,7 @@ function AccountForm({ client, list, providers, account, onStartLogin, onDone, o
 		"aria-label": title,
 		onSubmit: (e) => void submit(e),
 		children: [
-			/* @__PURE__ */ jsx("h3", { children: title }),
+			/* @__PURE__ */ jsx("h2", { children: title }),
 			!account && /* @__PURE__ */ jsxs("label", { children: ["Provider", /* @__PURE__ */ jsx("select", {
 				value: providerId,
 				onChange: (e) => setProviderId(e.target.value),

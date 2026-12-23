@@ -6,10 +6,12 @@ export interface ConversationListProps {
   profiles?: readonly string[];
   /**
    * What new conversations can work on, for a server that chooses routes. The profile selectors are then
-   * replaced by one for the task and a RoutePicker.
+   * replaced by a task selector and optional model settings.
    */
   tasks?: readonly TaskOption[];
   selectedId?: string;
+  /** Show history without offering a new conversation when the host has no login available. */
+  canCreate?: boolean;
   onSelect: (conversationId: string) => void;
   pageSize?: number;
   className?: string;
@@ -19,4 +21,4 @@ export interface ConversationListProps {
  * models or effort levels for the chosen profile (GET /profiles), selectors for them appear;
  * a profile without them shows none.
  */
-export declare function ConversationList({ profile, profiles, tasks, selectedId, onSelect, pageSize, className }: ConversationListProps): import("react").JSX.Element;
+export declare function ConversationList({ profile, profiles, tasks, selectedId, canCreate, onSelect, pageSize, className }: ConversationListProps): import("react").JSX.Element;

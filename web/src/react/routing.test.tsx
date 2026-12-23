@@ -1,5 +1,5 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient, type RoutingSettings } from "../client";
@@ -20,27 +20,136 @@ function mount(ui: React.ReactNode, opts: FakeServerOptions = {}) {
 const select = (name: string) => screen.getByRole<HTMLSelectElement>("combobox", { name });
 const options = (name: string) => within(select(name)).getAllByRole("option").map((o) => o.textContent);
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+const radio = (name: string) => screen.getByRole<HTMLInputElement>("radio", { name });
+const openAdvanced = async (user: UserEvent) => {
+  await user.click(radio("Advanced"));
+  await screen.findByRole("group", { name: "Model choice" });
+};
+const chooseQuality = async (user: UserEvent, tier: string) => {
+  await user.click(radio("By quality"));
+  await user.click(await screen.findByRole("radio", { name: tier }));
+};
 const alertText = async () => (await screen.findByRole("alert")).textContent;
 const answer = { text: "42", requested: {}, route: { provider: "codex", model: "brook", rawModel: "brook", effort: "low" }, dispatches: 1, elapsedMs: 5 };
 
 describe("<AskPanel>", () => {
-  it("sends the prompt alone while everything is on Auto, and shows what answered", async () => {
+  it("sends only the prompt without loading a catalog and shows which model answered", async () => {
     const { server, user, container } = mount(<AskPanel />, { on: { "POST /ask": () => jsonResponse(answer) } });
-    await screen.findByRole("group", { name: "Model choice" });
-    expect(options("Provider")).toEqual(["Auto", "codex", "claude", "agy (unavailable)"]);
-    expect(screen.getByText(/agy: There is no usable list of models yet/)).toBeTruthy();
-    expect(screen.getByText(/out of date/)).toBeTruthy();
+    expect(screen.queryByRole("combobox")).toBeNull();
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "why?");
     await user.click(button("Ask"));
     await screen.findByText("42");
-    expect(screen.getByText("codex · brook · low")).toBeTruthy();
-    expect(server.callsTo("/ask")[0]?.body).toEqual({ prompt: "why?", selection: {} });
+    expect(screen.getByText("Automatic")).toBeTruthy();
+    expect(screen.getByText("Provider: codex · Model: brook · Effort: low")).toBeTruthy();
+    expect(screen.getByText("5 ms · 1 dispatch")).toBeTruthy();
+    expect(server.callsTo("/models")).toEqual([]);
+    expect(server.callsTo("/ask")[0]?.body).toEqual({ prompt: "why?" });
     expect((await axe.run(container, { rules: { "color-contrast": { enabled: false } } })).violations).toEqual([]);
+  });
+
+  it("never offers Ask as a substitute for a workspace missing its key", async () => {
+    const { server, user } = mount(<AskPanel task={{ key: "", label: "Workspace" }} />);
+    const job = await screen.findByRole("region", { name: "Run task" });
+    expect(within(job).getByRole("alert").textContent).toMatch(/task key/);
+    expect(button("Run").disabled).toBe(true);
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "work{Control>}{Enter}{/Control}");
+    expect(screen.queryByRole("button", { name: "Ask" })).toBeNull();
+    expect(server.calls.filter((c) => c.method === "POST")).toEqual([]);
+  });
+
+  it("leaves composing keystrokes to the IME and reports dispatches and tokens on the actual send", async () => {
+    const { user, server } = mount(<AskPanel />, {
+      on: { "POST /ask": () => jsonResponse({ ...answer, dispatches: 2, usage: { tokens: 81, costUsd: 0 } }) },
+    });
+    const prompt = screen.getByRole("textbox", { name: "Prompt" });
+    await user.type(prompt, "draft");
+    await act(async () => { fireEvent.keyDown(prompt, { key: "Enter", ctrlKey: true, isComposing: true }); });
+    expect(server.callsTo("/ask")).toHaveLength(0);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await screen.findByText("5 ms · 2 dispatches · 81 tokens");
+    expect(server.callsTo("/ask")).toHaveLength(1);
+    expect(document.activeElement).toBe(prompt);
+  });
+
+  it("keeps focus on the primary action while working and after cancelling", async () => {
+    const user = userEvent.setup();
+    const client = createClient({
+      baseUrl: "/api",
+      fetch: async (_url, init) => new Response(new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () => controller.error(new DOMException("Cancelled", "AbortError")));
+        },
+      })),
+    });
+    render(<AicliProvider client={client}><AskPanel /></AicliProvider>);
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "slow");
+    await user.click(button("Ask"));
+    expect(document.activeElement).toBe(button("Cancel"));
+    await user.keyboard("{Enter}");
+    await screen.findByText("Cancelled.");
+    expect(document.activeElement).toBe(button("Ask"));
+  });
+
+  it("keeps the same prompt but sends only the active level's choices, even after configuring fallbacks", async () => {
+    const { user, server } = mount(<AskPanel examplePrompt="Compare stacks and queues" />, { on: { "POST /ask": () => jsonResponse(answer) } });
+    await user.click(button("Use example"));
+    const prompt = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Prompt" });
+    expect(prompt).toBe(document.activeElement);
+    await user.type(prompt, ".");
+    await chooseQuality(user, "High");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    await openAdvanced(user);
+    expect(select("Quality").value).toBe("high");
+    await user.selectOptions(select("Provider"), "codex");
+    await user.selectOptions(select("Model"), "brook");
+    await user.selectOptions(select("Effort"), "raw:ultra");
+    await user.click(screen.getByText("Fallback options"));
+    await user.click(screen.getByRole("checkbox", { name: "Allow another model" }));
+    expect(server.callsTo("/ask")).toHaveLength(0);
+
+    await user.click(radio("Prompt only"));
+    await user.click(button("Ask"));
+    await screen.findByText("42");
+    await user.click(radio("By quality"));
+    expect((await screen.findByRole<HTMLInputElement>("radio", { name: "High" })).checked).toBe(true);
+    await user.click(button("Ask"));
+    await screen.findByText("42");
+    await openAdvanced(user);
+    expect(select("Effort").value).toBe("raw:ultra");
+    await user.click(button("Ask"));
+    await screen.findByText("42");
+    const text = "Compare stacks and queues.";
+    expect(server.callsTo("/ask").map((c) => c.body)).toEqual([
+      { prompt: text },
+      { prompt: text, selection: { tier: "1:high" } },
+      { prompt: text, selection: { provider: "1:codex", model: "1:brook", rawEffort: "1:ultra", fallbacks: ["1:model"] } },
+    ]);
+  });
+
+  it("keeps model quality separate from reasoning effort and compares the request with the returned route", async () => {
+    const { user, server } = mount(<AskPanel />, {
+      on: { "POST /ask": () => jsonResponse({ ...answer, requested: { tier: "high", effort: "low" }, route: { provider: "codex", rawModel: "atlas", tier: "high", effort: "low" } }) },
+    });
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "compare");
+    await user.click(radio("By quality"));
+    await screen.findByRole("radio", { name: "High" });
+    expect(screen.queryByRole("radio", { name: "Low" })).toBeNull();
+    expect(button("Ask").disabled).toBe(true);
+    await user.click(radio("High"));
+    await openAdvanced(user);
+    await user.selectOptions(select("Effort"), "low");
+    await user.click(button("Ask"));
+    await screen.findByText("Quality: high · Effort: low");
+    expect(screen.getByText("Provider: codex · Model: atlas · Quality: high · Effort: low")).toBeTruthy();
+    expect(server.callsTo("/ask")[0]?.body).toEqual({ prompt: "compare", selection: { tier: "1:high", effort: "1:low" } });
   });
 
   it("offers only what goes with the earlier choices, and keeps a shared model across providers", async () => {
     const { server, user } = mount(<AskPanel />, { on: { "POST /ask": () => jsonResponse(answer) } });
-    await screen.findByRole("group", { name: "Model choice" });
+    await openAdvanced(user);
+    expect(options("Provider")).toEqual(["Auto", "codex", "claude", "agy (unavailable)"]);
+    expect(screen.getByText(/agy: There is no usable list of models yet/)).toBeTruthy();
+    expect(screen.getByText(/out of date/)).toBeTruthy();
     await user.selectOptions(select("Provider"), "codex");
     expect(options("Model")).toEqual(["Auto", "brook", "atlas"]);
     await user.selectOptions(select("Model"), "brook");
@@ -50,7 +159,7 @@ describe("<AskPanel>", () => {
     await user.selectOptions(select("Provider"), "claude");
     expect(select("Model").value).toBe("atlas-v2");
     expect(options("Effort")).toEqual(["Auto", "high"]);
-    await user.click(screen.getByText("If that cannot serve it"));
+    await user.click(screen.getByText("Fallback options"));
     await user.click(screen.getByRole("checkbox", { name: "Allow another provider" }));
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "x");
     await user.click(button("Ask"));
@@ -66,13 +175,12 @@ describe("<AskPanel>", () => {
         "POST /ask": (body) => ((body as { selection: { tier: string } }).selection.tier.startsWith("2:") ? jsonResponse(answer) : (generation++, failure("choice_expired", 409))),
       },
     });
-    await screen.findByRole("group", { name: "Model choice" });
-    await user.selectOptions(select("Quality"), "high");
+    await chooseQuality(user, "High");
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "x");
     await user.click(button("Ask"));
     expect(await alertText()).toMatch(/have changed/);
     await waitFor(() => expect(server.callsTo("/models")).toHaveLength(2));
-    expect(select("Quality").value).toBe("high");
+    expect(radio("High").checked).toBe(true);
     await user.click(button("Ask"));
     await screen.findByText("42");
   });
@@ -85,33 +193,34 @@ describe("<AskPanel>", () => {
         "POST /ask": (body) => ((body as { selection: { tier?: string } }).selection.tier === "3:high" ? jsonResponse(answer) : failure("choice_expired", 409)),
       },
     });
-    await screen.findByRole("group", { name: "Model choice" });
-    await user.selectOptions(select("Quality"), "high");
+    await chooseQuality(user, "High");
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "x");
     await user.click(button("Ask")); // refused, and the refresh fails
     await screen.findByRole("button", { name: "Reload models" });
-    await user.click(button("Ask"));
-    await screen.findByText(/your choice \(high\) cannot be used now/);
+    expect(button("Ask").disabled).toBe(true);
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "{Control>}{Enter}{/Control}");
     expect(server.callsTo("/ask")).toHaveLength(1);
     await user.click(button("Reload models"));
-    await screen.findByRole("group", { name: "Model choice" });
-    expect(select("Quality").value).toBe("high");
+    expect((await screen.findByRole<HTMLInputElement>("radio", { name: "High" })).checked).toBe(true);
     await user.click(button("Ask"));
     await screen.findByText("42");
   });
 
   it("still sends a prompt without choices while the list is gone", async () => {
     const { server, user } = mount(<AskPanel />, { on: { "GET /models": () => failure("internal", 500), "POST /ask": () => jsonResponse(answer) } });
+    await user.click(radio("By quality"));
     await screen.findByRole("button", { name: "Reload models" });
+    await user.click(radio("Prompt only"));
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "x");
     await user.click(button("Ask"));
     await screen.findByText("42");
-    expect(server.callsTo("/ask")[0]?.body).toEqual({ prompt: "x", selection: {} });
+    expect(server.callsTo("/ask")[0]?.body).toEqual({ prompt: "x" });
   });
 
   it("says why there is nothing to choose, and tries again", async () => {
     let broken = true;
     const { user } = mount(<AskPanel />, { on: { "GET /models": () => (broken ? failure("internal", 500) : jsonResponse(choiceList())) } });
+    await user.click(radio("Advanced"));
     expect(await alertText()).toMatch(/server had a problem/);
     broken = false;
     await user.click(button("Reload models"));
@@ -131,10 +240,25 @@ describe("<AskPanel>", () => {
     expect(await alertText()).toMatch(want);
   });
 
+  it("uses only job choices and the assigned task when submitting a dedicated workspace prompt by keyboard", async () => {
+    const { server, user } = mount(<AskPanel task={{ key: "repo", label: "My project" }} />, {
+      on: { "POST /runs": () => jsonResponse(answer) },
+    });
+    await chooseQuality(user, "High");
+    expect(screen.getByText("My project")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Work on" })).toBeNull();
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "inspect{Control>}{Enter}{/Control}");
+    await screen.findByText("42");
+    expect(server.callsTo("/models").map((c) => c.url)).toEqual(["/api/models?for=jobs"]);
+    expect(server.callsTo("/ask")).toEqual([]);
+    expect(server.callsTo("/runs").map((c) => c.body)).toEqual([{ task: "repo", prompt: "inspect", selection: { tier: "1:high" } }]);
+  });
+
   it("runs a job on a task with the choices for jobs", async () => {
     const { server, user } = mount(<AskPanel tasks={[{ key: "repo", label: "My project" }]} />, { on: { "POST /runs": () => jsonResponse(answer) } });
     await user.selectOptions(screen.getByRole("combobox", { name: "Work on" }), "My project");
-    await waitFor(() => expect(server.calls.some((c) => c.url.endsWith("/models?for=jobs"))).toBe(true));
+    await openAdvanced(user);
+    expect(server.callsTo("/models").map((c) => c.url)).toEqual(["/api/models?for=jobs"]);
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "fix");
     await user.click(button("Run"));
     await screen.findByText("42");
@@ -149,8 +273,7 @@ describe("routed conversations", () => {
   it("starts one on a task with the chosen route", async () => {
     const onSelect = vi.fn();
     const { server, user } = mount(<ConversationList tasks={[{ key: "repo", label: "My project" }]} onSelect={onSelect} />, { info });
-    await screen.findByRole("group", { name: "Model choice" });
-    await user.selectOptions(select("Quality"), "high");
+    await chooseQuality(user, "High");
     await user.click(button("New conversation"));
     await waitFor(() => expect(onSelect).toHaveBeenCalledWith("c-new"));
     expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ task: "repo", selection: { tier: "1:high" } });

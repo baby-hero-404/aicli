@@ -25,6 +25,38 @@ import (
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
 )
 
+func TestDemoUserHeader(t *testing.T) {
+	for _, tc := range []struct {
+		header, want string
+	}{
+		{"Jane Doe", "Jane Doe"},
+		{"Jane%20Doe", "Jane Doe"},
+		{"José", "José"},
+		{"Jos%C3%A9", "José"},
+		{"A+B", "A+B"},
+		{"A%2BB", "A+B"},
+		{"100%25", "100%"},
+		{"Jane%2520Doe", "Jane%20Doe"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set("X-Demo-User", tc.header)
+		subj, err := subjectOf(r)
+		if err != nil || subj.UserID != tc.want {
+			t.Errorf("header %q: user = %q, err = %v, want %q", tc.header, subj.UserID, err, tc.want)
+		}
+	}
+}
+
+func TestDemoUserRejectsInvalidIdentity(t *testing.T) {
+	_, api, _ := newDemoServer(t)
+	for _, header := range []string{"admin%", "a%ZZ", "%20", "%FF", "a%00b", "a%0Db", "a%C2%85b"} {
+		status, _ := api.do(http.MethodGet, "/api/login/status", header, "")
+		if status != http.StatusUnauthorized {
+			t.Errorf("header %q: login status = %d, want 401", header, status)
+		}
+	}
+}
+
 func TestDemoChecks(t *testing.T) {
 	mux := http.NewServeMux()
 	mountChecks(mux, nil)
@@ -32,7 +64,7 @@ func TestDemoChecks(t *testing.T) {
 		user, origin string
 		code         int
 	}{
-		{"", "", 401}, {"demo", "https://other.example", 403}, {"demo", "http://example.com", 200},
+		{"", "", 401}, {"bad%XX", "", 401}, {"demo", "https://other.example", 403}, {"demo", "http://example.com", 200},
 	} {
 		r := httptest.NewRequest(http.MethodPost, "/api/demo/checks", nil)
 		r.Header.Set("Origin", tc.origin)

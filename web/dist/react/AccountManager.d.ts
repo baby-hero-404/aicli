@@ -13,6 +13,8 @@ export interface AccountManagerProps {
   }) => void;
   /** Change it to reload the list, for example after a terminal login ended. */
   refreshKey?: number;
+  /** Omit actions the host does not offer, or the catalog when shown separately. */
+  hide?: readonly ("login" | "check" | "catalog")[];
   className?: string;
 }
 /** "1 h 5 min", "3 min 20 s", "12 s". */
@@ -23,4 +25,4 @@ export declare function formatRemaining(ms: number): string;
  * the caller is allowed: reorder, check, re-login, clear cooldown, enable or disable, change
  * access, restrict models, delete, and add an account.
  */
-export declare function AccountManager({ client, onStartLogin, refreshKey, className }: AccountManagerProps): import("react").JSX.Element;
+export declare function AccountManager({ client, onStartLogin, refreshKey, hide, className }: AccountManagerProps): import("react").JSX.Element;

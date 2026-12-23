@@ -132,3 +132,17 @@ func TestDecode_StructuredOutputAfterPreambleText(t *testing.T) {
 		t.Fatalf("no final structured answer in %s: %+v", kinds(evs), final)
 	}
 }
+
+// Recorded on claude 2.1.348: a refusal is announced by a system line whose message is a string,
+// which must not break decoding, and is counted from the result's permission_denials alone.
+func TestDecode_RecordedDenial(t *testing.T) {
+	var denied []string
+	for _, e := range decodeFile(t, "claude-2.1.348-denied.jsonl") {
+		if e.Kind == stream.KindToolResult && e.Tool.Denied {
+			denied = append(denied, e.Tool.Name)
+		}
+	}
+	if len(denied) != 1 || denied[0] != "Bash" {
+		t.Errorf("denied tool results = %v, want one Bash", denied)
+	}
+}

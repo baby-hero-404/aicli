@@ -8,7 +8,7 @@ This React app uses `@aicli/ui` against [the Go example](../go-server), both rou
 make run
 ```
 
-Open [the example](http://127.0.0.1:8799). The **Simulated** badge means the server uses a disposable directory and a fake `aicli.Runner` (`demoRunner` + `demoRuntime`) with simulated accounts, models, and replies. It never starts Docker, a terminal or a vendor CLI. Login is disabled. Press Ctrl+C to stop the server and discard the demo. To build only, run `make example-build`. Restart an existing build with `./bin/aicli-example -demo -web` from the repository root.
+Open [Sign in](http://127.0.0.1:8799). Choose a demo identity and continue to **Accounts**. The **Simulated** badge means the server uses a disposable directory with simulated accounts, models and replies. No real sign-in, Docker, terminal or vendor CLI is involved. Press Ctrl+C to stop the server and discard the demo. To build only, run `make example-build`. Restart an existing build with `./bin/aicli-example -demo -web` from the repository root.
 
 ## Try it with your own logins
 
@@ -18,10 +18,10 @@ make try
 
 This runs the real CLIs in Docker through `aicli.Client` and spends the quota of the logins you add. The first run builds an image with the pinned CLI versions (`claude` 2.1.348, `codex` 0.177.3, `agy` 1.6.1). The page starts with no account:
 
-1. Open [the example](http://127.0.0.1:8799). The empty state directs you to **Accounts**.
-2. Go to **Accounts**, click **Add account**, pick a CLI, choose **Sign in in a terminal** and run the command the terminal shows (`claude auth login`, `codex login --device-auth` or `agy login --no-browser`).
-3. Open the link it prints in your browser, finish signing in, then type `exit`. The login is saved for the user named in the header.
-4. Go back to **Chat** (or **Ask**) and start a conversation or prompt.
+1. Open [Sign in](http://127.0.0.1:8799) and choose the local user who should own the login. This identity switch is not authentication; keep the example on loopback.
+2. Click **Sign in** beside the CLI, then **Start login shell**. Run the command shown (`claude auth login`, `codex login --device-auth` or `agy login --no-browser`).
+3. Open the link it prints in your browser, finish signing in, then choose **Save & Exit**. Close the terminal and continue to **Accounts**. For other sign-in methods or access controls use **Add account** there.
+4. Check **Models** before trying **Ask**, **Run task** or **Chat**. The server needs both a usable login and a model list.
 
 Logins, model caches, routing settings, conversations and routed CLI sessions stay in `/var/tmp/aicli-try-<uid>` (readable by your user only, outside `$HOME`, not encrypted) for the next `make try`:
 
@@ -54,17 +54,23 @@ With the current pinned image:
 
 ## The demo in detail
 
-Click **Checks** and then **Run feature checks**. The table compares expected and observed outcomes from the Go runner and account pool. Fixtures supply CLI output and runtime failures, including timeout and output-limit signals.
+Open **Feature checks** and click **Run feature checks**. The table compares expected and observed outcomes from the Go runner and account pool. Fixtures supply CLI output and runtime failures, including timeout and output-limit signals.
 
 ## Browser walkthrough
 
-1. In **Chat**, optionally pick a quality, provider, model or effort in the `RoutePicker`, then click **New conversation**. Send a message with **Send** or Ctrl/Command+Enter. A second message should show **Session resumed**.
-2. Open **Model for the next message** to override the model/effort for one turn, or click **Switch provider…** to move the conversation to another provider (transfers a summary and latest messages; enabled for this example).
-3. In **Ask**, send a single prompt (no conversation) or pick **Work on: Workspace** for a single job.
-4. In **Settings**, edit and reset **My preferences** (all users) and view or edit **Routing policy** (`admin` only).
-5. Try the messages below one at a time in Chat. Each uses the normal HTTP API, event stream and provider decoder.
-6. Use **Export JSON** and **Export Markdown**. Reopen a conversation from the list.
-7. Switch between **alice**, **bob** and **admin** (or type a custom name in **User**). Conversations and preferences are isolated per `X-Demo-User`; keep the server on loopback.
+Follow **Continue** or jump to any step from the sidebar (the menu on small screens). Step links support browser Back and Forward.
+
+1. **Sign in** — select `alice`, `bob`, `admin` or **Custom user**. The simulated example already has accounts.
+2. **Accounts** — compare personal, group and global logins. Use the arrows to change priority.
+3. **Models** — compare model lists by login. Refresh one you manage.
+4. **Ask** — enter a question or click **Use example** to fill in an editable draft. Try the same prompt three ways:
+   - **Prompt only** sends just the text. Compare **Requested** and **Used** under the answer.
+   - **By quality** selects a model tier without choosing a provider, model or reasoning effort.
+   - **Advanced** lets you pick a provider, model or quality, effort and permitted fallbacks. Try high quality with low effort. Switching back to **Prompt only** keeps the draft but sends none of these settings.
+5. **Run task** — give the CLI a single job in a fresh workspace. Unlike Ask, this allows tools.
+6. **Chat** — choose an optional route and click **New conversation**. Use **Send** or Ctrl/Command+Enter. In the demo a second message should show **Session resumed**. Try the commands below, **Model for the next message**, **Switch provider…**, **Export JSON** and **Export Markdown**. Reopen a conversation from History.
+7. **Routing settings** — edit and reset **My preferences** or view **Routing policy** (only `admin` can change it).
+8. **Feature checks** — run the simulated checks. This step is absent in Docker mode.
 
 | Message | Expected result |
 | --- | --- |
@@ -77,12 +83,9 @@ Click **Checks** and then **Run feature checks**. The table compares expected an
 
 ## Accounts and the three demo identities
 
-The header has three buttons, **alice**, **bob** and **admin**, plus the free **User** field. `alice` and `bob` share the group `team`. `admin` manages every account and is the only user who can edit **Routing policy**.
+Use the user menu to switch identities or return to **Sign in** to enter a custom name. `alice` and `bob` share the group `team`. `admin` manages every account. Conversations and personal preferences are isolated by `X-Demo-User`. The example decodes percent escapes once: `Jane Doe` and `Jane%20Doe` identify the same user. Use `%25` for a literal percent sign; `+` stays a plus.
 
-- **Accounts** shows `AccountManager` for managing private, group and global logins. Reorder with the arrows to change priority.
-- **Models** shows `ModelCatalogView` for per-account model catalogs and refresh.
-- After signing in or returning to **Chat** / **Ask** from **Accounts** or **Models**, the app reloads route choices automatically (by changing the React `key`).
-- In **Chat** and **Ask**, `RoutePicker` shows only choices the server permits. Hidden demo models are excluded.
+In **Ask**, **Run task** and **Chat**, the model picker shows only choices the server permits. Hidden demo models are excluded.
 
 The demo account store, routing settings and conversations live in memory and are discarded on exit.
 

@@ -519,3 +519,39 @@ func TestRun_CountsDeniedToolCalls(t *testing.T) {
 		t.Errorf("denied run: success=%v denied=%d final=%q", res.Success, res.ToolsDenied, res.FinalMessage)
 	}
 }
+
+// A refused call recorded on the real CLI leaves the turn successful and counted.
+func TestRun_RecordedClaudeDenial(t *testing.T) {
+	req := Request{Profile: "claude_code", Command: "claude", Args: []string{"-p", promptInstruction, "--output-format", "json"}, Prompt: "go", Workspace: t.TempDir()}
+	res := runStreamed(t, req, streamFixture(t, "claude", "claude-2.1.348-denied.jsonl"), 0)
+	if !res.Success || res.ToolsDenied != 1 || res.ErrorKind != "" {
+		t.Errorf("denied run: success=%v denied=%d kind=%q", res.Success, res.ToolsDenied, res.ErrorKind)
+	}
+}
+
+// Recorded on agy 1.6.1 with a login the server refuses, in both output formats.
+func TestRun_RecordedAgyDeadLogin(t *testing.T) {
+	const stderr = `error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"`
+	for _, tt := range []struct {
+		name, fixture, stderr string
+		streamed              bool
+	}{
+		{"stream, stderr beside it", "agy-1.6.1-auth.jsonl", stderr, true},
+		{"single summary object on stdout", "agy-1.6.1-auth-summary.json", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: streamFixture(t, "agy", tt.fixture), Stderr: tt.stderr, ExitCode: 1}}}
+			req := Request{Profile: "antigravity", Command: "agy", Args: []string{"-p", promptInstruction, "--output-format", "json"}, Prompt: "go", Workspace: t.TempDir()}
+			if tt.streamed {
+				collect(&req)
+			}
+			res, err := (&Runner{Runtime: rt}).Run(context.Background(), req)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if res.Success || !res.AuthInvalidConfirmed || res.ErrorKind != ErrorKindAuth {
+				t.Errorf("success=%v confirmed=%v kind=%q, want a confirmed auth failure", res.Success, res.AuthInvalidConfirmed, res.ErrorKind)
+			}
+		})
+	}
+}

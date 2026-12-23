@@ -81,6 +81,67 @@ function fakeApi(list: Partial<AccountList> = {}) {
 }
 
 describe("<AccountManager>", () => {
+  it("can manage existing accounts without offering credentials, checks or loading a separate model catalog", async () => {
+    const { client, calls } = fakeApi();
+    render(<AccountManager client={client} hide={["login", "check", "catalog"]} />);
+    await screen.findByText("Work");
+    expect(screen.queryByRole("button", { name: /^(Add account|Re-login|Check)$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Refresh models/ })).toBeNull();
+    expect(calls.some((c) => c.path === "/models")).toBe(false);
+    expect(screen.getByRole("button", { name: "Move Work down" })).toBeTruthy();
+  });
+
+  it.each(["login", "check", "catalog"] as const)("hides only %s and fetches models only for a visible catalog", async (hidden) => {
+    const { client, calls } = fakeApi();
+    render(<AccountManager client={client} hide={[hidden]} />);
+    const work = within(await screen.findByRole("group", { name: "Actions for Work" }));
+    expect(Boolean(screen.queryByRole("button", { name: "Add account" }))).toBe(hidden !== "login");
+    expect(Boolean(work.queryByRole("button", { name: "Re-login" }))).toBe(hidden !== "login");
+    expect(Boolean(work.queryByRole("button", { name: "Check" }))).toBe(hidden !== "check");
+    expect(Boolean(screen.queryByRole("button", { name: "Refresh models for Work" }))).toBe(hidden !== "catalog");
+    expect(calls.some((c) => c.path === "/models")).toBe(hidden !== "catalog");
+    expect(work.getByRole("button", { name: "Delete" })).toBeTruthy();
+  });
+
+  it("moves focus and selection together, wrapping arrows across the available tabs", async () => {
+    const user = userEvent.setup();
+    const { client } = fakeApi();
+    render(<AccountManager client={client} />);
+    (await screen.findByRole("tab", { name: /My accounts/ })).focus();
+    for (const [key, name, account] of [
+      ["ArrowRight", /Groups/, "team"],
+      ["ArrowLeft", /My accounts/, "Work"],
+      ["ArrowLeft", /Global pool/, "pool"],
+      ["ArrowRight", /My accounts/, "Work"],
+      ["End", /Global pool/, "pool"],
+      ["Home", /My accounts/, "Work"],
+    ] as const) {
+      await user.keyboard(`{${key}}`);
+      const selected = screen.getByRole("tab", { name, selected: true });
+      expect(document.activeElement).toBe(selected);
+      expect(screen.getAllByRole("tab").filter((tab) => tab.tabIndex === 0)).toEqual([selected]);
+      expect(within(screen.getByRole("tabpanel", { name })).getByText(account)).toBeTruthy();
+    }
+  });
+
+  it.each(["Add account", "Re-login"])("discards an open %s form when login is hidden and re-enabled", async (action) => {
+    const user = userEvent.setup();
+    const { client } = fakeApi({ items: [mk({ id: "a1", label: "Work" })] });
+    const { rerender } = render(<AccountManager client={client} />);
+    const openKeyField = async () => {
+      await user.click(await screen.findByRole("button", { name: action }));
+      const form = within(screen.getByRole("form"));
+      await user.click(form.getByRole("radio", { name: "API key" }));
+      return form.getByLabelText<HTMLInputElement>("API key", { selector: "input[type=password]" });
+    };
+    await user.type(await openKeyField(), "draft-key");
+    rerender(<AccountManager client={client} hide={["login"]} />);
+    expect(screen.queryByRole("form")).toBeNull();
+    rerender(<AccountManager client={client} />);
+    expect(screen.queryByRole("form")).toBeNull();
+    expect((await openKeyField()).value).toBe("");
+  });
+
   it("sorts the user's accounts into tabs and shows state, countdown and only allowed actions", async () => {
     const user = userEvent.setup();
     const { client } = fakeApi();

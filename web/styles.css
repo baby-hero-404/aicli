@@ -1,0 +1,277 @@
+/* Opt in by importing @aicli/ui/styles.css and wrapping the components in .aicli-ui. */
+.aicli-ui {
+  color-scheme: light dark;
+  --surface: light-dark(#fff, #181922);
+  --surface-subtle: light-dark(#f7f8fc, #21222f);
+  --surface-user: light-dark(#f1efff, #2e2950);
+  --text: light-dark(#191b2d, #f4f4fc);
+  --text-muted: light-dark(#62697d, #a8afc5);
+  --border: light-dark(#e4e6ee, #303242);
+  --border-strong: light-dark(#d2d5e0, #45485e);
+  --accent: light-dark(#5945e5, #b4a7ff);
+  --accent-hover: light-dark(#4835ca, #c8beff);
+  --accent-text: light-dark(#fff, #19132f);
+  --success: light-dark(#08774e, #63dfb0);
+  --warning: light-dark(#98520b, #ffc678);
+  --danger: light-dark(#b5263a, #ff94a6);
+  --shadow-sm: 0 2px 4px rgb(34 32 66 / 4%);
+  --font-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  color: var(--text);
+  font: 0.9375rem/1.5 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  overflow-wrap: anywhere;
+  accent-color: var(--accent);
+
+  &[data-theme="light"] { color-scheme: light; }
+  &[data-theme="dark"] { color-scheme: dark; }
+
+  &, *, *::before, *::after { box-sizing: border-box; }
+  :where(button, input, select, textarea) { font: inherit; color: inherit; min-width: 0; }
+  :where(button, select, summary, input[type="checkbox"], input[type="radio"]) { cursor: pointer; }
+  :where(button, select, textarea, input:not([type="checkbox"], [type="radio"])) {
+    padding: .5rem .75rem;
+    border-radius: 9px;
+    border: 1px solid var(--border-strong);
+    background-color: var(--surface);
+    max-width: 100%;
+  }
+  :where(button, select) { font-size: .85rem; min-height: 2.25rem; }
+  :where(button) { font-weight: 550; }
+  :where(button:not(:disabled):hover, select:not(:disabled):hover) { background-color: var(--surface-subtle); border-color: var(--text-muted); }
+  :where(:disabled) { cursor: not-allowed; opacity: .56; }
+  :where(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+  :where(input, textarea, select):focus-visible { outline-offset: 1px; }
+  :where(input[type="checkbox"], input[type="radio"]) { width: 1rem; height: 1rem; flex-shrink: 0; margin: 0; }
+  :where(textarea) { resize: vertical; display: block; width: 100%; font-size: 1rem; font-weight: 400; line-height: 1.6; }
+  :where(summary) { min-height: 1.8rem; padding-block: .25rem; color: var(--text-muted); font-weight: 550; }
+  :where(summary:hover, a) { color: var(--accent); }
+  :where(code, pre) { font-family: var(--font-mono); }
+  :where(h2, h3) { margin: 0; letter-spacing: -.02em; font-weight: 650; }
+  :where(h2) { font-size: 1.125rem; }
+  :where(h3) { font-size: 1rem; }
+  :where(p) { margin: 0; }
+  :where(fieldset) { min-width: 0; margin: 0; padding: 1rem; border-radius: 10px; border: 1px solid var(--border); }
+  :where(legend) { padding-inline: .25rem; font-size: .875rem; font-weight: 600; }
+  :where(button[type="submit"], .aicli-list-controls > button, .aicli-accounts > .aicli-accounts-head > button) {
+    padding: .625rem 1.125rem;
+    color: var(--accent-text);
+    background: var(--accent);
+    border-color: transparent;
+    font-weight: 600;
+    box-shadow: var(--shadow-sm);
+  }
+  :where(button[type="submit"], .aicli-list-controls > button, .aicli-accounts > .aicli-accounts-head > button):hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: transparent;
+  }
+  :where(.aicli-ask, .aicli-accounts, .aicli-model-catalog, .aicli-settings, .aicli-list, .aicli-conversation) { min-width: 0; }
+  :where(.aicli-ask, .aicli-ask form, .aicli-accounts, .aicli-account, .aicli-account-form, .aicli-catalog-list, .aicli-model-catalog, .aicli-settings) {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+  :where(.aicli-ask form, .aicli-ask > .aicli-assistant, .aicli-account, .aicli-account-form, .aicli-settings, .aicli-conversation, .aicli-list) {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: var(--shadow-sm);
+    padding: clamp(1rem, 2vw, 1.5rem);
+  }
+  :where(.aicli-empty, .aicli-hint, .aicli-cancelled, .aicli-models-note, .aicli-models-reason, .aicli-status, .aicli-task) {
+    color: var(--text-muted);
+    font-size: .875rem;
+  }
+  .aicli-empty { padding: 1.5rem .5rem; text-align: center; }
+  .aicli-error, .aicli-failure {
+    padding: .75rem 1rem;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+    color: var(--danger);
+    font-size: .875rem;
+  }
+  :where(.aicli-status button, .aicli-ask .aicli-submit button[type="button"], .aicli-danger) { color: var(--danger); }
+  :where(.aicli-settings, .aicli-accounts, .aicli-model-catalog) > [role="status"] { color: var(--success); }
+  :where(.aicli-settings, .aicli-ask) > [role="status"]:empty { display: none; }
+
+  /* Prompts and model choices */
+  .aicli-prompt { display: grid; gap: .6rem; font-weight: 600; }
+  .aicli-prompt-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+  .aicli-prompt-heading button { padding: .25rem .5rem; min-height: 1.75rem; font-size: .8125rem; color: var(--accent); }
+  .aicli-routing { display: grid; gap: .875rem; min-width: 0; }
+  .aicli-levels { padding: 0; border: 0; min-width: 0; }
+  .aicli-levels legend { padding: 0 0 .625rem; font-size: .9375rem; }
+  .aicli-options { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: .625rem; }
+  .aicli-options label {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: .125rem .625rem;
+    padding: .875rem;
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    font-size: .9rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .aicli-options input { margin: 0; }
+  .aicli-options small { grid-column: 2; color: var(--text-muted); font-size: .8125rem; font-weight: 400; }
+  .aicli-options label:has(:enabled):hover { background: var(--surface-subtle); }
+  .aicli-options label:has(:checked) { color: var(--accent); border-color: var(--accent); background: var(--surface-user); }
+  .aicli-options label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .aicli-options label:has(:disabled) { cursor: not-allowed; }
+  .aicli-levels p { margin-top: .625rem; }
+  .aicli-ask .aicli-route-result {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: .375rem .875rem;
+    width: 100%;
+    margin: .375rem 0;
+    padding: .75rem;
+  }
+  .aicli-route-result dt { color: var(--text); font-weight: 600; }
+  .aicli-route-result dd { margin: 0; }
+  .aicli-prompt textarea { padding: .875rem 1rem; }
+  .aicli-task strong { color: var(--text); }
+  .aicli-picker {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    gap: .875rem;
+    font-size: .875rem;
+  }
+  .aicli-picker-field { display: flex; flex-direction: column; gap: .35rem; min-width: 0; font-size: .8125rem; font-weight: 550; color: var(--text-muted); }
+  .aicli-picker-field select { width: 100%; color: var(--text); font-weight: 450; text-overflow: ellipsis; }
+  .aicli-picker > :is(details, p) { grid-column: 1 / -1; }
+  .aicli-picker-fallbacks label, .aicli-account-actions label, .aicli-account-form fieldset label { display: inline-flex; align-items: center; gap: .5rem; }
+  .aicli-picker-fallbacks label { padding: .4rem 1rem .4rem 0; }
+  .aicli-submit { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+  .aicli-submit button { min-width: 5rem; }
+  .aicli-submit .aicli-hint { font-size: .8125rem; }
+
+  /* Conversation history, tool output and composer */
+  .aicli-list { overflow: auto; padding: 1rem; }
+  .aicli-list-controls, .aicli-list ul { display: flex; flex-direction: column; gap: .75rem; }
+  .aicli-list .aicli-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; border: 0; }
+  .aicli-list legend { padding: 0 0 .75rem; }
+  .aicli-list h2 { border-top: 1px solid var(--border); padding-block-start: 1rem; margin: 1.25rem 0 .5rem; font-size: .875rem; }
+  .aicli-list h2:first-child { border: 0; margin-top: 0; padding: 0; }
+  .aicli-list ul, .aicli-tools, .aicli-accounts ol, .aicli-catalog-list, .aicli-models-list { list-style: none; margin: 0; padding: 0; }
+  .aicli-list ul { gap: .25rem; }
+  .aicli-list li button { display: grid; gap: .125rem; width: 100%; text-align: start; border-color: transparent; }
+  .aicli-list li button[aria-current] { background: var(--surface-user); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+  .aicli-list > button { width: 100%; margin-top: .75rem; }
+  .aicli-list-profile, .aicli-list time { font-size: .75rem; color: var(--text-muted); font-weight: 450; }
+  .aicli-conversation { display: flex; flex-direction: column; gap: .75rem; min-height: 0; padding: 1rem; overflow: auto; }
+  .aicli-toolbar, .aicli-export, .aicli-status, .aicli-suggestions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+  .aicli-toolbar { padding-bottom: .875rem; border-bottom: 1px solid var(--border); }
+  .aicli-export { margin-inline-start: auto; }
+  .aicli-export button, .aicli-suggestions button { font-size: .78rem; padding: .375rem .625rem; min-height: 2rem; }
+  .aicli-messages { flex: 1 0 7rem; overflow: auto; scrollbar-gutter: stable; }
+  .aicli-messages:empty { flex-basis: 0; }
+  .aicli-turn, .aicli-assistant { display: flex; align-items: flex-start; flex-direction: column; gap: .55rem; }
+  .aicli-turn { padding: .375rem; margin: 0 auto; max-width: 52rem; }
+  .aicli-turn + .aicli-turn { margin-top: 1rem; }
+  .aicli-user, .aicli-assistant { font-size: 1rem; line-height: 1.6; max-width: 100%; }
+  .aicli-user { align-self: flex-end; max-width: 88%; padding: .75rem 1rem; background: var(--surface-user); border-radius: 14px 14px 3px; }
+  .aicli-author { display: block; font-size: .8rem; color: var(--accent); font-weight: 650; }
+  .aicli-user .aicli-author { color: var(--text-muted); }
+  .aicli-route, .aicli-usage, .aicli-conversation-profile, .aicli-tool { font: .8rem/1.55 var(--font-mono); color: var(--text-muted); }
+  .aicli-route, .aicli-conversation-profile { background: var(--surface-subtle); padding: .25rem .5rem; border-radius: 6px; }
+  .aicli-tools { max-width: 100%; }
+  .aicli-tool { padding: .65rem .875rem; border-inline-start: 3px solid var(--warning); background: var(--surface-subtle); border-radius: 5px; }
+  .aicli-tool + .aicli-tool { margin-top: .375rem; }
+  .aicli-tool-name { font-weight: 650; }
+  .aicli-tool[data-done="true"] { border-color: var(--success); }
+  .aicli-tool:is([data-error], [data-denied]) { border-color: var(--danger); color: var(--danger); }
+  .aicli-status { justify-content: space-between; }
+  .aicli-status:has(> span:empty:only-child) { display: none; }
+  .aicli-route-options { font-size: .85rem; }
+  .aicli-route-options > :not(summary), .aicli-switch { margin-top: .5rem; }
+  .aicli-switch { background: var(--surface-subtle); padding: .75rem; border-radius: 9px; }
+  .aicli-switch p { margin-block: .65rem; }
+  .aicli-switch button + button { margin-inline-start: .5rem; }
+  .aicli-input { display: grid; gap: .625rem; }
+  .aicli-input textarea { max-height: 12rem; min-height: 4rem; }
+  .aicli-suggestions { gap: .375rem; }
+  .aicli-suggestions button { color: var(--accent); font-family: var(--font-mono); }
+
+  /* Account access and model catalogs */
+  .aicli-accounts-head, .aicli-account-main, .aicli-account-actions, .aicli-account-form-actions, .aicli-models-head, .aicli-catalog-heading, .aicli-model-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+  }
+  .aicli-accounts-head { justify-content: space-between; gap: 1rem; }
+  .aicli-accounts-head > div { min-width: 0; }
+  .aicli-accounts [role="tablist"] { display: flex; gap: .25rem; flex-wrap: wrap; }
+  .aicli-accounts [role="tab"] { border-color: transparent; color: var(--text-muted); }
+  .aicli-accounts [aria-selected="true"] { background: var(--surface-user); color: var(--accent); }
+  .aicli-accounts-provider + .aicli-accounts-provider { margin-top: 1.75rem; }
+  .aicli-accounts-provider h2 { text-transform: capitalize; margin-bottom: .625rem; font-size: 1rem; }
+  .aicli-accounts ol { display: grid; gap: .75rem; }
+  .aicli-account-main code, .aicli-model-item code, .aicli-models-meta, .aicli-models-version { font: .8rem/1.5 var(--font-mono); color: var(--text-muted); }
+  .aicli-account-actions { font-size: .85rem; }
+  .aicli-account-actions :is(button, select) { padding: .4rem .625rem; }
+  .aicli-account-actions details { margin-inline: .25rem; }
+  .aicli-account-actions fieldset, .aicli-account-form fieldset { display: flex; flex-wrap: wrap; gap: 1rem; }
+  .aicli-account-form > label { display: grid; gap: .35rem; font-size: .875rem; }
+  .aicli-account-form textarea { min-height: 6rem; font-family: var(--font-mono); }
+  .aicli-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: .375rem;
+    background: var(--surface-subtle);
+    color: var(--text-muted);
+    padding: .18rem .55rem;
+    border-radius: 100px;
+    font-size: .75rem;
+    font-weight: 550;
+    max-width: 100%;
+  }
+  .aicli-badge[data-state="ok"] { color: var(--success); }
+  .aicli-badge:is([data-state="cooldown"], [data-state="busy"], [data-available="false"]) { color: var(--warning); }
+  .aicli-badge:is([data-state="auth_invalid"], [data-state="uncertain"], [data-state="corrupt"]) { color: var(--danger); }
+  .aicli-badge[data-simulated="true"] { color: var(--accent); }
+  .aicli-badge:is([data-state], [data-simulated], [data-available]) { background: color-mix(in srgb, currentColor 9%, var(--surface)); }
+  .aicli-badge[data-state]::before { content: ""; width: .4rem; height: .4rem; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+  .aicli-models { border-top: 1px solid var(--border); padding-top: .875rem; display: grid; gap: .625rem; }
+  .aicli-models-title, .aicli-model-name { font-size: .875rem; font-weight: 600; }
+  .aicli-models-refresh { margin-inline-start: auto; }
+  .aicli-models-list { display: grid; gap: .375rem; }
+  .aicli-model-item { background: var(--surface-subtle); padding: .75rem; border-radius: 9px; }
+  .aicli-model-item .aicli-badge { background-color: var(--surface); }
+  .aicli-models-weak { border: 1px dashed var(--border-strong); padding: .75rem; border-radius: 9px; }
+
+  /* Settings and other data tables */
+  :where(.aicli-settings table, .aicli-table) {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: start;
+    font-size: .875rem;
+    :where(th, td) { text-align: start; padding: .875rem; border-bottom: 1px solid var(--border); }
+    th { font-weight: 550; }
+    thead { color: var(--text-muted); background: var(--surface-subtle); }
+  }
+  .aicli-ask, .aicli-settings, .aicli-list { container-type: inline-size; }
+  .aicli-settings table { table-layout: fixed; }
+  .aicli-settings .aicli-badge { margin-inline-start: .5rem; }
+  .aicli-settings :is(input, select) { width: 100%; font-size: .875rem; }
+  .aicli-settings td button { display: block; margin-top: .4rem; min-height: 1.75rem; padding: .125rem .5rem; font-size: .75rem; }
+  .aicli-settings button[type="submit"] { margin-top: 1rem; }
+  .aicli-settings .aicli-hint { margin-bottom: 1rem; }
+  @container (max-width: 36rem) {
+    .aicli-options { grid-auto-flow: row; grid-template-columns: 1fr; gap: .375rem; }
+    .aicli-options label { padding: .625rem .75rem; min-height: 2.75rem; grid-template-columns: auto 1fr; }
+    .aicli-options small { display: none; }
+    .aicli-ask .aicli-route-result { grid-template-columns: 1fr; }
+    .aicli-ask .aicli-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .aicli-settings :is(table, thead, tbody, tr, th, td) { display: block; }
+    .aicli-settings thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .aicli-settings tr { padding-block: 1rem; border-bottom: 1px solid var(--border); }
+    .aicli-settings :is(td, th) { border: 0; padding: .25rem 0; }
+    .aicli-settings td:first-of-type::before { content: "In effect: "; color: var(--text-muted); }
+  }
+  @media (pointer: coarse) {
+    :where(button, select, summary, .aicli-suggestions button, .aicli-export button) { min-height: 44px; }
+    :where(select, input) { font-size: 1rem; }
+  }
+}

@@ -18,13 +18,10 @@ import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 * `conversationId` starts over with the new conversation. On a routed conversation it also shows the
 * route, lets a message choose another model or effort, and moves the conversation to another provider.
 */
-function Conversation({ conversationId, className }) {
-	return /* @__PURE__ */ jsx(ConversationView, {
-		conversationId,
-		...className ? { className } : {}
-	}, conversationId);
+function Conversation(props) {
+	return /* @__PURE__ */ jsx(ConversationView, { ...props }, props.conversationId);
 }
-function ConversationView({ conversationId, className }) {
+function ConversationView({ conversationId, suggestions, className }) {
 	const client = useClient();
 	const [events, setEvents] = useState([]);
 	const [connection, setConnection] = useState("connecting");
@@ -143,6 +140,10 @@ function ConversationView({ conversationId, className }) {
 					})
 				]
 			}),
+			canSend && turns.length === 0 && /* @__PURE__ */ jsx("p", {
+				className: "aicli-empty",
+				children: "Send a message to start this conversation."
+			}),
 			/* @__PURE__ */ jsx(MessageList, { turns }),
 			/* @__PURE__ */ jsx(TurnStatus, {
 				connection,
@@ -178,6 +179,7 @@ function ConversationView({ conversationId, className }) {
 			/* @__PURE__ */ jsx(MessageInput, {
 				onSend: send,
 				disabled: !canSend,
+				...suggestions ? { suggestions } : {},
 				...hint ? { hint } : {}
 			})
 		]

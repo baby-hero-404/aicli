@@ -73,7 +73,8 @@ aicli-auth encrypt
 ```
 
 - One account per login; one lease at a time on a file-based login (refresh tokens must not be used twice).
-- Login files: Codex `.codex/auth.json`, Claude `.claude/.credentials.json`, agy `.gemini/antigravity-cli/antigravity-oauth-token`.
+- Login files: Codex `.codex/auth.json`, Claude `.claude/.credentials.json`, agy `.gemini/antigravity-cli/antigravity-oauth-token`
+  (a login of agy 1.6.1 writes `antigravity-oauth-token-unified`; aicli reads either and prefers that one).
   A login kept only in an OS keyring (for example Claude on macOS) has no file and cannot be imported.
 - `aicli-run --resume` with a store needs the session's recorded owner; it will not continue another account's session.
 - Details: [accounts.md](accounts.md).

@@ -116,7 +116,11 @@ func (h *Handler) CompleteLogin(t ticket.Ticket, res capture.Result) error {
 	}
 	creds := account.Credentials{Files: map[string][]byte{}}
 	for _, f := range p.CredentialFiles {
-		if content, ok := res.Files[f]; ok && content != "" {
+		content := res.Files[p.CredentialAliases[f]]
+		if content == "" {
+			content = res.Files[f]
+		}
+		if content != "" {
 			creds.Files[f] = []byte(content)
 		}
 	}

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/baby-hero-404/aicli/account"
+	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 )
 
@@ -42,12 +43,12 @@ type credFile struct {
 	mode    fs.FileMode
 }
 
-// readCredentials reads exactly the listed files under home. Each must be a regular file that is
+// readCredentials reads the profile's login files under home, by their alias when there is one. Each must be a regular file that is
 // not a symlink. Error messages carry the path, never any content.
-func readCredentials(home string, rels []string) ([]credFile, error) {
-	out := make([]credFile, 0, len(rels))
-	for _, rel := range rels {
-		path := filepath.Join(home, filepath.FromSlash(rel))
+func readCredentials(home string, p profile.Profile) ([]credFile, error) {
+	out := make([]credFile, 0, len(p.CredentialFiles))
+	for _, rel := range p.CredentialFiles {
+		path := p.CredentialPath(home, rel)
 		st, err := os.Lstat(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):

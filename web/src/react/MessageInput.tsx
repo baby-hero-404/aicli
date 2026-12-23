@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { cls } from "./MessageList";
 
 export interface MessageInputProps {
@@ -9,11 +9,14 @@ export interface MessageInputProps {
   /** Why sending is unavailable, shown under the box. */
   hint?: string;
   maxLength?: number;
+  /** Shown only while the message box is empty and enabled. */
+  suggestions?: readonly string[];
   className?: string;
 }
 
 /** A message box. Enter inserts a line break; Ctrl/⌘+Enter or the button sends. */
-export function MessageInput({ onSend, disabled = false, hint, maxLength = 8000, className }: MessageInputProps) {
+export function MessageInput({ onSend, disabled = false, hint, maxLength = 8000, suggestions, className }: MessageInputProps) {
+  const input = useRef<HTMLTextAreaElement>(null);
   const [value, setValue] = useState("");
   const blank = value.trim() === "";
 
@@ -30,12 +33,34 @@ export function MessageInput({ onSend, disabled = false, hint, maxLength = 8000,
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void submit();
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void submit();
+    }
   }
 
   return (
     <form className={cls("aicli-input", className)} onSubmit={submit}>
+      {!disabled && !value && suggestions && suggestions.length > 0 && (
+        <div role="group" aria-label="Suggested messages" className="aicli-suggestions">
+          {Array.from(new Set(suggestions), (text) => (
+            <button
+              key={text}
+              type="button"
+              disabled={text.length > maxLength}
+              onClick={() => {
+                setValue(text);
+                input.current?.focus();
+              }}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+      )}
       <textarea
+        ref={input}
+        placeholder="Write a message…"
         aria-label="Message"
         value={value}
         maxLength={maxLength}
@@ -44,10 +69,12 @@ export function MessageInput({ onSend, disabled = false, hint, maxLength = 8000,
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={onKeyDown}
       />
-      <button type="submit" disabled={disabled || blank}>
-        Send
-      </button>
-      {hint && <p className="aicli-hint">{hint}</p>}
+      <div className="aicli-submit">
+        <span className="aicli-hint">{hint ?? "Ctrl / ⌘ + Enter to send"}</span>
+        <button type="submit" disabled={disabled || blank}>
+          Send
+        </button>
+      </div>
     </form>
   );
 }

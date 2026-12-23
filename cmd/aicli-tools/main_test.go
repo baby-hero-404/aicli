@@ -271,3 +271,20 @@ func TestMissingCommandIsAUsageError(t *testing.T) {
 		t.Errorf("err = %v, want a usage error (exit 2)", err)
 	}
 }
+
+// A login directory holding only the name agy 1.6.1 writes is a usable login, not a usage error.
+func TestVerifyNoTools_AntigravityNewLoginName(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("login"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	err := run(context.Background(), []string{"--root", t.TempDir(), "verify-notools", "--profile", "antigravity_notools", "--auth-dir", dir}, &b, noRuntime)
+	if errors.Is(err, errUsage) {
+		t.Errorf("err = %v, want the login to be read", err)
+	}
+}

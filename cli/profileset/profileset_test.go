@@ -1,7 +1,9 @@
 package profileset
 
 import (
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -322,5 +324,45 @@ func TestProfiles_LoginCommand(t *testing.T) {
 	}
 	if ag, _ := Lookup("antigravity"); len(ag.LoginCommand) != 0 {
 		t.Error("antigravity has no login aicli can drive")
+	}
+}
+
+// agy 1.6.1 writes a new login under a "-unified" name and still reads the old one, so a login
+// is read from either and kept under the name in CredentialFiles.
+func TestProfiles_AntigravityLoginNames(t *testing.T) {
+	const canonical = ".gemini/antigravity-cli/antigravity-oauth-token"
+	const unified = canonical + "-unified"
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"new name only", map[string]string{unified: "new"}, "new"},
+		{"old name only", map[string]string{canonical: "old"}, "old"},
+		{"both: the new one was written later", map[string]string{canonical: "old", unified: "new"}, "new"},
+	}
+	for _, ref := range []string{"antigravity", "antigravity_notools"} {
+		for _, tt := range tests {
+			t.Run(ref+"/"+tt.name, func(t *testing.T) {
+				dir := t.TempDir()
+				for rel, content := range tt.files {
+					file := filepath.Join(dir, filepath.FromSlash(rel))
+					if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p, _ := Lookup(ref)
+				got, err := p.ReadCredentials(dir)
+				if err != nil {
+					t.Fatalf("ReadCredentials: %v", err)
+				}
+				if len(got) != 1 || string(got[canonical]) != tt.want {
+					t.Errorf("files = %q, want only %s = %q", got, canonical, tt.want)
+				}
+			})
+		}
 	}
 }

@@ -8,11 +8,17 @@
   "engines": {
     "node": ">=22"
   },
-  "sideEffects": false,
+  "sideEffects": ["./styles.css"],
   "files": [
-    "dist"
+    "dist",
+    "styles.css",
+    "styles.css.d.ts"
   ],
   "exports": {
+    "./styles.css": {
+      "types": "./styles.css.d.ts",
+      "default": "./styles.css"
+    },
     "./client": {
       "types": "./dist/client/index.d.ts",
       "default": "./dist/client/index.js"

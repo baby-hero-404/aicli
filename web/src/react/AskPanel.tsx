@@ -1,12 +1,11 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
-import { ApiError, type AskResult, type RouteChoice } from "../client";
+import { useId, useRef, useState, type FormEvent } from "react";
+import { ApiError, type AskResult } from "../client";
 import { useClient } from "./AicliProvider";
 import { describeRequest } from "./describe";
 import { cls } from "./MessageList";
-import { describeRoute } from "./model";
-import { missingMessage, RoutePicker, useChoices } from "./RoutePicker";
+import { PromptRoute, usePromptRoute } from "./PromptRoute";
 
 /** Something the host lets users work on. */
 export interface TaskOption {
@@ -18,29 +17,48 @@ export interface TaskOption {
 export interface AskPanelProps {
   /** Tasks that a job may run on. Without any, the panel only answers prompts. */
   tasks?: readonly TaskOption[];
+  /** Pin the panel to one workspace job instead of offering the answer/task selector. */
+  task?: TaskOption;
+  /** An editable starter for an empty prompt. Using it does not submit. */
+  examplePrompt?: string;
   className?: string;
 }
 
 const pre = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
 
+function describeSelection({ provider, model, rawModel, tier, effort, rawEffort }: AskResult["requested"]) {
+  const name = model && rawModel && model !== rawModel ? `${model} (${rawModel})` : model || rawModel;
+  return [
+    provider && `Provider: ${provider}`,
+    name && `Model: ${name}`,
+    tier && `Quality: ${tier}`,
+    (effort || rawEffort) && `Effort: ${effort || rawEffort}`,
+  ].filter(Boolean).join(" · ") || "Automatic";
+}
+
 /** One prompt and its answer, without a conversation: a plain question, or a job on one of the host's tasks. */
-export function AskPanel({ tasks = [], className }: AskPanelProps) {
+export function AskPanel({ tasks = [], task: assigned, examplePrompt, className }: AskPanelProps) {
   const client = useClient();
+  const promptId = useId();
+  const input = useRef<HTMLTextAreaElement>(null);
   const [prompt, setPrompt] = useState("");
-  const [task, setTask] = useState("");
-  const choices = useChoices(task ? "jobs" : "ask");
-  const [choice, setChoice] = useState<RouteChoice>({});
+  const [selected, setSelected] = useState("");
+  const task = assigned?.key ?? selected;
+  const isJob = assigned !== undefined || task !== "";
+  const missingTask = isJob && !task;
+  const route = usePromptRoute(isJob ? "jobs" : "ask", !missingTask);
   const [result, setResult] = useState<AskResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const running = useRef<AbortController | null>(null);
+  const canSubmit = !working && prompt.trim() !== "" && !missingTask && route.ready;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (working || prompt.trim() === "") return;
-    const { selection, missing } = choices.resolve(choice);
-    if (missing.length > 0) {
-      setError(missingMessage(choices, missing));
+    if (!canSubmit) return;
+    const { selection, error: invalid } = route.resolve();
+    if (invalid) {
+      setError(invalid);
       return;
     }
     const ac = new AbortController();
@@ -49,9 +67,9 @@ export function AskPanel({ tasks = [], className }: AskPanelProps) {
     setError(null);
     setResult(null);
     try {
-      setResult(await (task ? client.run({ task, prompt, selection }, ac.signal) : client.ask({ prompt, selection }, ac.signal)));
+      setResult(await (isJob ? client.run({ task, prompt, selection }, ac.signal) : client.ask({ prompt, selection }, ac.signal)));
     } catch (err) {
-      if (err instanceof ApiError && err.code === "choice_expired") choices.reload();
+      if (err instanceof ApiError && err.code === "choice_expired") route.reload();
       setError(ac.signal.aborted ? "Cancelled." : describeRequest(err));
     } finally {
       setWorking(false);
@@ -59,12 +77,14 @@ export function AskPanel({ tasks = [], className }: AskPanelProps) {
   }
 
   return (
-    <section className={cls("aicli-ask", className)} aria-label="Ask">
+    <section className={cls("aicli-ask", className)} aria-label={isJob ? "Run task" : "Ask"}>
       <form onSubmit={(e) => void submit(e)}>
-        {tasks.length > 0 && (
+        {assigned ? (
+          <p className="aicli-task">Work on: <strong>{assigned.label}</strong></p>
+        ) : tasks.length > 0 && (
           <label className="aicli-picker-field">
             <span>Work on</span>
-            <select value={task} disabled={working} onChange={(e) => setTask(e.target.value)}>
+            <select value={task} disabled={working} onChange={(e) => setSelected(e.target.value)}>
               <option value="">Nothing, only answer</option>
               {tasks.map((t) => (
                 <option key={t.key} value={t.key}>
@@ -74,16 +94,44 @@ export function AskPanel({ tasks = [], className }: AskPanelProps) {
             </select>
           </label>
         )}
-        <RoutePicker choices={choices} value={choice} onChange={setChoice} disabled={working} />
-        <textarea aria-label="Prompt" rows={4} value={prompt} disabled={working} onChange={(e) => setPrompt(e.target.value)} />
-        <button type="submit" disabled={working || prompt.trim() === ""}>
-          {task ? "Run" : "Ask"}
-        </button>
-        {working && (
-          <button type="button" onClick={() => running.current?.abort()}>
-            Cancel
-          </button>
+        <div className="aicli-prompt">
+          <div className="aicli-prompt-heading">
+            <label htmlFor={promptId}>Prompt</label>
+            {examplePrompt && !prompt && (
+              <button type="button" onClick={() => { setPrompt(examplePrompt); input.current?.focus(); }}>Use example</button>
+            )}
+          </div>
+          <textarea
+            id={promptId}
+            ref={input}
+            rows={4}
+            value={prompt}
+            placeholder={isJob ? "Describe the task…" : "What would you like to know?"}
+            readOnly={working}
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }}
+          />
+        </div>
+        {missingTask ? (
+          <p role="alert" className="aicli-error">This workspace is missing its task key. The host must configure it before you can run a task.</p>
+        ) : (
+          <PromptRoute fields={route.fields} disabled={working} />
         )}
+        <div className="aicli-submit">
+          <span className="aicli-hint">Ctrl / ⌘ + Enter to {isJob ? "run" : "ask"}</span>
+          <button
+            type={working ? "button" : "submit"}
+            disabled={!working && !canSubmit}
+            onClick={working ? () => running.current?.abort() : undefined}
+          >
+            {working ? "Cancel" : isJob ? "Run" : "Ask"}
+          </button>
+        </div>
       </form>
       <p role="status">{working ? "Working…" : ""}</p>
       {error && (
@@ -93,8 +141,16 @@ export function AskPanel({ tasks = [], className }: AskPanelProps) {
       )}
       {result && (
         <div className="aicli-assistant">
+          <span className="aicli-author">Response</span>
           <p style={pre}>{result.text}</p>
-          <p className="aicli-route">{describeRoute(result.route)}</p>
+          <dl className="aicli-route aicli-route-result">
+            <dt>Requested</dt><dd>{describeSelection(result.requested)}</dd>
+            <dt>Used</dt><dd>{describeSelection(result.route)}</dd>
+          </dl>
+          <p className="aicli-usage">
+            {result.elapsedMs} ms · {result.dispatches} {result.dispatches === 1 ? "dispatch" : "dispatches"}
+            {result.usage && ` · ${result.usage.tokens} tokens`}
+          </p>
           {result.route.relaxed && result.route.relaxed.length > 0 && (
             <p className="aicli-hint">Your first choice could not serve this. Changed: {result.route.relaxed.join(", ")}.</p>
           )}

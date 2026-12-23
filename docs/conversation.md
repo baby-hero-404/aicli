@@ -190,7 +190,11 @@ export function Workspace({ id, setId }: { id?: string; setId: (id: string) => v
   `aicli-user`, `aicli-assistant`, `aicli-tools`, `aicli-input`, `aicli-status`, `aicli-export`,
   `aicli-list`, `aicli-error`, `aicli-hint`, `aicli-model-select`, `aicli-effort-select`,
   `aicli-accounts`, `aicli-account`, `aicli-badge`) and `data-status`/`data-state` attributes to
-  style against.
+  style against. For the example theme, import `@aicli/ui/styles.css` and wrap your components in
+  `<div className="aicli-ui">`. By default the theme follows the system; set `data-theme="light"`
+  or `data-theme="dark"` on the wrapper to override it. Importing the React components alone adds no CSS.
+- Pass `suggestions` to `Conversation` to offer editable message drafts. Selecting one does not send it.
+  `ConversationList` with `canCreate={false}` keeps history available without a new conversation form.
 - `ConversationList` reads `GET /profiles` and shows Model and Effort pickers for the chosen profile
   (Effort only when the CLI has levels). `AccountManager` (with `createAccountsClient`) manages the
   accounts of `transport/accountapi`; see [accounts.md](accounts.md).

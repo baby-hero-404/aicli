@@ -58,7 +58,7 @@ export function AccountModels({
       : null;
 
   return (
-    <div className={cls("aicli-models", className)} aria-label={`Models for ${accountName}`}>
+    <div className={cls("aicli-models", className)} role="group" aria-label={`Models for ${accountName}`}>
       <div className="aicli-models-head">
         <span className="aicli-models-title">Models</span>
         {isSimulated && (

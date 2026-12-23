@@ -30,6 +30,7 @@ export interface RoutePickerProps {
   disabled?: boolean;
   className?: string;
 }
+export declare function ChoiceStatus({ choices: { error, reload }, className }: Pick<RoutePickerProps, "choices" | "className">): import("react").JSX.Element;
 /**
  * Selects for quality, provider, model and effort. Each starts on Auto, which leaves the choice to the
  * settings. It only filters what the server offers: whether choices go together is the server's to say.

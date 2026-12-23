@@ -596,3 +596,28 @@ func TestTraceWriter_FallbackOnlyWhenNothingStreamed(t *testing.T) {
 		t.Errorf("trace = %q", b)
 	}
 }
+
+func TestRun_AntigravityNewLoginName(t *testing.T) {
+	const target = "/home/agent/.gemini/antigravity-cli/antigravity-oauth-token"
+	const login, refreshed = `{"token":"first-value-1111"}`, `{"token":"rotated-value-2222"}`
+	e := newEnv(t)
+	file := filepath.Join(e.home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(login), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.rt.Results = []*sandbox.CommandResult{{UpdatedCredentialFiles: map[string]string{target: refreshed}}}
+	e.run(context.Background(), "--profile", "antigravity", "--write-back", "--", "-p", "hi")
+	reqs := e.rt.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("runtime got %d requests, stderr: %s", len(reqs), e.stderr.String())
+	}
+	if got := reqs[0].CredentialFiles[target]; got != login {
+		t.Errorf("injected files = %v, want the login at %s", reqs[0].CredentialFiles, target)
+	}
+	if got, _ := os.ReadFile(file); string(got) != refreshed {
+		t.Errorf("write-back left the file it read as %q", got)
+	}
+}
