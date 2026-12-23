@@ -178,14 +178,14 @@ func (Adapter) Tool() toolchain.ToolSpec {
 	}
 }
 
-// Evidence implements cli.Evidencer: the runs of 2026-12-19 and 2026-12-20 (docs/agents.md and
-// docs/openspecs/aicli-v0.4/tasks.md), all with a file login. The text profile runs on the version it is
+// Evidence implements cli.Evidencer: the runs of 2026-12-19, 2026-12-20 and 2026-12-23 (docs/agents.md,
+// docs/openspecs/aicli-v0.4/tasks.md and evidence.md), all with a file login. The text profile runs on the version it is
 // pinned to alone, whatever else is recorded here.
 func (Adapter) Evidence(profileRef, version string) cli.Evidence {
 	switch {
 	case profileRef == "claude_code_notools" && (version == "2.1.348" || version == "2.1.353"):
 		return cli.Evidence{Text: true}
-	case profileRef == "claude_code" && version == "2.1.353":
+	case profileRef == "claude_code" && (version == "2.1.348" || version == "2.1.353"):
 		return cli.Evidence{Agent: true, Stream: true, Schema: true}
 	}
 	return cli.Evidence{}

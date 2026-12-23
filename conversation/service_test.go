@@ -1,9 +1,11 @@
 package conversation
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/baby-hero-404/aicli/internal/diag"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -491,6 +494,41 @@ func TestSendRunsATurnAndRecordsHistory(t *testing.T) {
 		t.Errorf("script was influenced by the resolver:\n%s", script)
 	}
 }
+
+func TestRecordsCarryTheAttributesOfTheRequest(t *testing.T) {
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	h := newHarness(t, scripted(out(t, "agy-1.4.8-tools.jsonl")), func(c *Config) {
+		c.Logger = slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return buf.Write(p)
+		}), nil))
+	})
+	c := h.create(alice)
+	ctx, cancel := context.WithCancel(diag.With(t.Context(), slog.String("request_id", "r1")))
+	if _, _, err := h.svc.Send(ctx, alice, c.ID, "hi", "m1"); err != nil {
+		t.Fatal(err)
+	}
+	cancel() // the request is over; its turn is not
+	h.settle(c.ID)
+	if err := h.svc.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, outcome := range []string{"outcome=started", "outcome=completed"} {
+		found := false
+		for line := range strings.Lines(buf.String()) {
+			found = found || strings.Contains(line, outcome) && strings.Contains(line, "request_id=r1")
+		}
+		if !found {
+			t.Errorf("no record with %s and the request ID in:\n%s", outcome, buf.String())
+		}
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 func TestSecondTurnResumesTheCLISession(t *testing.T) {
 	rt := scripted(out(t, "agy-1.4.8-basic.jsonl"), out(t, "agy-1.4.8-resume.jsonl"))
@@ -1141,7 +1179,7 @@ func TestLiveTurnStreamsToASubscriber(t *testing.T) {
 func TestWriterDropsEventsEmittedAfterClose(t *testing.T) {
 	h := newHarness(t, scripted())
 	c := h.create(alice)
-	w := h.svc.newWriter(c.ID, "turn-1")
+	w := h.svc.newWriter(t.Context(), c.ID, "turn-1")
 
 	w.emit(Event{Kind: stream.KindAssistantText, Text: "before"})
 	w.close()

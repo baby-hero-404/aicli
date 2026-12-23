@@ -38,6 +38,8 @@ export interface Account {
   state: AccountState;
   cooldownUntil?: string;
   canManage: boolean;
+  /** Whether the caller's own runs may use it; managing an account does not imply it. */
+  canUse: boolean;
   /** Owned by the caller. */
   mine: boolean;
   /** manage */

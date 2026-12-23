@@ -29,6 +29,7 @@ const deniedMarker = "user denied permission"
 type Decoder struct {
 	// MaxSummary caps Tool.Summary in bytes; zero means stream.DefaultMaxSummary.
 	MaxSummary int
+	failure    string
 }
 
 var _ stream.Decoder = (*Decoder)(nil)
@@ -76,6 +77,7 @@ func (e *toolError) UnmarshalJSON(b []byte) error {
 type result struct {
 	ConversationID string `json:"conversation_id"`
 	Status         string `json:"status"`
+	Error          string `json:"error"`
 	NumTurns       int    `json:"num_turns"`
 	Usage          *usage `json:"usage"`
 }
@@ -105,10 +107,19 @@ func (d *Decoder) Decode(raw []byte) ([]stream.Event, error) {
 		if l.Result == nil {
 			return nil, nil
 		}
+		if l.Result.Status != "SUCCESS" {
+			d.failure = l.Result.Status
+			if l.Result.Error != "" {
+				d.failure = "error: " + l.Result.Error // as agy prints it on stderr
+			}
+		}
 		return []stream.Event{finished(l.Result)}, nil
 	}
 	return nil, nil
 }
+
+// FailureDetail returns the vendor diagnostic for classification only.
+func (d *Decoder) FailureDetail() string { return d.failure }
 
 func (d *Decoder) step(s *stepUpdate) []stream.Event {
 	switch s.StepType {

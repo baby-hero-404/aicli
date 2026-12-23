@@ -25,9 +25,11 @@ export type { StreamOptions, StreamStatus } from "./events";
 export { selectKeys } from "./routing";
 export type {
   AskResult,
+  Attempt,
   Choice,
   ChoiceList,
   Distribution,
+  FallbackChoice,
   ModelChoice,
   ProviderChoice,
   Route,

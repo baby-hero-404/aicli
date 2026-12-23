@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ConversationEvent } from "../client";
-import { addEvent, buildTurns, failureMessage, runningTurn, sessionExpired } from "./model";
+import { addEvent, buildTurns, describeRoute, failureMessage, runningTurn, sessionExpired } from "./model";
 
 const ev = (seq: number, kind: ConversationEvent["kind"], extra: Partial<ConversationEvent> = {}): ConversationEvent => ({
   seq,
@@ -45,6 +45,22 @@ describe("buildTurns", () => {
     ]);
   });
 
+  it("starts a new paragraph after a tool, and only between texts", () => {
+    const tool = { tool: { name: "shell" } };
+    const turns = buildTurns([
+      ev(1, "tool.use", tool),
+      ev(2, "assistant.text", { text: "I will " }),
+      ev(3, "assistant.text", { text: "look." }),
+      ev(4, "tool.use", tool),
+      ev(5, "tool.result", tool),
+      ev(6, "tool.use", tool),
+      ev(7, "assistant.text", { text: "ok" }),
+      ev(8, "tool.use", tool),
+      ev(9, "turn.completed"),
+    ]);
+    expect(turns[0]?.assistant).toBe("I will look.\n\nok");
+  });
+
   it("keeps a running turn running and exposes it", () => {
     const turns = buildTurns([ev(1, "user.message", { text: "x" }), ev(2, "turn.started"), ev(3, "assistant.text", { text: "par" })]);
     expect(runningTurn(turns)?.assistant).toBe("par");
@@ -66,6 +82,14 @@ describe("buildTurns", () => {
       ev(2, "turn.failed", { meta: { failure: "quota_exceeded", retry_after_seconds: "7200" } }),
     ]);
     expect(t).toMatchObject({ status: "failed", failure: "quota_exceeded", retryAfterSeconds: 7200 });
+  });
+
+  it("takes the request ID from the message, so that a turn nobody finished has one too", () => {
+    const [t] = buildTurns([
+      ev(1, "user.message", { text: "x", meta: { request_id: "r1" } }),
+      ev(2, "turn.failed", { meta: { failure: "interrupted" } }),
+    ]);
+    expect(t).toMatchObject({ status: "failed", requestId: "r1" });
   });
 
   it("marks a tool result error and pairs results with the latest open call of that name", () => {
@@ -117,5 +141,14 @@ describe("failureMessage", () => {
     [undefined, undefined, /failed/i],
   ])("%s %s", (code, secs, pattern) => {
     expect(failureMessage(code, secs)).toMatch(pattern);
+  });
+});
+
+describe("describeRoute", () => {
+  it.each([
+    { name: "says nothing more when the CLI confirms the model", reportedModel: "atlas-v2", want: "claude · atlas (atlas-v2) · high" },
+    { name: "names the model the CLI reports instead", reportedModel: "atlas-mini", want: "claude · atlas (atlas-v2), answered by atlas-mini · high" },
+  ])("$name", ({ reportedModel, want }) => {
+    expect(describeRoute({ provider: "claude", model: "atlas", rawModel: "atlas-v2", rawEffort: "high", reportedModel })).toBe(want);
   });
 });

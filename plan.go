@@ -3,11 +3,13 @@ package aicli
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/discovery"
+	"github.com/baby-hero-404/aicli/internal/diag"
 	"github.com/baby-hero-404/aicli/internal/dispatch"
 	"github.com/baby-hero-404/aicli/routing"
 )
@@ -40,10 +42,20 @@ func (c *Client) plan(ctx context.Context, r planRequest) (dispatch.Call, routin
 	}
 	in := routing.Input{Selection: r.sel, Settings: settings.Effective, Permissions: who.perms, Need: r.need, Logins: logins, Rotation: &c.rotation}
 	plan, err := routing.New(in)
+	c.planned(ctx, plan, err)
 	if err != nil {
 		return dispatch.Call{}, routing.Plan{}, err
 	}
 	return c.call(who, plan), plan, nil
+}
+
+// planned logs what there was to choose from.
+func (c *Client) planned(ctx context.Context, plan routing.Plan, err error) {
+	attrs := []slog.Attr{slog.Int("candidates", len(plan.Candidates)), slog.Any("fallbacks", plan.Fallbacks), slog.Any("skipped", plan.Skipped)}
+	if err != nil {
+		attrs = []slog.Attr{slog.String("reason", string(routing.KindOf(err)))}
+	}
+	diag.Logger(ctx, c.cfg.Logger).LogAttrs(ctx, slog.LevelDebug, "routing: planned", attrs...)
 }
 
 func (c *Client) call(who caller, plan routing.Plan) dispatch.Call {

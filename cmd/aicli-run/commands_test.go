@@ -20,6 +20,7 @@ import (
 	modelstore "github.com/baby-hero-404/aicli/discovery/filestore"
 	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/run"
+	"github.com/baby-hero-404/aicli/run/stream"
 	"github.com/baby-hero-404/aicli/sandbox"
 	dockerrt "github.com/baby-hero-404/aicli/sandbox/docker"
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
@@ -132,6 +133,30 @@ func TestTerminalCommands(t *testing.T) {
 	h.want(exitUsageErr, "", "unknown command", "sing")
 }
 
+func TestTerminalListsTheAttemptsOfAFailedCall(t *testing.T) {
+	h := newHost(t, "true")
+	h.run("models", "refresh", "x")
+	h.run("models", "refresh", "c")
+	h.runner.Ask = func(run.OneShotRequest) *run.OneShotResult {
+		return &run.OneShotResult{ErrorKind: run.ErrorKindQuota}
+	}
+	h.want(exitRunFail, "", "quota_exhausted", "ask", "hi")
+	for _, want := range []string{"attempt 1: codex brook: quota_exhausted", "attempt 2: codex atlas: quota_exhausted", "attempt 3: claude atlas-v2: quota_exhausted"} {
+		if !strings.Contains(h.stderr, want) {
+			t.Errorf("no %q in\n%s", want, h.stderr)
+		}
+	}
+}
+
+func TestTerminalLogsAttemptsWithV(t *testing.T) {
+	h := newHost(t, "true")
+	h.run("models", "refresh", "x")
+	h.want(exitOK, "re: hi", "dispatch: attempt", "ask", "-v", "hi")
+	if h.want(exitOK, "re: hi", "", "ask", "hi"); strings.Contains(h.stderr, "dispatch: attempt") {
+		t.Errorf("logged without -v: %s", h.stderr)
+	}
+}
+
 func TestTerminalConversation(t *testing.T) {
 	h := newHost(t, "true")
 	h.run("models", "refresh", "x")
@@ -215,6 +240,29 @@ func TestTerminalSettings(t *testing.T) {
 	u.want(exitRunFail, "", "forbidden", "policy", "set", "tier=low")
 	u.want(exitRunFail, "", "forbidden", "models", "refresh", "x")
 	u.want(exitOK, "", "", "preferences", "set", "effort=low")
+}
+
+// What a CLI says before and after a tool are two messages.
+func TestTerminalSeparatesTextAroundATool(t *testing.T) {
+	h := newHost(t, "true")
+	h.run("models", "refresh", "x")
+	h.runner.Job = func(req run.Request) *run.Result {
+		tool := &stream.Tool{Name: "shell", Summary: "ls"}
+		for _, e := range []stream.Event{
+			{Kind: stream.KindToolUse, Tool: tool}, {Kind: stream.KindAssistantText, Text: "I will "}, {Kind: stream.KindAssistantText, Text: "look."},
+			{Kind: stream.KindToolUse, Tool: tool}, {Kind: stream.KindToolResult, Tool: tool}, {Kind: stream.KindToolUse, Tool: tool},
+			{Kind: stream.KindAssistantText, Text: "ok"}, {Kind: stream.KindToolUse, Tool: tool},
+		} {
+			req.OnEvent(e)
+		}
+		return &run.Result{Success: true, SessionID: "s", FinalMessage: "ok"}
+	}
+	_, id := h.run("conversation", "create", "--task", "repo")
+	id = strings.TrimSpace(id)
+	if code, out := h.run("conversation", "send", id, "one"); code != exitOK || out != "I will look.\n\nok\n" {
+		t.Errorf("exit %d, %q", code, out)
+	}
+	h.want(exitOK, `"text": "I will look.\n\nok"`, "", "conversation", "send", "--json", id, "two")
 }
 
 func TestReadConfig(t *testing.T) {

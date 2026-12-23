@@ -20,7 +20,7 @@ const providers: Provider[] = [
 ];
 
 const mk = (a: Partial<Account> & { id: string }): Account => ({
-  priority: 10, state: "ok", canManage: true, mine: true, provider: "cli:claude", scope: "private", ...a,
+  priority: 10, state: "ok", canManage: true, canUse: true, mine: true, provider: "cli:claude", scope: "private", ...a,
 });
 
 /** An account API in memory; `calls` records method, path and body. */
@@ -140,6 +140,20 @@ describe("<AccountManager>", () => {
     rerender(<AccountManager client={client} />);
     expect(screen.queryByRole("form")).toBeNull();
     expect((await openKeyField()).value).toBe("");
+  });
+
+  it("starts an empty form when Re-login moves to another account", async () => {
+    const user = userEvent.setup();
+    const { client } = fakeApi({ items: [mk({ id: "a1", label: "Work" }), mk({ id: "a2", label: "Home" })] });
+    render(<AccountManager client={client} />);
+    const openKeyField = async (name: string) => {
+      await user.click(within(await screen.findByRole("group", { name: `Actions for ${name}` })).getByRole("button", { name: "Re-login" }));
+      const form = within(screen.getByRole("form"));
+      await user.click(form.getByRole("radio", { name: "API key" }));
+      return form.getByLabelText<HTMLInputElement>("API key", { selector: "input[type=password]" });
+    };
+    await user.type(await openKeyField("Work"), "key-of-work");
+    expect((await openKeyField("Home")).value).toBe("");
   });
 
   it("sorts the user's accounts into tabs and shows state, countdown and only allowed actions", async () => {

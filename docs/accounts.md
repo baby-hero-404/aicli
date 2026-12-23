@@ -126,6 +126,7 @@ access fields:
 - `Subject.CanUse(a)`: may lease it. `IsAdmin` does **not** widen this: an administrator manages
   every account but does not spend another user's private quota.
 - `Subject.CanManage(a)`: may change, re-login, check or remove it: the owner, or an administrator.
+  It does not include using the account, so the account list reports `canUse` beside `canManage`.
 - `Policy{AllowUserPublish}`: when false (the default) only an administrator moves an account to
   `group` or `global`; when true a user may publish their own account, to groups they belong to.
   `Policy.CheckChange` enforces it, and a user's account always stays owned by that user.
@@ -169,10 +170,16 @@ new accounts and the per-profile `Models` (the same map as `conversation.Config.
 - Credentials are write-only: no response carries a login file or a key. Imported files are limited
   to the profile's `CredentialFiles`; an API key must be printable ASCII, at most 4096 bytes.
 - The handler checks `Origin` like `transport/httpapi` (`AllowedOrigins`, `AllowNoOrigin`) and caps
-  request bodies (`MaxBodyBytes`, 1 MiB).
+  request bodies (`MaxBodyBytes`, 1 MiB). Its answers and log records have
+  [request IDs](conversation.md#request-ids) in the same way.
 - A browser login is two pieces: `POST /login/ticket` here, and a `capture/wsgorilla.Handler` the
   host mounts with `OnComplete: api.CompleteLogin`, `Banner: api.LoginBanner` and the scope
   `accountapi.TicketScope`. `examples/go-server` mounts both under `/api/pool/`.
+- Give the terminal handler a `Logger` too. A login that fails gives one record, `login: failed`, with the
+  `request_id`, the cause and the `stage`: `ticket` (its store), `seed`, `collect` (the shell), `validate` (no
+  login in it, or no longer allowed), `store` or `acknowledge` (saved, but the client could not be told). A
+  failure to validate or store also names the `account_id`. The browser gets a fixed sentence and the
+  `requestId`, never the cause. A closed tab is `login: abandoned`.
 
 The React component `AccountManager` in `@aicli/ui/react` is a ready UI for this API (tabs for my,
 group and global accounts, plus other users' for an administrator; reorder, check, re-login, clear
@@ -180,6 +187,24 @@ cooldown, access and models). Create its client with `createAccountsClient` from
 Use `hide={["login", "check", "catalog"]}` to omit credential entry, login checks or the inline
 model catalog when those features are unavailable or shown separately. This only changes the UI;
 the server still enforces access.
+
+## Records of a login's state
+
+`Pool.Logger`, which `aicli.Config.Logger` sets, gets one record `account: state` per change, with
+`account_id`, `provider`, `lease_id` and the IDs of the call. `CheckRequest.Logger` does the same for a check.
+Without a logger nothing is written.
+
+| `state` | Level | Says |
+|---|---|---|
+| `cooldown` | warn | `scope` (`model` with the `model`, or `login`) and `until` |
+| `quarantined` | warn | `reason`: `auth_invalid` |
+| `uncertain` | warn | `reason`: `lease_lost`, or `not_stopped` (the CLI may still run) |
+| `uncertain` | error | `reason`: `refresh_not_stored`, with the store's `err`: the login was refreshed and the new one is lost |
+| `unknown` | error | `reason`: `not_released`, with the store's `err`: the outcome of the run was not recorded |
+| `refreshed` | info | the CLI renewed the login and it was stored |
+
+`account: waited` (info) says how long a call of `Pool.OneShot` or `Pool.Run` waited for a login that was
+busy (`lease_wait_ms`), and whether it got one (`leased`).
 
 ## Writing a `Store`
 

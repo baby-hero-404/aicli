@@ -56,12 +56,16 @@ function makeHttp(options) {
 async function readError(res) {
 	let code = "http_" + res.status;
 	let message = res.statusText || "request failed";
+	let requestId = res.headers.get("X-Request-ID") ?? void 0;
+	let attempts;
 	try {
 		const body = await res.json();
 		if (body.error?.code) code = body.error.code;
 		if (body.error?.message) message = body.error.message;
+		if (body.error?.requestId) requestId = body.error.requestId;
+		if (Array.isArray(body.attempts)) attempts = body.attempts;
 	} catch {}
 	const wait = Number(res.headers.get("Retry-After") ?? "");
-	return new ApiError(res.status, code, message, Number.isFinite(wait) && wait > 0 ? wait : void 0);
+	return new ApiError(res.status, code, message, Number.isFinite(wait) && wait > 0 ? wait : void 0, requestId, attempts);
 }
 export { makeHttp, readError };

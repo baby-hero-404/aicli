@@ -268,11 +268,14 @@ func TestListModelsNeedsEvidence(t *testing.T) {
 			}
 		})
 	}
-	// None of the real CLIs has a record yet.
-	for _, ref := range []string{"antigravity", "claude_code", "openai_codex"} {
-		e, err := (&Runner{}).ModelEvidence(ref, "0.177.3")
-		if err != nil || e.Safe || e.AliasOnly || len(e.Efforts)+len(e.Models) > 0 {
-			t.Errorf("%s: %+v, %v", ref, e, err)
+	// Of the real CLIs only this one version has a record.
+	for _, tt := range []struct {
+		ref, version string
+		safe         bool
+	}{{"openai_codex", "0.177.3", true}, {"openai_codex", "0.179.0", false}, {"antigravity", "1.6.1", false}, {"claude_code", "2.1.348", false}} {
+		e, err := (&Runner{}).ModelEvidence(tt.ref, tt.version)
+		if err != nil || e.Safe != tt.safe || e.AliasOnly || len(e.Efforts)+len(e.Models) > 0 {
+			t.Errorf("%s: %+v, %v", tt.ref, e, err)
 		}
 	}
 }

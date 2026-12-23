@@ -527,6 +527,10 @@ func TestRun_RecordedClaudeDenial(t *testing.T) {
 	if !res.Success || res.ToolsDenied != 1 || res.ErrorKind != "" {
 		t.Errorf("denied run: success=%v denied=%d kind=%q", res.Success, res.ToolsDenied, res.ErrorKind)
 	}
+	// The denial summary arrives with the result, after the answer: it must not erase it.
+	if !strings.Contains(res.FinalMessage, "refused.txt") {
+		t.Errorf("FinalMessage = %q, want the assistant's answer", res.FinalMessage)
+	}
 }
 
 // Recorded on agy 1.6.1 with a login the server refuses, in both output formats.
@@ -537,6 +541,7 @@ func TestRun_RecordedAgyDeadLogin(t *testing.T) {
 		streamed              bool
 	}{
 		{"stream, stderr beside it", "agy-1.6.1-auth.jsonl", stderr, true},
+		{"stream, the error on stdout only", "agy-1.6.1-auth.jsonl", "", true},
 		{"single summary object on stdout", "agy-1.6.1-auth-summary.json", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -553,5 +558,28 @@ func TestRun_RecordedAgyDeadLogin(t *testing.T) {
 				t.Errorf("success=%v confirmed=%v kind=%q, want a confirmed auth failure", res.Success, res.AuthInvalidConfirmed, res.ErrorKind)
 			}
 		})
+	}
+}
+
+// A recorded codex login whose refresh token the server refused: confirmed, so that a pool moves
+// to another login.
+func TestRun_RecordedCodexDeadLogin(t *testing.T) {
+	res := runStreamed(t, codexReq(t), streamFixture(t, "codex", "codex-0.177.3-auth.jsonl"), 1)
+	if res.Success || !res.AuthInvalidConfirmed || res.ErrorKind != ErrorKindAuth {
+		t.Errorf("success=%v confirmed=%v kind=%q, want a confirmed auth failure", res.Success, res.AuthInvalidConfirmed, res.ErrorKind)
+	}
+}
+
+// A plain-text run scans the reply too: quoting agy's error must not condemn a working login.
+func TestRun_AgyReplyQuotingTheError(t *testing.T) {
+	summary := `{"status":"SUCCESS","response":"It failed with: Eligibility check failed: Post x: oauth2: \"invalid_grant\""}`
+	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: summary}}}
+	req := Request{Profile: "antigravity", Command: "agy", Args: []string{"-p", promptInstruction, "--output-format", "json"}, Prompt: "go", Workspace: t.TempDir()}
+	res, err := (&Runner{Runtime: rt}).Run(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.Success || res.AuthInvalid {
+		t.Errorf("success=%v authInvalid=%v, want an ordinary success", res.Success, res.AuthInvalid)
 	}
 }

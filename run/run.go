@@ -164,6 +164,9 @@ type Request struct {
 	// after storing UpdatedCredentialFiles: until then the runtime may keep them, also in SessionDir.
 	LeaseID     string
 	LogsHostDir string
+	// LogFilePath is an absolute host path that stdout and stderr are appended to while the command
+	// runs. Credentials and secret-shaped strings are removed first; the file (mode 0600) still holds
+	// what the CLI said, so treat it as private. A failing disk never stops the run.
 	LogFilePath string
 	// LogWriter receives stdout and stderr as produced (see sandbox.CommandRequest.LogWriter).
 	// What it receives is raw: a caller that persists it must scrub it first.
@@ -178,6 +181,7 @@ const (
 	ErrorKindOutputLimit      ErrorKind = "output_limit"
 	ErrorKindIdleTimeout      ErrorKind = "idle_timeout"
 	ErrorKindLoop             ErrorKind = "loop"
+	ErrorKindOutOfMemory      ErrorKind = "out_of_memory"
 	ErrorKindAuth             ErrorKind = "auth"
 	ErrorKindQuota            ErrorKind = "quota"
 	ErrorKindAwaitingInput    ErrorKind = "awaiting_input"
@@ -190,7 +194,8 @@ const (
 // Result is the classified outcome of a run.
 type Result struct {
 	// Success is true only for a clean exit with none of the failure signals below.
-	Success  bool
+	Success bool
+	// ExitCode is -1 when it is not known, for example because the command never started.
 	ExitCode int
 	// Output is the combined stdout/stderr with secrets redacted and capture blocks removed.
 	Output string
@@ -221,7 +226,10 @@ type Result struct {
 	OutputTruncated     bool
 	OutputLimitExceeded bool
 
-	LoopKilled     bool
+	LoopKilled bool
+	// KillReason says why the command was stopped, as one of the sandbox.KillReason constants; empty
+	// when it ended by itself.
+	KillReason     string
 	IdleTimeoutHit bool
 	// QuotaExceeded means the credential hit a rate or usage limit (transient);
 	// QuotaCooldown is the parsed wait, when the CLI reported one.
@@ -240,8 +248,8 @@ type Result struct {
 	Files map[string]string
 	// UpdatedCredentialFiles holds credential files the CLI rewrote during the run (a refreshed
 	// token), keyed by path relative to HOME. Persist them or the next run replays a stale one.
-	// They are returned even beside an error (a cancelled run); the rest of the result then says
-	// nothing about the run.
+	// They are returned even beside an error (a cancelled run). The rest of the result then says only
+	// how the command ended (ExitCode, KillReason) and what it ran in, not what it did.
 	UpdatedCredentialFiles map[string]string
 	// SessionID is the CLI's own session/conversation ID as reported on the event stream. It
 	// is set when a decoder reports one. Treat it like a
@@ -255,8 +263,13 @@ type Result struct {
 	// new session's ID, which the caller should discard. Missing confirmation
 	// in a structured run also sets SessionMismatch.
 	SessionMismatch bool
-	// SkippedLines counts stdout lines the stream decoder could not parse or dropped for length.
-	SkippedLines int
+	// SkippedLines counts the stdout lines that gave no event for one of two reasons:
+	// UndecodableLines were not in the CLI's format, which may have changed, and OverlongLines were
+	// longer than stream.DefaultMaxLine.
+	SkippedLines, UndecodableLines, OverlongLines int
+	// LogIncomplete means that Request.LogFilePath could not be written in full, for example
+	// because the disk is full. It does not fail the run.
+	LogIncomplete bool
 	// Telemetry is set when the CLI reported usage.
 	Telemetry *Telemetry
 	// Image and NetworkMode are what the runtime reported it ran with (see
@@ -489,8 +502,9 @@ func (r *Runner) Check(ctx context.Context, req Request) (*CheckResult, error) {
 	out := &CheckResult{ExitCode: authRes.ExitCode, UpdatedCredentialFiles: relativeToHome(layout.Home, authRes.UpdatedCredentialFiles)}
 	if authRes.ExitCode != 0 {
 		// `agy models` and `codex login status` exit non-zero for a dead login. The same exit
-		// also covers a network fault, so only the vendor's own signature counts here.
-		if reg.DetectAuthInvalid(req.Profile, joinOutput(authRes.Stdout, authRes.Stderr)) == rules.AuthInvalidConfirmed {
+		// also covers a network fault, so only the vendor's own signature counts here. With a login in
+		// the environment the answer is not about it: `codex login status` ignores CODEX_API_KEY.
+		if len(req.CredentialEnv) == 0 && reg.DetectAuthInvalid(req.Profile, joinOutput(authRes.Stdout, authRes.Stderr)) == rules.AuthInvalidConfirmed {
 			out.AuthInvalid, out.AuthInvalidConfirmed = true, true
 		}
 		return out, nil
@@ -613,7 +627,7 @@ func (r *Runner) probeVersion(ctx context.Context, probe sandbox.CommandRequest,
 
 // Run executes the CLI and classifies the outcome. A non-nil error means the run could not be
 // carried out (bad request, sandbox failure); a CLI that ran and failed is reported in the Result.
-func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
+func (r *Runner) Run(ctx context.Context, req Request) (result *Result, _ error) {
 	if strings.TrimSpace(req.Command) == "" {
 		return nil, fmt.Errorf("%w: command is required", ErrInvalidRequest)
 	}
@@ -861,11 +875,23 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		TaskID: req.TaskID, LeaseID: req.LeaseID, Workspace: req.Workspace, Image: req.Image,
 		Command: command, Stdin: stdin, StateDir: hostState, Env: env, NetworkMode: req.NetworkMode,
 		Timeout: timeout, IdleTimeout: req.IdleTimeout, CredentialFiles: creds,
-		SessionMounts: mounts, ReadOnlyMounts: req.ReadOnlyMounts, LogsHostDir: req.LogsHostDir, LogFilePath: req.LogFilePath, LogWriter: req.LogWriter,
+		SessionMounts: mounts, ReadOnlyMounts: req.ReadOnlyMounts, LogsHostDir: req.LogsHostDir, LogWriter: req.LogWriter,
 		StdoutLog: req.StdoutLog, StderrLog: req.StderrLog,
 		ToolVersions: req.ToolVersions, Profile: registered, WorkDir: workDir,
 		CredentialEnv: req.CredentialEnv, CredentialProfile: req.Profile, MaxOutputBytes: req.MaxOutputBytes,
 		MaxCaptureBytes: captureLimit(req.MaxCaptureBytes), StructuredStdout: sink != nil,
+	}
+	if req.LogFilePath != "" {
+		log, err := openLogFile(req.LogFilePath, redactor, req.LogWriter)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if log.Close() != nil && result != nil {
+				result.LogIncomplete = true
+			}
+		}()
+		sreq.LogWriter = log
 	}
 	var lines *stream.LineWriter
 	if sink != nil {
@@ -876,7 +902,13 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		lines = stream.NewLineWriter(0, sink.line)
 		sreq.Output = lines
 	}
+	aliases := stagedAliases(sp.CredentialAliases, req.CredentialFiles)
+	if err := removeStagedLogins(req.SessionDir, aliases); err != nil {
+		return nil, err
+	}
 	out, err := r.Runtime.Run(ctx, sreq)
+	out, aerr := adoptLoginAliases(req.SessionDir, layout.Home, aliases, creds, out)
+	err = errors.Join(err, aerr)
 	// The runtime stages a login into the session mount and does not remove it; whatever the
 	// run's outcome, the token must not stay in a directory the caller keeps between turns. Only a
 	// file that may be the one copy of a login, or still in use, waits for the lease holder's Discard.
@@ -901,8 +933,12 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 		// The CLI may have redeemed its token before it was stopped, so the new one must reach the
 		// caller although the run failed.
 		var res *Result
-		if files := refreshedLogin(layout.Home, out); len(files) > 0 {
-			res = &Result{ErrorKind: ErrorKindError, Error: "the run did not complete", SafeError: "the run did not complete", UpdatedCredentialFiles: files}
+		if out != nil {
+			res = &Result{
+				ErrorKind: ErrorKindError, Error: "the run did not complete", SafeError: "the run did not complete",
+				ExitCode: out.ExitCode, KillReason: stopReason(out, err), UpdatedCredentialFiles: refreshedLogin(layout.Home, out),
+				Image: out.Image, NetworkMode: out.NetworkMode, ImageInfo: out.ImageInfo, ToolVersions: out.ToolVersions,
+			}
 		}
 		return res, fmt.Errorf("run: sandbox run failed: %w", err)
 	}
@@ -923,7 +959,8 @@ func (r *Runner) Run(ctx context.Context, req Request) (*Result, error) {
 	res.Image, res.NetworkMode, res.ImageInfo = out.Image, out.NetworkMode, out.ImageInfo
 	if sink != nil {
 		res.SessionID, res.ReportedModel = sink.sessionID, sink.model
-		res.SkippedLines = sink.skipped + lines.Dropped()
+		res.UndecodableLines, res.OverlongLines = sink.skipped, lines.Dropped()
+		res.SkippedLines = res.UndecodableLines + res.OverlongLines
 		if req.ResumeSessionID != "" && sink.sessionID == "" {
 			res.SessionMismatch = true
 			if !res.Success {
@@ -942,6 +979,19 @@ func refreshedLogin(home string, out *sandbox.CommandResult) map[string]string {
 		return nil
 	}
 	return relativeToHome(home, out.UpdatedCredentialFiles)
+}
+
+// stopReason says why a command was stopped that the runtime returned out and err for.
+func stopReason(out *sandbox.CommandResult, err error) string {
+	switch {
+	case out.KillReason != "":
+		return out.KillReason
+	case errors.Is(err, context.DeadlineExceeded):
+		return sandbox.KillReasonDeadline
+	case errors.Is(err, context.Canceled):
+		return sandbox.KillReasonCancelled
+	}
+	return ""
 }
 
 // notStopped returns err only when it says that the command may still be running.
@@ -981,8 +1031,15 @@ func classify(reg *cli.Registry, req Request, home string, out *sandbox.CommandR
 	if structured {
 		loopSource = out.Stderr
 	}
-	killed := DetectLoop(loopSource) || out.Killed
-	idle := out.Killed && out.KillReason == sandbox.KillReasonIdleTimeout
+	// The runtime knows why it stopped the command; the output is only searched when it did not.
+	reason := out.KillReason
+	if !out.Killed {
+		reason = ""
+		if DetectLoop(loopSource) {
+			reason = sandbox.KillReasonLoopDetected
+		}
+	}
+	killed := out.Killed || reason != ""
 	cleanSuccess := streamCompleted && !st.failed && st.skipped == 0 && out.ExitCode == 0 && !killed
 	diagnostics := combined
 	if structured {
@@ -1015,7 +1072,7 @@ func classify(reg *cli.Registry, req Request, home string, out *sandbox.CommandR
 		Output:   RedactSecrets(combined),
 		Command:  RedactSecrets(quotedCommand),
 
-		LoopKilled: killed, IdleTimeoutHit: idle,
+		KillReason: reason, LoopKilled: reason == sandbox.KillReasonLoopDetected, IdleTimeoutHit: reason == sandbox.KillReasonIdleTimeout,
 		QuotaExceeded: quota, QuotaCooldown: cooldown, QuotaScope: scope,
 		AuthInvalid: authInvalid, AuthInvalidConfirmed: confirmed,
 		AwaitingInput: awaiting, Files: files,
@@ -1037,10 +1094,14 @@ func classify(reg *cli.Registry, req Request, home string, out *sandbox.CommandR
 	switch {
 	case out.OutputLimitExceeded:
 		res.ErrorKind, res.Error = ErrorKindOutputLimit, "output exceeded the size limit; killed"
-	case idle:
+	case reason == sandbox.KillReasonIdleTimeout:
 		res.ErrorKind, res.Error = ErrorKindIdleTimeout, "no stdout/stderr activity within the idle timeout; killed as stalled"
-	case killed:
+	case reason == sandbox.KillReasonOOM:
+		res.ErrorKind, res.Error = ErrorKindOutOfMemory, "the sandbox ran out of memory; killed"
+	case reason == sandbox.KillReasonLoopDetected:
 		res.ErrorKind, res.Error = ErrorKindLoop, "repeated error output detected; killed as a stuck loop"
+	case killed:
+		res.ErrorKind, res.Error = ErrorKindError, "the runtime stopped the run"
 	case structured && st.forbiddenTool:
 		res.ErrorKind, res.Error = ErrorKindError, "the CLI used a tool in a no-tools run"
 	case confirmed:
@@ -1100,7 +1161,7 @@ func exitReason(code int) string {
 	case 130:
 		return " (terminated by SIGINT)"
 	case 137:
-		return " (killed, likely out of memory: SIGKILL)"
+		return " (killed by SIGKILL; it may have run out of memory)"
 	case 139:
 		return " (segmentation fault)"
 	case 143:
@@ -1238,6 +1299,77 @@ func (r *Runner) heldForLease(req Request, out *sandbox.CommandResult, err error
 	}
 	_, rerr := sandbox.ReclaimerOf(r.Runtime)
 	return rerr == nil
+}
+
+// stagedAliases returns, by alias, the login files of a run that its CLI may also keep under another
+// name. A name the caller staged itself is not an alias.
+func stagedAliases(aliases, files map[string]string) map[string]string {
+	out := map[string]string{}
+	for canonical, alias := range aliases {
+		_, staged := files[canonical]
+		if _, own := files[alias]; staged && !own {
+			out[alias] = canonical
+		}
+	}
+	return out
+}
+
+// adoptLoginAliases moves a login the CLI wrote under an alias in the session directory to the name it
+// was staged under, where Discard and removeStagedLogins look for it, and adds it to out's updated
+// files. The aliases were removed before the run, so one that is there is the CLI's latest login.
+// creds holds what was staged, by sandbox path; out may be nil.
+func adoptLoginAliases(dir, home string, aliases, creds map[string]string, out *sandbox.CommandResult) (*sandbox.CommandResult, error) {
+	if dir == "" || len(aliases) == 0 {
+		return out, nil
+	}
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return out, fmt.Errorf("run: open the session directory to read a refreshed login: %w", err)
+	}
+	defer root.Close()
+	var errs []error
+	for alias, canonical := range aliases {
+		content, err := takeLogin(root, filepath.FromSlash(alias), filepath.FromSlash(canonical))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("run: read back the login %s: %w", alias, err))
+			continue
+		}
+		target := home + "/" + canonical
+		if content == "" || content == creds[target] {
+			continue
+		}
+		if out == nil {
+			out = &sandbox.CommandResult{}
+		}
+		if out.UpdatedCredentialFiles == nil {
+			out.UpdatedCredentialFiles = map[string]string{}
+		}
+		out.UpdatedCredentialFiles[target] = content
+	}
+	return out, errors.Join(errs...)
+}
+
+// takeLogin returns the content of the regular file from and renames it to the name to. A missing
+// file gives ""; an empty one, or one that is not a regular file, is removed and gives "".
+func takeLogin(root *os.Root, from, to string) (string, error) {
+	info, err := root.Lstat(from)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return "", root.Remove(from)
+	}
+	b, err := root.ReadFile(from)
+	if err != nil {
+		return "", err
+	}
+	return string(b), root.Rename(from, to)
 }
 
 // removeStagedLogins deletes the login files the runtime staged into the session directory

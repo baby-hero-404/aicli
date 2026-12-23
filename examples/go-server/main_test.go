@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -496,6 +497,61 @@ func TestClientConversationDuplicateSwitchAndIsolation(t *testing.T) {
 	}
 	if conv.Route.Provider != "codex" {
 		t.Fatalf("route after switch = %+v, want codex", conv.Route)
+	}
+}
+
+func TestDemoCodexTurnsShowTheirOwnTokens(t *testing.T) {
+	_, api, _ := newDemoServer(t)
+	status, body := api.do(http.MethodGet, "/api/aicli/models?for=jobs", "alice", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET /models?for=jobs = %d %s", status, body)
+	}
+	var choices choiceListDTO
+	if err := json.Unmarshal(body, &choices); err != nil {
+		t.Fatal(err)
+	}
+	var codex string
+	for _, p := range choices.Providers {
+		if p.Name == "codex" {
+			codex = p.Key
+		}
+	}
+	status, body = api.do(http.MethodPost, "/api/aicli/conversations", "alice", `{"task":"workspace","selection":{"provider":"`+codex+`"}}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create = %d %s", status, body)
+	}
+	var conv struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(body, &conv); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"m1", "m2", "m3"} {
+		status, body = api.do(http.MethodPost, "/api/aicli/conversations/"+conv.ID+"/messages", "alice", `{"message":"hi","clientMessageId":"`+id+`"}`)
+		if status != http.StatusAccepted {
+			t.Fatalf("send %s = %d %s", id, status, body)
+		}
+		api.waitTurnDone("alice", conv.ID, i+1)
+	}
+
+	_, body = api.do(http.MethodGet, "/api/aicli/conversations/"+conv.ID+"/events?limit=500", "alice", "")
+	var page struct {
+		Items []struct {
+			Kind string            `json:"kind"`
+			Meta map[string]string `json:"meta"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range page.Items {
+		if e.Kind == "turn.completed" {
+			got = append(got, e.Meta["total_tokens"])
+		}
+	}
+	if want := []string{"20", "20", "20"}; !slices.Equal(got, want) {
+		t.Fatalf("tokens of the turns = %q, want %q", got, want)
 	}
 }
 

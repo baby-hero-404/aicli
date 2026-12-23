@@ -33,8 +33,12 @@ export interface ChoiceList {
   efforts: Choice[];
   models: Choice[];
   providers: ProviderChoice[];
-  /** What a request may ask to give up when its first choice cannot serve it. */
-  fallbacks: Choice[];
+  /** What a request may allow or forbid giving up when its first choice cannot serve it. */
+  fallbacks: FallbackChoice[];
+}
+/** `key` allows it for one request and `denyKey` forbids it; with neither the settings decide. */
+export interface FallbackChoice extends Choice {
+  denyKey: string;
 }
 /** Keys from a ChoiceList. What is left out is chosen by the settings. */
 export interface Selection {
@@ -43,6 +47,7 @@ export interface Selection {
   tier?: string;
   effort?: string;
   rawEffort?: string;
+  /** For each fallback its `key` or its `denyKey`. */
   fallbacks?: string[];
 }
 /** A choice by names, which stays meaningful when a new ChoiceList brings new keys. */
@@ -54,7 +59,8 @@ export interface RouteChoice {
   tier?: string;
   effort?: string;
   rawEffort?: string;
-  fallbacks?: string[];
+  /** By name: "provider", "model", "effort", "tier". One that is left out follows the settings. */
+  fallbacks?: Record<string, "allow" | "never">;
 }
 /** The keys for a choice, and the parts of it that the list no longer offers. Without a list that is every part. */
 export declare function selectKeys(list: ChoiceList | undefined, choice: RouteChoice): {
@@ -74,6 +80,15 @@ export interface Route {
   /** The choices that were given up, as the request allowed: "provider", "model", "effort", "tier". */
   relaxed?: string[];
 }
+/** One start of a CLI for a request. */
+export interface Attempt {
+  provider: string;
+  rawModel: string;
+  /** Why it failed, as an error kind; absent for an answer. */
+  reason?: string;
+  startedAt: string;
+  elapsedMs: number;
+}
 export interface AskResult {
   text: string;
   requested: {
@@ -85,6 +100,8 @@ export interface AskResult {
     rawEffort?: string;
   };
   route: Route;
+  /** What was tried, in order, and why the request moved on. */
+  attempts?: Attempt[];
   /** How many times a CLI was started for it. */
   dispatches: number;
   elapsedMs: number;

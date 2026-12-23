@@ -1,9 +1,7 @@
 package main
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,12 +84,6 @@ func credNames(creds []credFile) []string {
 		names[i] = c.rel
 	}
 	return names
-}
-
-func newTaskID() string {
-	var b [6]byte
-	_, _ = rand.Read(b[:])
-	return "aicli-run-" + hex.EncodeToString(b[:])
 }
 
 // scrubber removes the exact secret values of the login files from text, on top of the

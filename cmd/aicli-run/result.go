@@ -16,9 +16,10 @@ const resultSchemaVersion = 2
 
 // eventLog writes events.jsonl: one scrubbed normalized event per line.
 type eventLog struct {
-	mu sync.Mutex
-	f  *os.File
-	s  *scrubber
+	mu  sync.Mutex
+	f   *os.File
+	s   *scrubber
+	err error // the first failed write
 }
 
 func openEvents(path string, s *scrubber) (*eventLog, error) {
@@ -39,7 +40,16 @@ func (e *eventLog) Add(ev stream.Event) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	_, _ = e.f.WriteString(e.s.Scrub(string(b)) + "\n")
+	if _, err := e.f.WriteString(e.s.Scrub(string(b)) + "\n"); err != nil && e.err == nil {
+		e.err = err
+	}
+}
+
+// Finish says whether events are missing.
+func (e *eventLog) Finish() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.err
 }
 
 func (e *eventLog) Close() error {
@@ -56,6 +66,7 @@ type resultMount struct {
 // resultFile is run.json. It never holds credential content, only the names of the files read.
 type resultFile struct {
 	SchemaVersion        int               `json:"schema_version"`
+	RunID                string            `json:"run_id"`
 	Profile              string            `json:"profile"`
 	Argv                 []string          `json:"argv,omitempty"`
 	ErrorKind            string            `json:"error_kind"`
@@ -64,7 +75,10 @@ type resultFile struct {
 	Model                string            `json:"model"`
 	AccountID            string            `json:"account_id"`
 	ToolsDenied          int               `json:"tools_denied"`
-	SkippedLines         int               `json:"skipped_lines"`
+	SkippedLines         int               `json:"skipped_lines"`     // the sum of the next two
+	UndecodableLines     int               `json:"undecodable_lines"` // not in the CLI's format
+	OverlongLines        int               `json:"overlong_lines"`
+	LogIncomplete        bool              `json:"log_incomplete"` // a log or events.jsonl lacks output
 	Image                sandbox.ImageInfo `json:"image"`
 	NetworkMode          string            `json:"network_mode"`
 	EnvNames             []string          `json:"env_names"`
@@ -72,7 +86,8 @@ type resultFile struct {
 	ExecutedToolVersions map[string]string `json:"executed_tool_versions"`
 	Telemetry            *run.Telemetry    `json:"telemetry"`
 	Command              string            `json:"command,omitempty"`
-	ExitCode             int               `json:"exit_code"`
+	ExitCode             int               `json:"exit_code"`   // -1 when it is not known
+	KillReason           string            `json:"kill_reason"` // empty when the command ended by itself
 	Success              bool              `json:"success"`
 	Error                string            `json:"error,omitempty"`
 	QuotaExceeded        bool              `json:"quota_exceeded"`
@@ -108,6 +123,7 @@ type traceWriter struct {
 	s       *scrubber
 	pending []byte
 	wrote   bool
+	err     error // the first failed write
 }
 
 // traceHoldMax bounds how much of an unfinished line is held; traceHoldTail stays unwritten when
@@ -157,20 +173,23 @@ func (t *traceWriter) emit(b []byte) {
 		return
 	}
 	t.wrote = true
-	_, _ = t.f.WriteString(t.s.Scrub(string(b)))
+	if _, err := t.f.WriteString(t.s.Scrub(string(b))); err != nil && t.err == nil {
+		t.err = err
+	}
 }
 
 // Finish writes what is still held and, when nothing was streamed at all, the runner's own
-// (already redacted) output instead.
+// (already redacted) output instead. An error means that the file is incomplete.
 func (t *traceWriter) Finish(fallback string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.emit(t.pending)
 	t.pending = nil
-	if !t.wrote && fallback != "" {
-		if _, err := t.f.WriteString(t.s.Scrub(fallback)); err != nil {
-			return err
-		}
+	if !t.wrote {
+		t.emit([]byte(fallback))
+	}
+	if t.err != nil {
+		return t.err
 	}
 	return t.f.Sync()
 }

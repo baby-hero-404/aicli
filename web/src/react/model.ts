@@ -29,6 +29,8 @@ export interface TurnView {
   retryAfterSeconds?: number;
   /** The server's sentence about the failure. */
   reason?: string;
+  /** What the server logged the turn under. */
+  requestId?: string;
   usage?: TurnUsage;
   /** What answered, on a routed conversation. */
   route?: Route;
@@ -48,6 +50,7 @@ export function addEvent(events: ConversationEvent[], e: ConversationEvent): Con
 export function buildTurns(events: readonly ConversationEvent[]): TurnView[] {
   const turns: TurnView[] = [];
   const byId = new Map<string, TurnView>();
+  const afterTool = new Set<string>();
   for (const e of events) {
     if (!e.turnId) continue;
     let t = byId.get(e.turnId);
@@ -59,11 +62,15 @@ export function buildTurns(events: readonly ConversationEvent[]): TurnView[] {
     switch (e.kind) {
       case "user.message":
         t.user = e.text ?? "";
+        if (e.meta?.request_id) t.requestId = e.meta.request_id;
         break;
       case "assistant.text":
+        // What is said after a tool is another message than what was said before it.
+        if (afterTool.delete(e.turnId) && t.assistant) t.assistant += "\n\n";
         t.assistant += e.text ?? "";
         break;
       case "tool.use":
+        afterTool.add(e.turnId);
         t.tools.push({ name: e.tool?.name ?? "tool", ...(e.tool?.summary ? { summary: e.tool.summary } : {}), done: false });
         break;
       case "tool.result": {
@@ -177,9 +184,26 @@ export function failureMessage(code: string | undefined, retryAfterSeconds?: num
   }
 }
 
+/** Adds the ID that lets an operator find the request in the server's log. */
+export function withRequestId(text: string, requestId: string | undefined): string {
+  return requestId ? `${text} (Request ID: ${requestId})` : text;
+}
+
+/** The sentence for a failed turn. The request ID follows, unless the user is the one who can help. */
+export function turnFailure(t: TurnView): string {
+  const own = t.failure === "awaiting_input" || t.failure === "session_expired";
+  return withRequestId(failureMessage(t.failure, t.retryAfterSeconds), own ? undefined : t.requestId);
+}
+
+/** Adds the model the CLI said it ran to name, when that is not the one it was asked for. */
+export function withReported(name: string | undefined, rawModel?: string, reportedModel?: string): string | undefined {
+  return name && reportedModel && reportedModel !== rawModel ? `${name}, answered by ${reportedModel}` : name;
+}
+
 /** One line for a route: provider, model and effort. */
 export function describeRoute(r: Route): string {
-  return [r.provider, r.model && r.model !== r.rawModel ? `${r.model} (${r.rawModel})` : r.rawModel, r.effort || r.rawEffort]
+  const model = r.model && r.model !== r.rawModel ? `${r.model} (${r.rawModel})` : r.rawModel;
+  return [r.provider, withReported(model, r.rawModel, r.reportedModel), r.effort || r.rawEffort]
     .filter(Boolean)
     .join(" · ");
 }

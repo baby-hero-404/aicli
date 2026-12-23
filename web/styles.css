@@ -131,17 +131,17 @@
   .aicli-route-result dd { margin: 0; }
   .aicli-prompt textarea { padding: .875rem 1rem; }
   .aicli-task strong { color: var(--text); }
-  .aicli-picker {
+  .aicli-picker, .aicli-picker-fields {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
     gap: .875rem;
     font-size: .875rem;
   }
+  .aicli-picker-fields { margin-block: .5rem; }
   .aicli-picker-field { display: flex; flex-direction: column; gap: .35rem; min-width: 0; font-size: .8125rem; font-weight: 550; color: var(--text-muted); }
   .aicli-picker-field select { width: 100%; color: var(--text); font-weight: 450; text-overflow: ellipsis; }
   .aicli-picker > :is(details, p) { grid-column: 1 / -1; }
-  .aicli-picker-fallbacks label, .aicli-account-actions label, .aicli-account-form fieldset label { display: inline-flex; align-items: center; gap: .5rem; }
-  .aicli-picker-fallbacks label { padding: .4rem 1rem .4rem 0; }
+  .aicli-account-actions label, .aicli-account-form fieldset label { display: inline-flex; align-items: center; gap: .5rem; }
   .aicli-submit { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
   .aicli-submit button { min-width: 5rem; }
   .aicli-submit .aicli-hint { font-size: .8125rem; }
@@ -175,6 +175,8 @@
   .aicli-user .aicli-author { color: var(--text-muted); }
   .aicli-route, .aicli-usage, .aicli-conversation-profile, .aicli-tool { font: .8rem/1.55 var(--font-mono); color: var(--text-muted); }
   .aicli-route, .aicli-conversation-profile { background: var(--surface-subtle); padding: .25rem .5rem; border-radius: 6px; }
+  .aicli-attempts { font-size: .85rem; }
+  .aicli-attempts ol { margin: .25rem 0 0; padding-inline-start: 1.5rem; color: var(--text-muted); overflow-wrap: anywhere; }
   .aicli-tools { max-width: 100%; }
   .aicli-tool { padding: .65rem .875rem; border-inline-start: 3px solid var(--warning); background: var(--surface-subtle); border-radius: 5px; }
   .aicli-tool + .aicli-tool { margin-top: .375rem; }

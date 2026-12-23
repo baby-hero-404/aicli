@@ -297,6 +297,67 @@ func TestRun_RuntimeErrorKeepsPartialTrace(t *testing.T) {
 	}
 }
 
+// run.json never shows the exit code of a success for a command that did not end by itself.
+func TestRun_HowTheCommandEnded(t *testing.T) {
+	for name, tt := range map[string]struct {
+		result   *sandbox.CommandResult
+		err      error
+		exitCode int
+		reason   string
+		kind     string
+	}{
+		"deadline":            {&sandbox.CommandResult{ExitCode: 137}, context.DeadlineExceeded, 137, "deadline_exceeded", "timeout"},
+		"never started":       {nil, errors.New("no such image"), -1, "", "error"},
+		"deadline, no result": {nil, context.DeadlineExceeded, -1, "", "timeout"},
+		"out of memory":       {&sandbox.CommandResult{ExitCode: 137, Killed: true, KillReason: sandbox.KillReasonOOM}, nil, 137, "oom_killed", "out_of_memory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.rt.Err = tt.err
+			if tt.result != nil {
+				e.rt.Results = []*sandbox.CommandResult{tt.result}
+			}
+			if code := e.run(context.Background(), "--", "exec", "-"); code != exitRunFail {
+				t.Fatalf("exit = %d", code)
+			}
+			b, err := os.ReadFile(filepath.Join(e.out, resultName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				ExitCode   int    `json:"exit_code"`
+				KillReason string `json:"kill_reason"`
+				ErrorKind  string `json:"error_kind"`
+				Loop       bool   `json:"loop_killed"`
+				Success    bool   `json:"success"`
+			}
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Success || got.Loop || got.ExitCode != tt.exitCode || got.KillReason != tt.reason || got.ErrorKind != tt.kind {
+				t.Errorf("run.json = %+v, want %+v", got, tt)
+			}
+		})
+	}
+}
+
+// While a run goes on, and after one that was cut off, nothing pairs its logs with an older result.
+func TestRun_OldResultIsGoneBeforeTheRun(t *testing.T) {
+	e := newEnv(t)
+	if code := e.run(context.Background(), "--", "exec", "-"); code != exitOK {
+		t.Fatalf("exit = %d: %s", code, e.stderr.String())
+	}
+	e.rt.OnRun = func(sandbox.CommandRequest) {
+		if _, err := os.Stat(filepath.Join(e.out, resultName)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("run.json of the earlier run is still there: %v", err)
+		}
+	}
+	e.run(context.Background(), "--", "exec", "-")
+	if r := e.result(t); !r.Success {
+		t.Errorf("run.json = %+v", r)
+	}
+}
+
 func TestRun_Interrupt(t *testing.T) {
 	e := newEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -619,5 +680,36 @@ func TestRun_AntigravityNewLoginName(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(file); string(got) != refreshed {
 		t.Errorf("write-back left the file it read as %q", got)
+	}
+}
+
+// A login the CLI refreshes under the alias inside a session directory is written back to the
+// host and does not stay in the directory.
+func TestRun_AntigravityRefreshUnderTheNewNameInASession(t *testing.T) {
+	const login, refreshed = `{"token":"first-value-1111"}`, `{"token":"rotated-value-2222"}`
+	e := newEnv(t)
+	file := filepath.Join(e.home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(login), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session := filepath.Join(t.TempDir(), "session")
+	alias := filepath.Join(session, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")
+	e.rt.OnRun = func(sandbox.CommandRequest) {
+		if err := os.MkdirAll(filepath.Dir(alias), 0o755); err != nil {
+			t.Error(err)
+		}
+		if err := os.WriteFile(alias, []byte(refreshed), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	e.run(context.Background(), "--profile", "antigravity", "--session-dir", session, "--write-back", "--", "-p", "hi")
+	if _, err := os.Stat(alias); !os.IsNotExist(err) {
+		t.Errorf("the login is still in the session directory (err = %v), stderr: %s", err, e.stderr.String())
+	}
+	if got, _ := os.ReadFile(file); string(got) != refreshed {
+		t.Errorf("host login = %q, want the refreshed one", got)
 	}
 }

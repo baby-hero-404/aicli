@@ -16,6 +16,7 @@ import (
 	"github.com/baby-hero-404/aicli/aiclimock"
 	"github.com/baby-hero-404/aicli/routing"
 	"github.com/baby-hero-404/aicli/run"
+	"github.com/baby-hero-404/aicli/transport/internal/httpx"
 )
 
 type site struct {
@@ -75,7 +76,7 @@ func (s *site) call(user, method, path string, body, out any) (int, string) {
 // fails checks the error code of a call and its status.
 func (s *site) fails(user, method, path string, body any, want routing.Kind) {
 	s.Helper()
-	var e errorBody
+	var e httpx.ErrorBody
 	if status, _ := s.call(user, method, path, body, &e); e.Error.Code != string(want) || status != StatusOf(want) || e.Error.Message == "" {
 		s.Errorf("%s %s: %d %+v, want %s", method, path, status, e, want)
 	}

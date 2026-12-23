@@ -76,6 +76,8 @@ export interface RoutePickerProps {
 
 const AUTO = "";
 
+const FALLBACK_LABELS: Record<string, string> = { tier: "Lower quality when quota runs out", effort: "Less reasoning effort" };
+
 export function ChoiceStatus({ choices: { error, reload }, className }: Pick<RoutePickerProps, "choices" | "className">) {
   if (error) {
     return (
@@ -148,6 +150,7 @@ export function RoutePicker({ choices, value, onChange, provider, hide = [], exc
     </label>
   );
 
+  const fallbacksSet = Object.keys(value.fallbacks ?? {}).length;
   const exact = Boolean(value.model || value.rawModel);
   return (
     <fieldset className={cls("aicli-picker", className)}>
@@ -183,22 +186,30 @@ export function RoutePicker({ choices, value, onChange, provider, hide = [], exc
       {exact && !hide.includes("model") && <p className="aicli-hint">Set Model to Auto to choose a quality instead.</p>}
       {!hide.includes("fallbacks") && list.fallbacks.length > 0 && (
         <details className="aicli-picker-fallbacks">
-          <summary>Fallback options{value.fallbacks?.length ? ` (${value.fallbacks.length} selected)` : ""}</summary>
-          {list.fallbacks.map((f) => (
-            <label key={f.name}>
-              <input
-                type="checkbox"
-                disabled={disabled}
-                checked={value.fallbacks?.includes(f.name) ?? false}
-                onChange={(e) => {
-                  const rest = (value.fallbacks ?? []).filter((x) => x !== f.name);
-                  const fallbacks = e.target.checked ? [...rest, f.name] : rest;
-                  set({ ...value, fallbacks: fallbacks.length > 0 ? fallbacks : undefined });
-                }}
-              />
-              {f.name === "tier" ? "Allow lower quality when quota runs out" : f.name === "effort" ? "Allow less reasoning effort" : `Allow another ${f.name}`}
-            </label>
-          ))}
+          <summary>Fallback options{fallbacksSet > 0 ? ` (${fallbacksSet} set)` : ""}</summary>
+          <div className="aicli-picker-fields">
+            {list.fallbacks.map((f) => (
+              <label key={f.name} className="aicli-picker-field">
+                <span>{FALLBACK_LABELS[f.name] ?? `Another ${f.name}`}</span>
+                <select
+                  disabled={disabled}
+                  value={value.fallbacks?.[f.name] ?? AUTO}
+                  onChange={(e) => {
+                    const fallbacks = { ...value.fallbacks };
+                    const v = e.target.value;
+                    if (v === "allow" || v === "never") fallbacks[f.name] = v;
+                    else delete fallbacks[f.name];
+                    set({ ...value, fallbacks: Object.keys(fallbacks).length > 0 ? fallbacks : undefined });
+                  }}
+                >
+                  <option value={AUTO}>Default</option>
+                  <option value="allow">Allow</option>
+                  <option value="never">Never</option>
+                </select>
+              </label>
+            ))}
+          </div>
+          <p className="aicli-hint">What may change when your choice cannot serve the request. Default follows your saved settings.</p>
         </details>
       )}
       {(chosen ? [chosen] : providers).some((p) => p.stale) && <p className="aicli-hint">Some model lists are out of date.</p>}

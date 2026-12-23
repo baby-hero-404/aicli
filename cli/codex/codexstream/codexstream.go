@@ -85,6 +85,7 @@ func (d *Decoder) Decode(raw []byte) ([]stream.Event, error) {
 	case "turn.completed":
 		ev := stream.Event{Kind: stream.KindTurnCompleted, Meta: map[string]string{}}
 		if l.Usage != nil {
+			ev.Meta[stream.MetaUsageScope] = stream.UsageCumulative
 			ev.Meta["input_tokens"] = strconv.FormatInt(l.Usage.InputTokens, 10)
 			ev.Meta["output_tokens"] = strconv.FormatInt(l.Usage.OutputTokens, 10)
 			ev.Meta["total_tokens"] = strconv.FormatInt(l.Usage.InputTokens+l.Usage.OutputTokens, 10)

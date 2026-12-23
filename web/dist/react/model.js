@@ -12,6 +12,7 @@ function addEvent(events, e) {
 function buildTurns(events) {
 	const turns = [];
 	const byId = /* @__PURE__ */ new Map();
+	const afterTool = /* @__PURE__ */ new Set();
 	for (const e of events) {
 		if (!e.turnId) continue;
 		let t = byId.get(e.turnId);
@@ -28,11 +29,14 @@ function buildTurns(events) {
 		switch (e.kind) {
 			case "user.message":
 				t.user = e.text ?? "";
+				if (e.meta?.request_id) t.requestId = e.meta.request_id;
 				break;
 			case "assistant.text":
+				if (afterTool.delete(e.turnId) && t.assistant) t.assistant += "\n\n";
 				t.assistant += e.text ?? "";
 				break;
 			case "tool.use":
+				afterTool.add(e.turnId);
 				t.tools.push({
 					name: e.tool?.name ?? "tool",
 					...e.tool?.summary ? { summary: e.tool.summary } : {},
@@ -130,11 +134,25 @@ function failureMessage(code, retryAfterSeconds) {
 		default: return code && kindMessage(code) || "The run failed.";
 	}
 }
+/** Adds the ID that lets an operator find the request in the server's log. */
+function withRequestId(text, requestId) {
+	return requestId ? `${text} (Request ID: ${requestId})` : text;
+}
+/** The sentence for a failed turn. The request ID follows, unless the user is the one who can help. */
+function turnFailure(t) {
+	const own = t.failure === "awaiting_input" || t.failure === "session_expired";
+	return withRequestId(failureMessage(t.failure, t.retryAfterSeconds), own ? void 0 : t.requestId);
+}
+/** Adds the model the CLI said it ran to name, when that is not the one it was asked for. */
+function withReported(name, rawModel, reportedModel) {
+	return name && reportedModel && reportedModel !== rawModel ? `${name}, answered by ${reportedModel}` : name;
+}
 /** One line for a route: provider, model and effort. */
 function describeRoute(r) {
+	const model = r.model && r.model !== r.rawModel ? `${r.model} (${r.rawModel})` : r.rawModel;
 	return [
 		r.provider,
-		r.model && r.model !== r.rawModel ? `${r.model} (${r.rawModel})` : r.rawModel,
+		withReported(model, r.rawModel, r.reportedModel),
 		r.effort || r.rawEffort
 	].filter(Boolean).join(" · ");
 }
@@ -172,4 +190,4 @@ function formatDuration(seconds) {
 	if (seconds < 5400) return `${Math.round(seconds / 60)} minutes`;
 	return `${Math.round(seconds / 3600)} hours`;
 }
-export { addEvent, buildTurns, describeRoute, failureMessage, kindMessage, runningTurn, sessionExpired };
+export { addEvent, buildTurns, describeRoute, failureMessage, kindMessage, runningTurn, sessionExpired, turnFailure, withReported, withRequestId };

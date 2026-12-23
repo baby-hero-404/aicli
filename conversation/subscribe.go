@@ -56,7 +56,7 @@ func (s *Service) follow(ctx context.Context, p Principal, id string, last int64
 				if ctx.Err() != nil {
 					return false
 				}
-				s.log.Warn("conversation: subscribe: read events", "conversation_id", id, "err", err)
+				s.logger(ctx).Warn("conversation: subscribe: read events", "conversation_id", id, "err", err)
 				return true // try again on the next tick
 			}
 			for _, e := range evs {

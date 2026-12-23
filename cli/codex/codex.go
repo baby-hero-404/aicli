@@ -170,6 +170,9 @@ func (Adapter) DetectQuota(combined string, _ int) (bool, time.Duration) {
 }
 
 var authPatterns = []*regexp.Regexp{
+	// The server refused the refresh token (recorded on codex 0.177.3): the line on stderr, or the
+	// message of the failed turn. Anchored, because a plain-text run also scans the agent's reply.
+	regexp.MustCompile(`(?m)^(ERROR: |\{"message":")Your access token could not be refreshed\. Please log out and sign in again`),
 	regexp.MustCompile(`(?i)not logged in`),
 	regexp.MustCompile(`(?i)please run\s*['"]?codex login`),
 	regexp.MustCompile(`(?i)authentication required`),
@@ -180,14 +183,20 @@ var authPatterns = []*regexp.Regexp{
 // DetectAuthInvalid implements cli.AuthClassifier.
 func (Adapter) DetectAuthInvalid(window string) bool { return rules.MatchAny(authPatterns, window) }
 
-// ModelEvidence implements cli.ModelLister. No version is recorded yet: the app server gives no sign
-// of whether a list is the account's own or the one built into the binary.
-func (Adapter) ModelEvidence(string) cli.ModelEvidence { return cli.ModelEvidence{} }
+// modelsVersion is the one version whose model list was recorded with a real file login, on 2026-12-23
+// (docs/openspecs/aicli-v0.4/evidence.md).
+const modelsVersion = "0.177.3"
+
+// ModelEvidence implements cli.ModelLister. No effort level is recorded: what they change was not measured.
+func (Adapter) ModelEvidence(version string) cli.ModelEvidence {
+	return cli.ModelEvidence{Safe: version == modelsVersion}
+}
 
 // ModelProbe implements cli.ModelLister: `codex app-server`, asked for model/list. The no-tools
 // profile's private catalog is not passed, or codex would list that.
 func (Adapter) ModelProbe(version string, maxPages int) cli.ModelProbe {
-	return cli.ModelProbe{Args: codexmodels.Args(), Dialogue: codexmodels.New(version, maxPages, codexmodels.Signals{})}
+	signals := codexmodels.Signals{Live: version == modelsVersion}
+	return cli.ModelProbe{Args: codexmodels.Args(), Dialogue: codexmodels.New(version, maxPages, signals)}
 }
 
 // QuotaVerified implements cli.QuotaReader. No version is recorded yet: the reading was only seen
@@ -204,12 +213,15 @@ func (Adapter) Tool() toolchain.ToolSpec {
 	return toolchain.ToolSpec{Name: "codex", Binary: "codex", NPMPackage: "@openai/codex"}
 }
 
-// Evidence implements cli.Evidencer: the runs of 2026-12-19 (docs/agents.md), with a file login. The
-// text profile is pinned to 0.177.3, on which its canary check has not been run.
+// Evidence implements cli.Evidencer: the runs of 2026-12-19 on 0.179.0 (docs/agents.md) and of 2026-12-23
+// on 0.177.3 (docs/openspecs/aicli-v0.4/evidence.md), all with a file login. The text profile runs on the
+// version it is pinned to alone, whatever else is recorded here.
 func (Adapter) Evidence(profileRef, version string) cli.Evidence {
 	switch {
-	case profileRef == "openai_codex_notools" && version == "0.179.0":
+	case profileRef == "openai_codex_notools" && (version == "0.177.3" || version == "0.179.0"):
 		return cli.Evidence{Text: true}
+	case profileRef == "openai_codex" && version == "0.177.3":
+		return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true}
 	case profileRef == "openai_codex" && version == "0.179.0":
 		return cli.Evidence{Agent: true, Stream: true, Schema: true}
 	}

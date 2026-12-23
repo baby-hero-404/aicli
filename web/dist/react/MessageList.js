@@ -1,5 +1,5 @@
 "use client";
-import { describeRoute, failureMessage } from "./model.js";
+import { describeRoute, turnFailure } from "./model.js";
 import { useLayoutEffect, useRef } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 // src/react/MessageList.tsx
@@ -87,7 +87,7 @@ function MessageList({ turns, className }) {
 				t.status === "failed" && /* @__PURE__ */ jsx("p", {
 					role: "alert",
 					className: "aicli-failure",
-					children: failureMessage(t.failure, t.retryAfterSeconds)
+					children: turnFailure(t)
 				}),
 				t.status === "cancelled" && /* @__PURE__ */ jsx("p", {
 					className: "aicli-cancelled",

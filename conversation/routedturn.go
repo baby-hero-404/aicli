@@ -47,13 +47,14 @@ type routedTurn struct {
 	acted  bool
 }
 
-func (t *routedTurn) execute(ctx context.Context, usage *map[string]string) outcome {
+func (t *routedTurn) execute(ctx context.Context, usage *turnUsage) outcome {
 	s := t.s
 	s.stopSummary(t.c.ID) // it may hold the login
 	ctx, t.cancel = context.WithCancelCause(ctx)
 	defer t.cancel(nil)
 
 	res, at, err := t.start(ctx, usage)
+	usage.sessionID = sessionOf(res)
 	out := t.outcome(ctx, res, err)
 	if at.Login != (account.Login{}) && t.dir != "" {
 		out.route = turnRoute(at.Candidate, at.ReportedModel)
@@ -62,7 +63,7 @@ func (t *routedTurn) execute(ctx context.Context, usage *map[string]string) outc
 	return out
 }
 
-func (t *routedTurn) start(ctx context.Context, usage *map[string]string) (*run.Result, Attempt, error) {
+func (t *routedTurn) start(ctx context.Context, usage *turnUsage) (*run.Result, Attempt, error) {
 	base, err := t.s.workspace(ctx, t.p, t.c)
 	if err != nil {
 		return nil, Attempt{}, err
@@ -95,6 +96,7 @@ func (t *routedTurn) start(ctx context.Context, usage *map[string]string) (*run.
 		if err := t.prepare(ctx, c, a, &req); err != nil {
 			return run.Request{}, err
 		}
+		usage.resumed = req.ResumeSessionID != ""
 		return req, nil
 	})
 }
@@ -273,7 +275,7 @@ func (t *routedTurn) settle(ctx context.Context, completed, failedStart bool) {
 	defer t.mu.Unlock()
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), storeTimeout)
 	defer stop()
-	log := t.s.log.With("conversation_id", t.c.ID, "turn_id", t.turn.ID)
+	log := t.s.logger(ctx).With("conversation_id", t.c.ID, "turn_id", t.turn.ID)
 	if t.saveErr != nil {
 		// What is stored is what counts, not what could not be saved.
 		stored, err := t.s.routes.LoadRoute(ctx, t.c.ID)
@@ -329,7 +331,7 @@ func (t *routedTurn) outcome(ctx context.Context, res *run.Result, err error) ou
 	if err == nil {
 		return outcome{status: TurnCompleted, resumable: true}
 	}
-	t.s.log.Error("conversation: turn failed", "conversation_id", t.c.ID, "turn_id", t.turn.ID, "kind", string(routing.KindOf(err)))
+	t.s.logger(ctx).Error("conversation: turn failed", "conversation_id", t.c.ID, "turn_id", t.turn.ID, "kind", string(routing.KindOf(err)))
 	out := outcome{status: TurnFailed, failure: FailureCode(routing.KindOf(err)), reason: "the turn could not be carried out", resumable: true}
 	var known *routing.Error
 	if errors.As(err, &known) {

@@ -111,7 +111,9 @@ func (s *eventSink) push(ev stream.Event) {
 		s.failure = ev.Meta["status"]
 	case stream.KindToolUse, stream.KindToolResult:
 		s.toolSeen = true
-		s.final.Reset()
+		if !ev.Recap {
+			s.final.Reset()
+		}
 		if ev.Tool != nil && ev.Tool.Denied {
 			s.denied++
 		}

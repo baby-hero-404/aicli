@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/baby-hero-404/aicli"
@@ -54,9 +55,27 @@ func demoVersionOutput(cmd string) string {
 
 // demoRuntime replaces only the vendor process. The normal runner still builds
 // argv, stages the prompt and decodes native events for aicli.Client.
-type demoRuntime struct{ sandbox.StubRuntime }
+type demoRuntime struct {
+	sandbox.StubRuntime
+	mu    sync.Mutex
+	turns map[string]int // by session
+}
 
-func (demoRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox.CommandResult, error) {
+// turn returns how many turns a session has had, with the one that starts now.
+func (d *demoRuntime) turn(session string, resumed bool) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.turns == nil {
+		d.turns = map[string]int{}
+	}
+	if !resumed {
+		d.turns[session] = 0
+	}
+	d.turns[session]++
+	return d.turns[session]
+}
+
+func (d *demoRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox.CommandResult, error) {
 	if req.InternalProbe && len(req.Command) >= 2 && req.Command[len(req.Command)-1] == "--version" {
 		return &sandbox.CommandResult{Stdout: demoVersionOutput(req.Command[0]), NetworkMode: req.NetworkMode}, nil
 	}
@@ -98,7 +117,7 @@ func (demoRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbo
 	default:
 		answer += "Echo: " + prompt
 	}
-	lines := demoLines(req.Profile, id, answer, prompt)
+	lines := demoLines(req.Profile, id, answer, prompt, d.turn(id, resumed))
 	res := &sandbox.CommandResult{NetworkMode: sandbox.NetworkModeBridge}
 	var stdout strings.Builder
 	for i, line := range lines {
@@ -137,9 +156,13 @@ func (demoRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbo
 	return res, nil
 }
 
-func demoLines(ref, id, answer, scenario string) []string {
+// demoLines is the output of a CLI for the given turn of a session. Every turn costs 12 + 8 tokens; Codex
+// reports the running total of its session, the other two CLIs only the turn.
+func demoLines(ref, id, answer, scenario string, turn int) []string {
 	quote := func(s string) string { b, _ := json.Marshal(s); return string(b) }
-	usage := `{"input_tokens":12,"output_tokens":8,"total_tokens":20}`
+	usage := func(turns int) string {
+		return fmt.Sprintf(`{"input_tokens":%d,"output_tokens":%d,"total_tokens":%d}`, 12*turns, 8*turns, 20*turns)
+	}
 	tools := scenario == "/tools"
 	switch strings.TrimSuffix(ref, "_notools") {
 	case "openai_codex":
@@ -147,7 +170,7 @@ func demoLines(ref, id, answer, scenario string) []string {
 		if tools {
 			lines = append(lines, `{"type":"item.started","item":{"type":"command_execution","command":"ls"}}`, `{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"README.md","exit_code":0}}`)
 		}
-		return append(lines, `{"type":"item.completed","item":{"type":"agent_message","text":`+quote(answer)+`}}`, `{"type":"turn.completed","usage":`+usage+`}`)
+		return append(lines, `{"type":"item.completed","item":{"type":"agent_message","text":`+quote(answer)+`}}`, `{"type":"turn.completed","usage":`+usage(turn)+`}`)
 	case "claude_code":
 		lines := []string{`{"type":"system","subtype":"init","session_id":` + quote(id) + `}`}
 		if tools {
@@ -157,13 +180,13 @@ func demoLines(ref, id, answer, scenario string) []string {
 		if scenario == "/denied" {
 			denied = `[{"tool_name":"Read","tool_input":{"file":"private.txt"}}]`
 		}
-		return append(lines, `{"type":"assistant","message":{"content":[{"type":"text","text":`+quote(answer)+`}]}}`, `{"type":"result","subtype":"success","session_id":`+quote(id)+`,"permission_denials":`+denied+`,"usage":`+usage+`}`)
+		return append(lines, `{"type":"assistant","message":{"content":[{"type":"text","text":`+quote(answer)+`}]}}`, `{"type":"result","subtype":"success","session_id":`+quote(id)+`,"permission_denials":`+denied+`,"usage":`+usage(1)+`}`)
 	default:
 		lines := []string{`{"event":"init","conversation_id":` + quote(id) + `}`}
 		if tools {
 			lines = append(lines, `{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"Read"}}`, `{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"Read","tool_info":{"output":"README.md"}}}`)
 		}
-		return append(lines, `{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":`+quote(answer)+`}}`, `{"event":"result","result":{"status":"SUCCESS","conversation_id":`+quote(id)+`,"usage":`+usage+`}}`)
+		return append(lines, `{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":`+quote(answer)+`}}`, `{"event":"result","result":{"status":"SUCCESS","conversation_id":`+quote(id)+`,"usage":`+usage(1)+`}}`)
 	}
 }
 
@@ -198,13 +221,13 @@ func exampleChecks(ctx context.Context) []checkResult {
 	const key = "demo-opaque-credential"
 	text := func(s string) *sandbox.CommandResult { return &sandbox.CommandResult{Stdout: s} }
 	probe := text("codex-cli 0.177.3")
-	ok := text(strings.Join(demoLines("openai_codex", "demo", "Done "+key, ""), "\n"))
+	ok := text(strings.Join(demoLines("openai_codex", "demo", "Done "+key, "", 1), "\n"))
 	for _, tc := range []struct {
 		name, want string
 		result     *sandbox.CommandResult
 	}{
 		{"One-shot · model, schema & redaction", "redacted", ok},
-		{"No-tools · unexpected tool", "error", text(strings.Join(demoLines("openai_codex", "demo", "done", "/tools"), "\n"))},
+		{"No-tools · unexpected tool", "error", text(strings.Join(demoLines("openai_codex", "demo", "done", "/tools", 1), "\n"))},
 		{"Truncated stream", "error", text(`{"type":"turn.started"}`)},
 		{"Output limit", "error", &sandbox.CommandResult{Killed: true, OutputLimitExceeded: true, KillReason: sandbox.KillReasonOutputLimit}},
 		{"Idle watchdog", "timeout", &sandbox.CommandResult{Killed: true, KillReason: sandbox.KillReasonIdleTimeout}},
@@ -258,7 +281,7 @@ func rotationCheck(ctx context.Context) string {
 		claudeProbe,
 		{ExitCode: 1, Stderr: "usage limit reached"},
 		claudeProbe,
-		{Stdout: strings.Join(demoLines("claude_code", "demo", "ok", ""), "\n")},
+		{Stdout: strings.Join(demoLines("claude_code", "demo", "ok", "", 1), "\n")},
 	}}
 	var accounts []string
 	pool := account.Pool{Store: store, Runner: &run.Runner{Runtime: rt}, Targets: []account.Target{{Profile: ref}}, OnLease: func(l *account.Lease) { accounts = append(accounts, l.Account.ID) }}

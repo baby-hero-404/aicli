@@ -65,7 +65,7 @@ progress and diagnostics. With `--json`, read `stdout` line by line:
 - `item.completed` with `item.type == "agent_message"` carries assistant text;
   use the final completed `agent_message` of a successful turn rather than
   concatenating raw logs.
-- `turn.completed` (with token `usage`) or `turn.failed` / `error` terminates
+- `turn.completed` (with token `usage`, the running total of the thread, not of the turn) or `turn.failed` / `error` terminates
   the turn. **Require `turn.completed` alongside `exit 0`**: a stream that stops
   after `turn.started` is truncated and must be treated as a failure. Classify
   quota/auth errors from `turn.failed`, `error` events, or `stderr`, never by
@@ -91,7 +91,9 @@ must resume it.
 - **Version mismatch to watch:** [`docker/base/Dockerfile`](../../docker/base/Dockerfile)
   currently pins `@openai/codex@0.177.3`.
   - [`openai_codex`](../../profile/profile.go) defaults to
-    `codex exec --dangerously-bypass-approvals-and-sandbox …` (the container is the sandbox).
+    `codex exec --dangerously-bypass-approvals-and-sandbox --disable apps --disable plugins …`
+    (the container is the sandbox; apps connected to a ChatGPT account act outside it, and plugins are downloaded
+    without being asked for).
     `--full-auto` was removed from Codex (rejected by `0.179.0`). The adapter supports `Request.OnEvent` and `ResumeSessionID`.
   - [`aicli-run`](../aicli-run.md) overrides those arguments after `--` (for
     example `-- exec --sandbox read-only --json -`), injects `~/.codex/auth.json`

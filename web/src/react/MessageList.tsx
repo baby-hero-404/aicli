@@ -1,7 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
-import { describeRoute, failureMessage, type TurnUsage, type TurnView } from "./model";
+import { describeRoute, turnFailure, type TurnUsage, type TurnView } from "./model";
 
 const pre = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
 
@@ -64,7 +64,7 @@ export function MessageList({ turns, className }: { turns: readonly TurnView[]; 
           {t.status === "completed" && t.usage && <p className="aicli-usage">{formatUsage(t.usage)}</p>}
           {t.status === "failed" && (
             <p role="alert" className="aicli-failure">
-              {failureMessage(t.failure, t.retryAfterSeconds)}
+              {turnFailure(t)}
             </p>
           )}
           {t.status === "cancelled" && <p className="aicli-cancelled">Cancelled.</p>}

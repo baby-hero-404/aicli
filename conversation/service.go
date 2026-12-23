@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/internal/diag"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
 )
@@ -221,7 +222,7 @@ func (s *Service) authorize(ctx context.Context, p Principal, a Action, c *Conve
 	if c != nil {
 		convID = c.ID
 	}
-	s.audit(p, a, convID, "", "denied")
+	s.audit(ctx, p, a, convID, "", "denied")
 	if c != nil {
 		return ErrNotFound
 	}
@@ -233,7 +234,7 @@ func (s *Service) load(ctx context.Context, p Principal, id string, a Action) (C
 	c, err := s.cfg.Store.GetConversation(ctx, id)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			s.audit(p, a, id, "", "not_found")
+			s.audit(ctx, p, a, id, "", "not_found")
 			return Conversation{}, ErrNotFound
 		}
 		return Conversation{}, fmt.Errorf("conversation: load: %w", err)
@@ -244,9 +245,12 @@ func (s *Service) load(ctx context.Context, p Principal, id string, a Action) (C
 	return c, nil
 }
 
-func (s *Service) audit(p Principal, a Action, convID, turnID, outcome string) {
-	s.log.Info("conversation", "action", string(a), "principal", string(p),
-		"conversation_id", convID, "turn_id", turnID, "outcome", outcome)
+// logger returns the host's logger with the IDs that ctx carries, such as the request's.
+func (s *Service) logger(ctx context.Context) *slog.Logger { return diag.Logger(ctx, s.log) }
+
+func (s *Service) audit(ctx context.Context, p Principal, a Action, convID, turnID, outcome string, more ...any) {
+	s.logger(ctx).Info("conversation", append([]any{"action", string(a), "principal", string(p),
+		"conversation_id", convID, "turn_id", turnID, "outcome", outcome}, more...)...)
 }
 
 // Create starts a new, empty conversation with the CLI's default model and effort.
@@ -282,7 +286,7 @@ func (s *Service) CreateWith(ctx context.Context, p Principal, in CreateInput) (
 	if err := s.cfg.Store.CreateConversation(ctx, c); err != nil {
 		return Conversation{}, fmt.Errorf("conversation: create: %w", err)
 	}
-	s.audit(p, ActionCreate, c.ID, "", "ok")
+	s.audit(ctx, p, ActionCreate, c.ID, "", "ok")
 	return c, nil
 }
 
@@ -364,7 +368,7 @@ func (s *Service) SendWith(ctx context.Context, p Principal, id string, in SendI
 		effort = c.Effort
 	}
 	if err := s.reserve(p); err != nil {
-		s.audit(p, ActionSend, id, "", "too_many_turns")
+		s.audit(ctx, p, ActionSend, id, "", "too_many_turns")
 		return Turn{}, false, err
 	}
 	released := false
@@ -387,19 +391,19 @@ func (s *Service) SendWith(ctx context.Context, p Principal, id string, in SendI
 	case errors.Is(err, ErrDuplicate):
 		return t, true, nil
 	case errors.Is(err, ErrTurnInProgress):
-		s.audit(p, ActionSend, id, "", "turn_in_progress")
+		s.audit(ctx, p, ActionSend, id, "", "turn_in_progress")
 		return Turn{}, false, err
 	case err != nil:
 		return Turn{}, false, fmt.Errorf("conversation: claim turn: %w", err)
 	}
 
-	w := s.accept(t, message)
+	w := s.accept(ctx, t, message)
 	s.wg.Add(1)
 	released = true // runTurn releases the reservation
-	go s.runTurn(context.Background(), p, c, t, w, func(ctx context.Context, usage *map[string]string) outcome {
+	go s.runTurn(context.WithoutCancel(ctx), p, c, t, w, func(ctx context.Context, usage *turnUsage) outcome {
 		return s.execute(ctx, p, c, t, message, w, usage)
 	})
-	s.audit(p, ActionSend, id, t.ID, "started")
+	s.audit(ctx, p, ActionSend, id, t.ID, "started")
 	return t, false, nil
 }
 
@@ -418,9 +422,14 @@ func (s *Service) checkMessage(message, clientMessageID string) error {
 
 // accept starts the history of a claimed turn: the user's message is part of it from the moment the turn
 // exists.
-func (s *Service) accept(t Turn, message string) *writer {
-	w := s.newWriter(t.ConversationID, t.ID)
-	w.emit(Event{Kind: stream.KindUserMessage, Text: message})
+func (s *Service) accept(ctx context.Context, t Turn, message string) *writer {
+	w := s.newWriter(ctx, t.ConversationID, t.ID)
+	said := Event{Kind: stream.KindUserMessage, Text: message}
+	if id := diag.Value(ctx, "request_id"); id != "" {
+		// Stored now, so that a turn that is only recovered later can still be looked up.
+		said.Meta = map[string]string{"request_id": id}
+	}
+	w.emit(said)
 	w.emit(Event{Kind: stream.KindTurnStarted})
 	return w
 }
@@ -463,6 +472,6 @@ func (s *Service) Cancel(ctx context.Context, p Principal, id, turnID string) er
 	if cancel != nil {
 		cancel(errUserCancel)
 	}
-	s.audit(p, ActionCancel, id, turnID, "requested")
+	s.audit(ctx, p, ActionCancel, id, turnID, "requested")
 	return nil
 }

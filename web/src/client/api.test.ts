@@ -73,6 +73,27 @@ describe("createClient", () => {
     expect(err).toMatchObject({ status: 409, code: "turn_in_progress", message: "a turn is already running" });
   });
 
+  it.each([
+    ["the envelope", { error: { code: "internal", message: "x", requestId: "r1" } }, {}, "r1"],
+    ["the header", { error: { code: "internal", message: "x" } }, { "X-Request-ID": "r2" }, "r2"],
+    ["nowhere", { error: { code: "internal", message: "x" } }, {}, undefined],
+  ])("takes the request ID from %s", async (_, body, headers, want) => {
+    const { client } = setup(() => jsonResponse(body, 500, headers));
+    const err = await client.conversations.get("c1").catch((e: unknown) => e);
+    expect((err as ApiError).requestId).toBe(want);
+  });
+
+  it.each([
+    ["what was tried", [{ provider: "codex", rawModel: "brook", reason: "quota_exhausted", startedAt: "t", elapsedMs: 5 }], 1],
+    ["nothing", undefined, undefined],
+    ["nothing from a malformed list", "x", undefined],
+  ])("takes %s from the error body", async (_, attempts, want) => {
+    const { client } = setup(() => jsonResponse({ error: { code: "quota_exhausted", message: "x" }, attempts }, 429));
+    const err = (await client.ask({ prompt: "x" }).catch((e: unknown) => e)) as ApiError;
+    expect(err.code).toBe("quota_exhausted");
+    expect(err.attempts?.length).toBe(want);
+  });
+
   it("copes with an error response that is not JSON", async () => {
     const { client } = setup(() => new Response("<html>bad gateway</html>", { status: 502, statusText: "Bad Gateway" }));
     await expect(client.conversations.get("c1")).rejects.toMatchObject({ status: 502, code: "http_502" });

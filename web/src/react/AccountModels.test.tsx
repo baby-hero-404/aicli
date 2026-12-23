@@ -81,9 +81,9 @@ describe("<ModelCatalogView>", () => {
   it("lists only accounts with catalogs, refreshes one, and passes accessibility checks", async () => {
     const user = userEvent.setup();
     const accounts: Account[] = [
-      { id: "a1", label: "Alice Claude", provider: "cli:claude", scope: "private", priority: 10, state: "ok", canManage: true, mine: true },
-      { id: "pool", label: "Shared Pool", provider: "cli:codex", scope: "global", priority: 20, state: "ok", canManage: false, mine: false },
-      { id: "other", label: "Other Private", provider: "cli:claude", scope: "private", priority: 30, state: "ok", canManage: true, mine: false },
+      { id: "a1", label: "Alice Claude", provider: "cli:claude", scope: "private", priority: 10, state: "ok", canManage: true, canUse: true, mine: true },
+      { id: "pool", label: "Shared Pool", provider: "cli:codex", scope: "global", priority: 20, state: "ok", canManage: false, canUse: true, mine: false },
+      { id: "other", label: "Other Private", provider: "cli:claude", scope: "private", priority: 30, state: "ok", canManage: true, canUse: false, mine: false },
     ];
     const modelsRes: ModelCatalogList = {
       simulated: true,

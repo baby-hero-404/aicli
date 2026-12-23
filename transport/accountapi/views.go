@@ -52,6 +52,7 @@ type accountView struct {
 	State         string     `json:"state"`
 	CooldownUntil *time.Time `json:"cooldownUntil,omitempty"`
 	CanManage     bool       `json:"canManage"`
+	CanUse        bool       `json:"canUse"` // false for an account the caller only manages
 	Mine          bool       `json:"mine"`
 
 	Owner          string               `json:"owner,omitempty"`          // manage
@@ -65,7 +66,7 @@ func view(a account.Account, s account.Subject, now time.Time, kind string) acco
 	v := accountView{
 		ID: a.ID, Label: a.Label, Provider: a.Provider, Profile: a.Profile, Scope: string(a.EffectiveScope()),
 		Groups: slices.Clone(a.Groups), Priority: a.Priority, State: state(a, now),
-		CanManage: s.CanManage(a), Mine: a.Owner != "" && a.Owner == s.UserID,
+		CanManage: s.CanManage(a), CanUse: s.CanUse(a), Mine: a.Owner != "" && a.Owner == s.UserID,
 	}
 	if a.Corrupt {
 		return accountView{ID: a.ID, State: StateCorrupt, CanManage: s.IsAdmin}

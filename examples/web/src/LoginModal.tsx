@@ -66,11 +66,11 @@ export function LoginModal({ onClose, onSaved, preset }: LoginModalProps) {
       };
       ws.onmessage = (evt) => {
         try {
-          const frame = JSON.parse(String(evt.data)) as { type: string; data?: string; message?: string };
+          const frame = JSON.parse(String(evt.data)) as { type: string; data?: string; message?: string; requestId?: string };
           if (frame.type === "stdout" && frame.data) {
             setOutput((prev) => (prev + cleanAnsi(frame.data ?? "")).slice(-32000));
           } else if (frame.type === "error") {
-            setError(frame.message || "Login session failed.");
+            setError((frame.message || "Login session failed.") + (frame.requestId ? ` (Request ID: ${frame.requestId})` : ""));
             setStatus("error");
           } else if (frame.type === "exit") {
             setStatus("done");

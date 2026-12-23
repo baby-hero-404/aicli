@@ -10,7 +10,10 @@ import (
 // session is the JSON-RPC exchange with an app server, one question at a time.
 type session struct {
 	version string
-	nextID  int // of the answer that is awaited
+	nextID  int    // of the answer that is awaited
+	home    string // codex's state directory, once it introduced itself
+	// mayRefuse: the awaited answer may be an error, which receive then returns as null.
+	mayRefuse bool
 }
 
 type message struct {
@@ -48,6 +51,10 @@ func (s *session) receive(line []byte) (result json.RawMessage, first bool, repl
 	if json.Unmarshal(m.ID, &id) != nil || id != s.nextID {
 		return nil, false, nil, cli.ModelProbeFailure(cli.ModelProbeMalformed, "an answer to no question")
 	}
+	if s.mayRefuse && len(m.Error) > 0 {
+		s.nextID++
+		return json.RawMessage("null"), false, nil, nil
+	}
 	if len(m.Error) > 0 || len(m.Result) == 0 {
 		if strings.Contains(string(m.Error), "authentication required") {
 			return nil, false, nil, cli.ModelProbeFailure(cli.ModelProbeAuth, "the CLI says that nobody is signed in")
@@ -60,6 +67,7 @@ func (s *session) receive(line []byte) (result json.RawMessage, first bool, repl
 	}
 	var r struct {
 		UserAgent string `json:"userAgent"`
+		CodexHome string `json:"codexHome"`
 	}
 	if json.Unmarshal(m.Result, &r) != nil {
 		return nil, false, nil, cli.ModelProbeFailure(cli.ModelProbeMalformed, "bad initialize answer")
@@ -70,6 +78,7 @@ func (s *session) receive(line []byte) (result json.RawMessage, first bool, repl
 			return nil, false, nil, cli.ModelProbeFailure(cli.ModelProbeVersion, "another version answered")
 		}
 	}
+	s.home = r.CodexHome
 	return m.Result, true, nil, nil
 }
 

@@ -104,15 +104,19 @@ func (h *Handler) loginTicket(w http.ResponseWriter, r *http.Request, s account.
 
 // CompleteLogin stores the login a terminal session captured, for the account its ticket
 // names. Set it as wsgorilla.Handler.OnComplete (with ServerOnly). Only the profile's login
-// files are kept; a session that produced none stores nothing and fails.
+// files are kept; a session that produced none stores nothing and fails. An error is a
+// *capture.CompleteError.
 func (h *Handler) CompleteLogin(t ticket.Ticket, res capture.Result) error {
 	var in loginIntent
+	fail := func(stage string, err error) error {
+		return &capture.CompleteError{Stage: stage, AccountID: in.Account.ID, Err: err}
+	}
 	if err := json.Unmarshal([]byte(t.Value), &in); err != nil {
-		return fmt.Errorf("accountapi: ticket value: %w", err)
+		return fail(capture.StageValidate, fmt.Errorf("accountapi: ticket value: %w", err))
 	}
 	p, ok := h.profiles[in.Profile]
 	if !ok {
-		return fmt.Errorf("accountapi: profile %q is no longer offered", in.Profile)
+		return fail(capture.StageValidate, fmt.Errorf("accountapi: profile %q is no longer offered", in.Profile))
 	}
 	creds := account.Credentials{Files: map[string][]byte{}}
 	for _, f := range p.CredentialFiles {
@@ -125,7 +129,7 @@ func (h *Handler) CompleteLogin(t ticket.Ticket, res capture.Result) error {
 		}
 	}
 	if len(creds.Files) == 0 {
-		return errors.New("accountapi: the login session created no login files")
+		return fail(capture.StageValidate, errors.New("accountapi: the login session created no login files"))
 	}
 	s := account.Subject{UserID: t.Subject, Groups: in.Groups, IsAdmin: in.Admin}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -133,23 +137,23 @@ func (h *Handler) CompleteLogin(t ticket.Ticket, res capture.Result) error {
 	if in.Replace {
 		acc, _, err := h.cfg.Store.Get(ctx, in.Account.ID)
 		if err != nil {
-			return fmt.Errorf("accountapi: load %s: %w", in.Account.ID, err)
+			return fail(capture.StageStore, fmt.Errorf("accountapi: load %s: %w", in.Account.ID, err))
 		}
 		if !s.CanManage(acc) || acc.Provider != p.CredentialProvider {
-			return fmt.Errorf("accountapi: %s may no longer re-login %s", s.UserID, acc.ID)
+			return fail(capture.StageValidate, fmt.Errorf("accountapi: %s may no longer re-login %s", s.UserID, acc.ID))
 		}
 		if _, err := h.cfg.Store.Put(ctx, acc, &creds, account.PutReplace); err != nil {
-			return fmt.Errorf("accountapi: store the login of %s: %w", acc.ID, err)
+			return fail(capture.StageStore, fmt.Errorf("accountapi: store the login of %s: %w", acc.ID, err))
 		}
 		h.log.Info("accountapi: login replaced from a terminal", "account_id", acc.ID, "user", s.UserID)
 		return nil
 	}
 	acc := in.Account
 	if err := h.cfg.Policy.CheckChange(s, nil, acc); err != nil {
-		return fmt.Errorf("accountapi: %w", err)
+		return fail(capture.StageValidate, fmt.Errorf("accountapi: %w", err))
 	}
 	if _, err := h.cfg.Store.Put(ctx, acc, &creds, account.PutCreate); err != nil {
-		return fmt.Errorf("accountapi: store the login of %s: %w", acc.ID, err)
+		return fail(capture.StageStore, fmt.Errorf("accountapi: store the login of %s: %w", acc.ID, err))
 	}
 	h.log.Info("accountapi: account created from a terminal", "account_id", acc.ID, "user", s.UserID)
 	return nil

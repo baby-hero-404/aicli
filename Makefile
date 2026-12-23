@@ -68,7 +68,7 @@ example-build: tools web-example ## Build the Go server, UI and all three CLI co
 #              $(TRY_DIR), so the logins are still there next time; `make try-clean` deletes it.
 #              With the current pinned image: conversations run on providers listed in ROUTING
 #              (claude 2.1.348, codex 0.177.3; agy 1.6.1 has no recorded list yet); Ask supports
-#              Claude only (codex 0.177.3 and agy have no recorded no-tools check).
+#              Claude and Codex (agy has no tool-free mode).
 # Options: PORT=N; for `make try` also IMAGE=NAME (default: built from docker/base on first use),
 # ACCOUNT_STORE=DIR (for example ~/.aicli/v2/accounts, the accounts of aicli-auth) and
 # ROUTING=FILE (JSON with static_models and model_rules; default: examples/go-server/routing.example.json).

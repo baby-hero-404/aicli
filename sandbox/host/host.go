@@ -338,15 +338,16 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	stderr := watch.NewCapture(req.MaxCaptureBytes, req.MaxOutputBytes, func() { stop(sandbox.KillReasonOutputLimit) })
 	var stdoutW, stderrW io.Writer = stdout, stderr
 	if req.LogFilePath != "" {
-		if err := os.MkdirAll(filepath.Dir(req.LogFilePath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(req.LogFilePath), 0o700); err != nil {
 			return nil, fmt.Errorf("host: create run log dir: %w", err)
 		}
-		logFile, err := os.OpenFile(req.LogFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		logFile, err := os.OpenFile(req.LogFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("host: open run log file: %w", err)
 		}
 		defer logFile.Close()
-		stdoutW, stderrW = io.MultiWriter(stdout, logFile), io.MultiWriter(stderr, logFile)
+		fw := watch.NewSyncWriter(logFile) // a full disk must not end the copying
+		stdoutW, stderrW = io.MultiWriter(stdout, fw), io.MultiWriter(stderr, fw)
 	}
 	if req.LogWriter != nil {
 		lw := watch.NewSyncWriter(req.LogWriter)

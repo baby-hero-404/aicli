@@ -30,6 +30,8 @@ type fakeDaemon struct {
 	// refuse is how many stop and kill calls fail first; stopped runs when one succeeds.
 	refuse  int
 	stopped func()
+	// noStart fails the start call.
+	noStart bool
 }
 
 func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +57,8 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(http.StatusCreated, map[string]any{"Id": "c1"})
+	case strings.HasSuffix(p, "/start") && d.noStart:
+		reply(http.StatusInternalServerError, failed)
 	case strings.HasSuffix(p, "/start"):
 		if err := os.WriteFile(filepath.Join(d.source, "auth.json"), []byte("refreshed"), 0o600); err != nil {
 			d.t.Error(err)
@@ -199,5 +203,13 @@ func TestRun_UnreadableLoginIsKept(t *testing.T) {
 	d.stopped = func() { _ = os.Remove(filepath.Join(d.source, "auth.json")) }
 	if _, err, dirs := interruptedRun(t, d); errors.Is(err, sandbox.ErrNotStopped) || len(dirs) != 0 {
 		t.Errorf("deleted: err = %v, staged %v", err, dirs)
+	}
+}
+
+// Nobody knows how a command ended that may never have started: 137 would say it was killed.
+func TestRun_NoExitCodeWithoutAStart(t *testing.T) {
+	res, err, _ := interruptedRun(t, &fakeDaemon{noStart: true})
+	if err == nil || res == nil || res.ExitCode != -1 {
+		t.Errorf("result = %+v, %v, want exit code -1 beside the error", res, err)
 	}
 }

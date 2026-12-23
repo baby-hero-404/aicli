@@ -51,7 +51,7 @@ func (s *Service) transfer(ctx context.Context, c Conversation, r RouteState) (s
 		switch {
 		case err == nil:
 			if err := s.routes.SaveCheckpoint(ctx, c.ID, cp); err != nil && !errors.Is(err, ErrRouteChanged) {
-				s.log.Warn("conversation: save summary", "conversation_id", c.ID, "err", err)
+				s.logger(ctx).Warn("conversation: save summary", "conversation_id", c.ID, "err", err)
 			}
 		case ctx.Err() != nil:
 			return "", err
@@ -152,8 +152,13 @@ func (s *Service) exchanges(ctx context.Context, conversationID string) ([]Excha
 			case stream.KindUserMessage:
 				x.User += e.Text
 			case stream.KindAssistantText:
+				if x.afterTool && x.Assistant != "" {
+					x.Assistant += "\n\n" // another message than the one before the tool
+				}
+				x.afterTool = false
 				x.Assistant += e.Text
 			case stream.KindToolUse, stream.KindToolResult:
+				x.afterTool = x.afterTool || e.Kind == stream.KindToolUse
 				if t := s.routing.Transfer; t != nil && t.IncludeTools && e.Tool != nil {
 					x.Tools = append(x.Tools, strings.TrimSpace(e.Tool.Name+" "+e.Tool.Summary))
 				}
@@ -235,7 +240,7 @@ func (s *Service) summarizeLater(ctx context.Context, c Conversation) {
 		defer cancel()
 		defer context.AfterFunc(s.baseCtx, cancel)()
 		if err := s.checkpoint(ctx, c.ID); err != nil && ctx.Err() == nil {
-			s.log.Warn("conversation: no summary was made", "conversation_id", c.ID, "kind", string(routing.KindOf(err)))
+			s.logger(ctx).Warn("conversation: no summary was made", "conversation_id", c.ID, "kind", string(routing.KindOf(err)))
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()

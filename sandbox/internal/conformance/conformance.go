@@ -51,6 +51,7 @@ func Run(t *testing.T, rt sandbox.Runtime, opts Options) {
 		{"stdout and stderr writers receive one stream each", s.separateStreams},
 		{"environment reaches the process", s.environment},
 		{"live output and log file", s.liveOutputAndLogFile},
+		{"full log disk", s.fullLogDisk},
 		{"credential files are written back when changed", s.credentialWriteBack},
 		{"unchanged credential files are not reported", s.credentialUnchanged},
 		{"session mount persists what the process writes", s.sessionMount},
@@ -155,6 +156,27 @@ func (s *suite) liveOutputAndLogFile(t *testing.T) {
 	log, err := os.ReadFile(req.LogFilePath)
 	if err != nil || !strings.Contains(string(log), "to-out") || !strings.Contains(string(log), "to-err") {
 		t.Errorf("log file = %q, %v", log, err)
+	}
+	// It holds the raw output, so nobody else may read it.
+	for path, want := range map[string]os.FileMode{req.LogFilePath: 0o600, filepath.Dir(req.LogFilePath): 0o700} {
+		if info, err := os.Stat(path); err != nil {
+			t.Error(err)
+		} else if info.Mode().Perm() != want {
+			t.Errorf("%s has mode %v, want %v", path, info.Mode().Perm(), want)
+		}
+	}
+}
+
+// A full disk costs the log, not the output.
+func (s *suite) fullLogDisk(t *testing.T) {
+	const full = "/dev/full"
+	if _, err := os.Stat(full); err != nil {
+		t.Skip("no " + full)
+	}
+	req, _ := s.request(t, `echo one; sleep 1; echo two; echo err >&2`)
+	req.LogFilePath = full
+	if res := s.run(t, req); res.Stdout != "one\ntwo" || res.Stderr != "err" {
+		t.Errorf("stdout = %q, stderr = %q, want all of the output", res.Stdout, res.Stderr)
 	}
 }
 

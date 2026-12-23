@@ -1,8 +1,17 @@
 import { ApiError } from "../client/types.js";
-import { failureMessage, kindMessage } from "./model.js";
+import { failureMessage, kindMessage, withRequestId } from "./model.js";
 // src/react/describe.ts
-/** A user-facing sentence for an error; details of unexpected failures are not shown. */
+/**
+* A user-facing sentence for an error; details of unexpected failures are not shown. When the server or
+* its routing failed, the request ID follows, so that the user can pass it on.
+*/
 function describe(err) {
+	const text = sentence(err);
+	if (!(err instanceof ApiError)) return text;
+	const routing = err.code === "quota_exhausted" || kindMessage(err.code) !== void 0;
+	return err.status >= 500 || routing ? withRequestId(text, err.requestId) : text;
+}
+function sentence(err) {
 	if (err instanceof ApiError) switch (err.code) {
 		case "turn_in_progress": return "A message is already being processed. Wait for it to finish.";
 		case "rate_limited": return "You are sending too fast. Wait a moment and try again.";

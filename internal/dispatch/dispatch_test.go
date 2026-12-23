@@ -216,6 +216,18 @@ func TestQuotaMovesOn(t *testing.T) {
 	f.want("x/brook", "", err)
 }
 
+// When nothing is left to try, the route still says where the last attempt went.
+func TestExhaustedNamesTheLastAttempt(t *testing.T) {
+	f := newFixture(t, map[string]answer{"x/brook": quota, "c/spring": quota})
+	f.login("codex", "x", "brook:medium")
+	f.login("claude", "c", "spring:medium")
+	_, route, err := f.ask(t.Context())
+	f.want("x/brook c/spring", routing.KindQuotaExhausted, err)
+	if route.Dispatches != 2 || route.Candidate.Provider != "claude" || route.Login.AccountID != "c" {
+		t.Errorf("route = %+v, want the attempt on claude", route)
+	}
+}
+
 func TestQuotaScopeAndReset(t *testing.T) {
 	reset := start.Add(3 * time.Hour)
 	f := newFixture(t, map[string]answer{"x": func() (*run.OneShotResult, error) {

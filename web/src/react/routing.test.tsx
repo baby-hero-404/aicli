@@ -47,6 +47,79 @@ describe("<AskPanel>", () => {
     expect((await axe.run(container, { rules: { "color-contrast": { enabled: false } } })).violations).toEqual([]);
   });
 
+  it("shows the model that answered when the CLI reports another one", async () => {
+    const { user } = mount(<AskPanel />, { on: { "POST /ask": () => jsonResponse({ ...answer, route: { ...answer.route, reportedModel: "brook-mini" } }) } });
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "why?");
+    await user.click(button("Ask"));
+    await screen.findByText("Provider: codex · Model: brook, answered by brook-mini · Effort: low");
+  });
+
+  describe("what was tried", () => {
+    const quota = { provider: "codex", rawModel: "brook", reason: "quota_exhausted", startedAt: "2026-12-23T03:00:00Z", elapsedMs: 1240 };
+    const good = { provider: "claude", rawModel: "spring", startedAt: "2026-12-23T03:00:02Z", elapsedMs: 300 };
+    const ask = async (body: unknown, status = 200) => {
+      const view = mount(<AskPanel />, { on: { "POST /ask": () => jsonResponse(body, status) } });
+      await view.user.type(screen.getByRole("textbox", { name: "Prompt" }), "why?");
+      await view.user.click(button("Ask"));
+      return view;
+    };
+    const items = () => within(screen.getByRole("list", { name: "What was tried" })).getAllByRole("listitem").map((i) => i.textContent);
+
+    it("is listed with an answer that needed more than one start", async () => {
+      const { user, container } = await ask({ ...answer, dispatches: 2, attempts: [quota, good] });
+      await user.click(await screen.findByText("What was tried (2)"));
+      expect(items()).toEqual(["codex · brook: The AI usage quota is used up. (1.2 s)", "claude · spring: answered (0.3 s)"]);
+      expect((await axe.run(container, { rules: { "color-contrast": { enabled: false } } })).violations).toEqual([]);
+    });
+
+    it("is not worth a list when the first start answered", async () => {
+      await ask({ ...answer, attempts: [good] });
+      await screen.findByText("42");
+      expect(screen.queryByText(/What was tried/)).toBeNull();
+    });
+
+    it("is listed beside an error, even for one start, and goes away with the next prompt", async () => {
+      let status = 502;
+      const { user } = mount(<AskPanel />, {
+        on: {
+          "POST /ask": () =>
+            status === 200 ? jsonResponse(answer) : jsonResponse({ error: { code: "cli_failed", message: "x" }, attempts: [{ ...good, reason: "cli_failed" }] }, status),
+        },
+      });
+      await user.type(screen.getByRole("textbox", { name: "Prompt" }), "why?");
+      await user.click(button("Ask"));
+      expect(await alertText()).toBe("The AI tool failed. Its output is not shown here.");
+      await user.click(screen.getByText("What was tried (1)"));
+      expect(items()).toEqual(["claude · spring: The AI tool failed. Its output is not shown here. (0.3 s)"]);
+      status = 200;
+      await user.click(button("Ask"));
+      await screen.findByText("42");
+      expect(screen.queryByText(/What was tried/)).toBeNull();
+    });
+
+    it("is left out when no CLI was started", async () => {
+      await ask({ error: { code: "no_eligible_route", message: "x" } }, 404);
+      await screen.findByRole("alert");
+      expect(screen.queryByText(/What was tried/)).toBeNull();
+    });
+  });
+
+  it("answers instead of running a task that the host took away", async () => {
+    const on = { "POST /ask": () => jsonResponse(answer), "POST /run": () => jsonResponse(answer) };
+    const server = fakeServer({ on: { ...models, ...on } });
+    const client = createClient({ baseUrl: "/api", fetch: server.fetch });
+    const ui = (tasks: { key: string; label: string }[]) => <AicliProvider client={client}><AskPanel tasks={tasks} /></AicliProvider>;
+    const user = userEvent.setup();
+    const { rerender } = render(ui([{ key: "a", label: "A" }, { key: "b", label: "B" }]));
+    await user.selectOptions(select("Work on"), "b");
+    expect(button("Run")).toBeTruthy();
+    rerender(ui([{ key: "a", label: "A" }]));
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "go");
+    await user.click(button("Ask"));
+    await screen.findByText("42");
+    expect(server.callsTo("/ask")).toHaveLength(1);
+  });
+
   it("never offers Ask as a substitute for a workspace missing its key", async () => {
     const { server, user } = mount(<AskPanel task={{ key: "", label: "Workspace" }} />);
     const job = await screen.findByRole("region", { name: "Run task" });
@@ -104,7 +177,12 @@ describe("<AskPanel>", () => {
     await user.selectOptions(select("Model"), "brook");
     await user.selectOptions(select("Effort"), "raw:ultra");
     await user.click(screen.getByText("Fallback options"));
-    await user.click(screen.getByRole("checkbox", { name: "Allow another model" }));
+    expect(options("Another model")).toEqual(["Default", "Allow", "Never"]);
+    await user.selectOptions(select("Another model"), "Never");
+    await user.selectOptions(select("Another provider"), "Allow");
+    expect(screen.getByText("Fallback options (2 set)")).toBeTruthy();
+    await user.selectOptions(select("Another provider"), "Default");
+    expect(screen.getByText("Fallback options (1 set)")).toBeTruthy();
     expect(server.callsTo("/ask")).toHaveLength(0);
 
     await user.click(radio("Prompt only"));
@@ -122,7 +200,7 @@ describe("<AskPanel>", () => {
     expect(server.callsTo("/ask").map((c) => c.body)).toEqual([
       { prompt: text },
       { prompt: text, selection: { tier: "1:high" } },
-      { prompt: text, selection: { provider: "1:codex", model: "1:brook", rawEffort: "1:ultra", fallbacks: ["1:model"] } },
+      { prompt: text, selection: { provider: "1:codex", model: "1:brook", rawEffort: "1:ultra", fallbacks: ["1:no-model"] } },
     ]);
   });
 
@@ -160,7 +238,7 @@ describe("<AskPanel>", () => {
     expect(select("Model").value).toBe("atlas-v2");
     expect(options("Effort")).toEqual(["Auto", "high"]);
     await user.click(screen.getByText("Fallback options"));
-    await user.click(screen.getByRole("checkbox", { name: "Allow another provider" }));
+    await user.selectOptions(select("Another provider"), "Allow");
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "x");
     await user.click(button("Ask"));
     await screen.findByText("42");
@@ -238,6 +316,21 @@ describe("<AskPanel>", () => {
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "x");
     await user.click(button("Ask"));
     expect(await alertText()).toMatch(want);
+  });
+
+  it.each([
+    ["internal", 500, "The server had a problem. Try again in a moment. (Request ID: r1)"],
+    ["cli_failed", 502, "The AI tool failed. Its output is not shown here. (Request ID: r1)"],
+    ["quota_exhausted", 429, "The AI usage quota is used up. (Request ID: r1)"],
+    ["message_too_large", 413, "That message is too long."],
+    ["forbidden", 403, "You are not allowed to do this."],
+  ])("shows the request ID with %s only when it helps", async (code, status, want) => {
+    const { user } = mount(<AskPanel />, {
+      on: { "POST /ask": () => jsonResponse({ error: { code, message: "x", requestId: "r1" } }, status) },
+    });
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "x");
+    await user.click(button("Ask"));
+    expect(await alertText()).toBe(want);
   });
 
   it("uses only job choices and the assigned task when submitting a dedicated workspace prompt by keyboard", async () => {

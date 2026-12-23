@@ -1,3 +1,4 @@
+import type { Attempt } from "./routing";
 import { ApiError, type ClientOptions } from "./types";
 
 /** @internal The authenticated fetch and JSON helpers both API clients share. */
@@ -45,13 +46,17 @@ export function makeHttp(options: ClientOptions) {
 export async function readError(res: Response): Promise<ApiError> {
   let code = "http_" + res.status;
   let message = res.statusText || "request failed";
+  let requestId = res.headers.get("X-Request-ID") ?? undefined;
+  let attempts: Attempt[] | undefined;
   try {
-    const body = (await res.json()) as { error?: { code?: string; message?: string } };
+    const body = (await res.json()) as { error?: { code?: string; message?: string; requestId?: string }; attempts?: Attempt[] };
     if (body.error?.code) code = body.error.code;
     if (body.error?.message) message = body.error.message;
+    if (body.error?.requestId) requestId = body.error.requestId;
+    if (Array.isArray(body.attempts)) attempts = body.attempts;
   } catch {
     /* not JSON: keep the defaults */
   }
   const wait = Number(res.headers.get("Retry-After") ?? "");
-  return new ApiError(res.status, code, message, Number.isFinite(wait) && wait > 0 ? wait : undefined);
+  return new ApiError(res.status, code, message, Number.isFinite(wait) && wait > 0 ? wait : undefined, requestId, attempts);
 }

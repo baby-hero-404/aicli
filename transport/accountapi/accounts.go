@@ -15,6 +15,7 @@ import (
 	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
+	"github.com/baby-hero-404/aicli/transport/internal/httpx"
 )
 
 // accessFields are the descriptive and access settings of a new account.
@@ -92,7 +93,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, s account.Subje
 		h.storeError(w, err)
 		return
 	}
-	h.log.Info("accountapi: account created", "account_id", acc.ID, "user", s.UserID, "scope", string(acc.Scope))
+	httpx.Logger(w, h.log).Info("accountapi: account created", "account_id", acc.ID, "user", s.UserID, "scope", string(acc.Scope))
 	h.respondAccount(w, r.Context(), http.StatusCreated, s, acc.ID)
 }
 
@@ -163,7 +164,7 @@ func (h *Handler) patch(w http.ResponseWriter, r *http.Request, s account.Subjec
 		h.storeError(w, err)
 		return
 	}
-	h.log.Info("accountapi: account changed", "account_id", acc.ID, "user", s.UserID)
+	httpx.Logger(w, h.log).Info("accountapi: account changed", "account_id", acc.ID, "user", s.UserID)
 	h.respondAccount(w, r.Context(), http.StatusOK, s, acc.ID)
 }
 
@@ -197,7 +198,7 @@ func (h *Handler) replaceCredentials(w http.ResponseWriter, r *http.Request, s a
 		h.storeError(w, err)
 		return
 	}
-	h.log.Info("accountapi: login replaced", "account_id", acc.ID, "user", s.UserID)
+	httpx.Logger(w, h.log).Info("accountapi: login replaced", "account_id", acc.ID, "user", s.UserID)
 	h.respondAccount(w, r.Context(), http.StatusOK, s, acc.ID)
 }
 
@@ -262,7 +263,7 @@ func (h *Handler) reorder(w http.ResponseWriter, r *http.Request, s account.Subj
 		}
 		out = append(out, view(acc, s, now, ""))
 	}
-	h.log.Info("accountapi: accounts reordered", "provider", provider, "user", s.UserID, "count", len(out))
+	httpx.Logger(w, h.log).Info("accountapi: accounts reordered", "provider", provider, "user", s.UserID, "count", len(out))
 	h.json(w, http.StatusOK, struct {
 		Items []accountView `json:"items"`
 	}{out})
@@ -290,7 +291,7 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request, s account.Subje
 		h.storeError(w, err)
 		return
 	}
-	h.log.Info("accountapi: account removed", "account_id", acc.ID, "user", s.UserID)
+	httpx.Logger(w, h.log).Info("accountapi: account removed", "account_id", acc.ID, "user", s.UserID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -326,7 +327,7 @@ func (h *Handler) check(w http.ResponseWriter, r *http.Request, s account.Subjec
 		return
 	}
 	defer cleanup()
-	status, err := account.Check(r.Context(), h.cfg.Store, h.cfg.Checker, account.CheckRequest{AccountID: acc.ID, Base: base})
+	status, err := account.Check(r.Context(), h.cfg.Store, h.cfg.Checker, account.CheckRequest{AccountID: acc.ID, Base: base, Logger: h.log})
 	if status == "" {
 		if errors.Is(err, run.ErrInvalidRequest) {
 			h.fail(w, http.StatusConflict, "not_checkable", "this account's profile has no auth check")
@@ -336,7 +337,7 @@ func (h *Handler) check(w http.ResponseWriter, r *http.Request, s account.Subjec
 		return
 	}
 	if err != nil {
-		h.log.Info("accountapi: check", "account_id", acc.ID, "status", string(status), "detail", err)
+		httpx.Logger(w, h.log).Info("accountapi: check", "account_id", acc.ID, "status", string(status), "detail", err)
 	}
 	h.json(w, http.StatusOK, struct {
 		Status string `json:"status"`

@@ -158,6 +158,8 @@ type Plan struct {
 	Skipped []Kind
 	// Dropped are preferences that the call's own choices, or the logins, leave no room for.
 	Dropped []Field
+	// Fallbacks are the ones that the call may use, with the layer that allowed each.
+	Fallbacks map[Field]Source
 }
 
 // Input is everything a plan is made from.
@@ -199,13 +201,22 @@ func New(in Input) (Plan, error) {
 	}
 	p := &planner{Input: in, options: map[string][]option{}, seen: map[string]bool{}}
 	s, perms, sel := in.Settings.Settings, in.Permissions, in.Selection
-	decide := func(call, setting *bool, forbidden bool) bool {
-		return !forbidden && (value(call) || (call == nil && value(setting)))
+	p.plan.Fallbacks = map[Field]Source{}
+	decide := func(f Field, call, setting *bool, forbidden bool) bool {
+		from := SourceRequest
+		if call == nil {
+			call, from = setting, in.Settings.Origin[f]
+		}
+		if forbidden || !value(call) {
+			return false
+		}
+		p.plan.Fallbacks[f] = from
+		return true
 	}
-	p.allow.provider = decide(sel.ProviderFallback, s.ProviderFallback, perms.ForbidProviderFallback)
-	p.allow.model = decide(sel.ModelFallback, s.ModelFallback, perms.ForbidModelFallback)
-	p.allow.effort = decide(sel.EffortFallback, s.EffortFallback, perms.ForbidEffortFallback)
-	p.allow.tier = decide(sel.TierFallback, s.TierFallback, perms.ForbidTierFallback)
+	p.allow.provider = decide(FieldProviderFallback, sel.ProviderFallback, s.ProviderFallback, perms.ForbidProviderFallback)
+	p.allow.model = decide(FieldModelFallback, sel.ModelFallback, s.ModelFallback, perms.ForbidModelFallback)
+	p.allow.effort = decide(FieldEffortFallback, sel.EffortFallback, s.EffortFallback, perms.ForbidEffortFallback)
+	p.allow.tier = decide(FieldTierFallback, sel.TierFallback, s.TierFallback, perms.ForbidTierFallback)
 	if err := p.conflict(); err != nil {
 		return Plan{}, err
 	}

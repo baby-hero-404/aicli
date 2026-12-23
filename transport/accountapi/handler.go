@@ -74,8 +74,13 @@ type Config struct {
 	AllowNoOrigin  bool
 	// MaxBodyBytes caps request bodies (default 1 MiB: login files are small).
 	MaxBodyBytes int64
-	// Logger receives server-side errors, never request bodies. Defaults to discarding.
+	// Logger receives one record per request and the errors behind them; never a body, a query or a
+	// header. Defaults to discarding.
 	Logger *slog.Logger
+	// RequestID returns the ID that a trusted proxy gave the request, 1 to 128 characters of A-Z, a-z,
+	// 0-9, '.', '_' and '-'. Without it, or when it returns something else, the handler makes the ID. A
+	// client must not be able to choose it.
+	RequestID func(*http.Request) string
 	// Now is for tests.
 	Now func() time.Time
 }
@@ -85,6 +90,7 @@ type Handler struct {
 	cfg      Config
 	log      *slog.Logger
 	mux      *http.ServeMux
+	observed http.Handler // mux, with request IDs and access records
 	profiles map[string]profile.Profile
 }
 
@@ -140,11 +146,12 @@ func NewHandler(cfg Config) (*Handler, error) {
 	h.mux.HandleFunc("POST /accounts/{id}/discovery", h.route(h.discover))
 	h.mux.HandleFunc("POST /accounts/{id}/clear-cooldown", h.route(h.clearCooldown))
 	h.mux.HandleFunc("POST /login/ticket", h.route(h.loginTicket))
+	h.observed = httpx.Observe(h.mux, cfg.Logger, cfg.RequestID)
 	return h, nil
 }
 
 // ServeHTTP implements http.Handler.
-func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mux.ServeHTTP(w, r) }
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.observed.ServeHTTP(w, r) }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, s account.Subject)
 
@@ -165,17 +172,8 @@ func (h *Handler) route(fn handlerFunc) http.HandlerFunc {
 	}
 }
 
-type errorBody struct {
-	Error errorDetail `json:"error"`
-}
-
-type errorDetail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
 func (h *Handler) fail(w http.ResponseWriter, status int, code, msg string) {
-	h.json(w, status, errorBody{Error: errorDetail{Code: code, Message: msg}})
+	h.json(w, status, httpx.NewErrorBody(w, code, msg))
 }
 
 func (h *Handler) json(w http.ResponseWriter, status int, v any) {
@@ -183,7 +181,7 @@ func (h *Handler) json(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
-		h.log.Warn("accountapi: write response", "err", err)
+		httpx.Logger(w, h.log).Warn("accountapi: write response", "err", err)
 	}
 }
 
@@ -215,7 +213,7 @@ func (h *Handler) storeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, account.ErrInvalidAccount):
 		h.fail(w, http.StatusBadRequest, "invalid_account", strings.TrimPrefix(err.Error(), account.ErrInvalidAccount.Error()+": "))
 	default:
-		h.log.Error("accountapi: internal error", "err", err)
+		httpx.Logger(w, h.log).Error("accountapi: internal error", "err", err)
 		h.fail(w, http.StatusInternalServerError, "internal", "internal error")
 	}
 }

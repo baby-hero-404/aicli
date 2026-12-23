@@ -265,6 +265,7 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, hide = []
       {notice && <p role="status">{notice}</p>}
       {showLogin && form && (
         <AccountForm
+          key={form.account?.id ?? "new"} // what was typed for one account must not reach another
           client={client}
           list={list}
           providers={providers}

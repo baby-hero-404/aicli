@@ -85,7 +85,7 @@ func (s *Service) Export(ctx context.Context, p Principal, id, format, turnID st
 			break
 		}
 	}
-	s.audit(p, ActionExport, id, turnID, "ok")
+	s.audit(ctx, p, ActionExport, id, turnID, "ok")
 
 	if format == FormatJSON {
 		doc := exportDoc{Conversation: exportConversation{

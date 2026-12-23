@@ -3,10 +3,12 @@
 `discovery` asks each stored login's CLI which models it offers, keeps the answer and shows it. The
 values (model IDs, tiers, effort levels, rules) are in `model`.
 
-> **Current state.** No built-in CLI version has a recorded check yet, so by default nothing is asked
-> and every catalog is unavailable. The probes work offline against the pinned CLIs (codex 0.177.3 and
-> claude 2.1.348 print a list with no login at all, which is why such a list proves nothing). What a
-> real login returns is still to be recorded; for `agy models` even the output format is a guess.
+> **Current state.** Codex 0.177.3 with a login file is the only recorded combination: aicli asks it by
+> default. Codex answers with a list built into it when nobody is signed in, or when its backend fails, and
+> does not say so. aicli therefore also reads the file in which codex keeps what its backend sent, and
+> takes the list as the account's own only if both name the same models. Every other CLI and version is not
+> asked unless the host allows it, and its answer proves nothing: claude 2.1.348 prints its list with no
+> login at all, and for `agy models` even the output format is a guess.
 
 ```go
 cache, _ := filestore.New("/var/lib/myapp/models") // discovery/filestore; or memstore.New()

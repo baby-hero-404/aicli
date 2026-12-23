@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/conversation"
 	"github.com/baby-hero-404/aicli/discovery"
+	"github.com/baby-hero-404/aicli/internal/diag"
 	"github.com/baby-hero-404/aicli/internal/dispatch"
 	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/routing"
@@ -88,6 +90,11 @@ type Config struct {
 	// instance; without it a key is only good for the client that made it.
 	ChoiceKey []byte
 
+	// Logger gets the records of planning and of every attempt: names from the configuration, account
+	// IDs and reasons, never a prompt, an answer or CLI output. Nil discards them. Conversations without
+	// a Logger of their own use it too.
+	Logger *slog.Logger
+
 	// Now is for tests.
 	Now func() time.Time
 }
@@ -131,6 +138,9 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
 	if cfg.Text.Timeout == 0 {
 		cfg.Text.Timeout = run.DefaultOneShotTimeout
 	}
@@ -140,8 +150,8 @@ func NewClient(cfg Config) (*Client, error) {
 	if err := errors.Join(base.Validate(), cfg.Settings.Validate(base)); err != nil {
 		return nil, fmt.Errorf("aicli: configuration: %w", err)
 	}
-	c.pool = &account.Pool{Store: cfg.Accounts, Runner: cfg.Runner, Now: cfg.Now}
-	c.dispatch = &dispatch.Dispatcher{Pool: c.pool, Models: cfg.Models, Grace: cfg.BusyGrace, Limit: cfg.MaxDispatches, Now: cfg.Now}
+	c.pool = &account.Pool{Store: cfg.Accounts, Runner: cfg.Runner, Now: cfg.Now, Logger: cfg.Logger}
+	c.dispatch = &dispatch.Dispatcher{Pool: c.pool, Models: cfg.Models, Grace: cfg.BusyGrace, Limit: cfg.MaxDispatches, Logger: cfg.Logger, Now: cfg.Now}
 	var err error
 	if c.keys, err = choiceCipher(cfg.ChoiceKey); err != nil {
 		return nil, err
@@ -225,6 +235,16 @@ type Route struct {
 	ReportedModel string `json:"reported_model,omitempty"`
 }
 
+// Attempt is one start of a CLI for a call. Which account it used is only in the log.
+type Attempt struct {
+	Provider string `json:"provider"`
+	RawModel string `json:"raw_model"`
+	// Reason is why it failed, empty for an answer.
+	Reason  routing.Kind  `json:"reason,omitempty"`
+	Started time.Time     `json:"started"`
+	Elapsed time.Duration `json:"-"`
+}
+
 // Usage is what the CLI reported.
 type Usage struct {
 	Tokens  int64   `json:"tokens"`
@@ -237,6 +257,8 @@ type Result struct {
 	// Requested is what the call named, and Route what served it (the last attempt, if it failed).
 	Requested routing.Selection `json:"-"`
 	Route     Route             `json:"route,omitzero"`
+	// Attempts says what was tried, in order, and why the call moved on.
+	Attempts []Attempt `json:"attempts,omitempty"`
 	// Dispatches is how many times a CLI was started.
 	Dispatches int           `json:"dispatches"`
 	Elapsed    time.Duration `json:"-"`
@@ -256,6 +278,19 @@ func routeOf(r dispatch.Route) Route {
 	}
 }
 
+func attemptsOf(r dispatch.Route) []Attempt {
+	var out []Attempt
+	for _, a := range r.Attempts {
+		out = append(out, Attempt{Provider: a.Provider, RawModel: a.Model, Reason: a.Reason, Started: a.Started, Elapsed: a.Elapsed})
+	}
+	return out
+}
+
+// withRunID gives one call the ID that its records have in common.
+func withRunID(ctx context.Context) context.Context {
+	return diag.With(ctx, slog.String("run_id", diag.NewID()))
+}
+
 func usageOf(t *run.Telemetry) *Usage {
 	if t == nil {
 		return nil
@@ -269,7 +304,7 @@ func usageOf(t *run.Telemetry) *Usage {
 //
 // Errors are *routing.Error.
 func (c *Client) Ask(ctx context.Context, prompt string, opts ...Option) (Result, error) {
-	started := c.cfg.Now()
+	started, ctx := c.cfg.Now(), withRunID(ctx)
 	ch, err := c.collect(ctx, opts)
 	if err == nil {
 		err = c.constrain(&ch, true)
@@ -293,7 +328,7 @@ func (c *Client) Ask(ctx context.Context, prompt string, opts ...Option) (Result
 		p, _ := c.provider(cand.Provider)
 		return run.OneShotRequest{Profile: p.Text, Prompt: prompt, OutputSchema: ch.schema, MaxOutputBytes: c.cfg.Text.MaxOutputBytes}
 	})
-	out := Result{Requested: ch.sel, Route: routeOf(route), Dispatches: route.Dispatches, Dropped: plan.Dropped, Elapsed: c.cfg.Now().Sub(started)}
+	out := Result{Requested: ch.sel, Route: routeOf(route), Attempts: attemptsOf(route), Dispatches: route.Dispatches, Dropped: plan.Dropped, Elapsed: c.cfg.Now().Sub(started)}
 	if err != nil {
 		return out, err
 	}
@@ -323,7 +358,7 @@ type Task struct {
 // Run runs a job on the first login that can take it. Once a CLI was started nothing is tried again:
 // what it did to the workspace is not undone.
 func (c *Client) Run(ctx context.Context, task Task, opts ...Option) (Result, error) {
-	started := c.cfg.Now()
+	started, ctx := c.cfg.Now(), withRunID(ctx)
 	ch, err := c.collect(ctx, opts)
 	if err == nil {
 		err = c.constrain(&ch, false)
@@ -365,7 +400,7 @@ func (c *Client) Run(ctx context.Context, task Task, opts ...Option) (Result, er
 		p, _ := c.provider(cand.Provider)
 		return withProfile(req, p.Agent), nil
 	})
-	out := Result{Requested: ch.sel, Route: routeOf(route), Dispatches: route.Dispatches, Dropped: plan.Dropped, Elapsed: c.cfg.Now().Sub(started)}
+	out := Result{Requested: ch.sel, Route: routeOf(route), Attempts: attemptsOf(route), Dispatches: route.Dispatches, Dropped: plan.Dropped, Elapsed: c.cfg.Now().Sub(started)}
 	if res != nil {
 		out.SchemaDelivered, out.Usage = res.SchemaApplied, usageOf(res.Telemetry)
 	}

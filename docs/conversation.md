@@ -233,7 +233,7 @@ fields are rejected.
 | `GET /conversations/{id}/stream` | header `Last-Event-ID` | `text/event-stream`, open across turns |
 | `GET /conversations/{id}/export` | `format=md\|json`, `turnId?` | attachment |
 
-Errors: `{"error":{"code","message"}}`. Codes: `unauthenticated` 401, `forbidden` 403,
+Errors: `{"error":{"code","message","requestId"}}`. Codes: `unauthenticated` 401, `forbidden` 403,
 `origin_not_allowed` 403, `not_found` 404 (also for conversations you may not see),
 `turn_in_progress` / `turn_not_running` / `not_resumable` 409, `message_too_large` 413,
 `unsupported_media_type` 415, `rate_limited` 429, `unknown_field` / `invalid_field` /
@@ -243,6 +243,35 @@ Event kinds: `user.message`, `turn.started`, `assistant.text`, `tool.use`, `tool
 `turn.completed`, `turn.failed`, `turn.cancelled`. A `turn.failed` carries `meta.failure`:
 `quota_exceeded` (+ `retry_after_seconds` when known), `auth_invalid`, `awaiting_input`,
 `session_expired`, `interrupted`, `run_failed` or `no_account` (with `Config.Accounts`).
+
+The event that ends a turn has the tokens of that turn in `meta.input_tokens`, `output_tokens` and `total_tokens`,
+when they are known. Codex only tells the running total of its session. That total is stored next to them
+(`session_input_tokens`, `session_output_tokens`, `session_key`), and a resumed turn shows the difference to the
+one before. It has no count when that is not known, for example in the first turn after an upgrade from a version
+that did not store it. The tokens of a Codex turn that ended without a count are part of the next one's.
+
+### Request IDs
+
+Every answer has an `X-Request-ID` header, and an error body repeats it as `requestId`. `@aicli/ui` shows
+it with a failure of the server or its routing, so that a user can pass it on. To find what happened,
+set `Config.Logger` (it discards by default) and search for `request_id`:
+
+- `http: request`, once per finished request: `method`, `route`, `status`, `duration_ms`, and `code` for an
+  error. It is a warning for a 5xx. The route is the pattern (`GET /conversations/{id}`), never the URL. An
+  event stream is one request and is logged when it closes, with the cause in `stream: closed` (debug).
+- With a `Client`, [what was planned and tried](routing.md#what-was-tried), if `aicli.Config.Logger` is set.
+- The records of a turn, if `conversation.Config.Logger` is set too (a `Client` passes its own on): a turn
+  runs on after its request was answered and keeps that request's ID. Its last record has the `outcome`, and
+  in `stored` whether the store has it.
+
+The `user.message` event has the ID in `meta.request_id`. `@aicli/ui` shows it with a turn that failed, except where
+only the user can help (`awaiting_input`, `session_expired`).
+
+[diagnostics.md](diagnostics.md) goes from an ID to the container, step by step.
+
+The handler makes the ID, and ignores an `X-Request-ID` that a client sends. Behind a proxy that sets the
+header itself and drops the client's, take its ID with
+`RequestID: func(r *http.Request) string { return r.Header.Get("X-Request-ID") }`.
 
 ## Security checklist for hosts
 

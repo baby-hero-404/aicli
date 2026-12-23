@@ -289,6 +289,8 @@ func (p *CatalogProvider) add(perm routing.ProviderPermission, m routing.Model, 
 		p.Models, i = append(p.Models, x), len(p.Models)
 	}
 	x := &p.Models[i]
+	// The planner judges it per login, so one that shows the model can run it.
+	x.Hidden = x.Hidden && m.Hidden
 	if !cat.AliasOnly { // an alias route takes no effort
 		known := maps.Clone(m.Efforts)
 		for _, e := range x.Efforts {

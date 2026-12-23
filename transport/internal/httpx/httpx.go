@@ -1,5 +1,6 @@
-// Package httpx holds the request checks the aicli HTTP handlers share: the origin policy and
-// strict JSON decoding. It is internal so that the policy has one implementation.
+// Package httpx holds what the aicli HTTP handlers share: the origin policy, strict JSON decoding,
+// request IDs with one access record per request, and the error body. It is internal so that each has
+// one implementation.
 package httpx
 
 import (
@@ -52,6 +53,9 @@ func (e *DecodeError) Error() string { return e.Message }
 func Decode(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) *DecodeError {
 	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
 		return &DecodeError{http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json"}
+	}
+	if o, ok := w.(*observed); ok {
+		w = o.ResponseWriter // MaxBytesReader closes the connection only through the server's own writer
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	dec := json.NewDecoder(r.Body)

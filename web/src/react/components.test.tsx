@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient } from "../client";
-import { ev, fakeServer, type FakeServerOptions } from "../client/testutil";
+import { ev, fakeServer, jsonResponse, type FakeServerOptions } from "../client/testutil";
 import { AicliProvider, Conversation, ConversationList, MessageInput } from "./index";
 
 afterEach(cleanup);
@@ -188,6 +188,25 @@ describe("<Conversation>", () => {
     await open();
   });
 
+  it.each([
+    ["cli_failed", "The AI tool failed. Its output is not shown here. (Request ID: r1)"],
+    ["interrupted", "The turn was interrupted. Send your message again. (Request ID: r1)"],
+    [undefined, "The run failed. (Request ID: r1)"],
+    ["awaiting_input", "The assistant stopped to ask a question that cannot be answered here. Try rephrasing your request."],
+    ["session_expired", "This conversation can no longer be continued. You can still read and export it."],
+  ])("shows the request ID with a turn that failed with %s only when it helps", async (code, want) => {
+    mount({
+      history: [ev(1, "user.message", { text: "x", meta: { request_id: "r1" } }), ev(2, "turn.failed", { meta: code ? { failure: code } : {} })],
+    });
+    await waitFor(() => expect(document.querySelector(".aicli-failure")?.textContent).toBe(want));
+  });
+
+  it("shows no request ID when a turn went well", async () => {
+    mount({ history: [ev(1, "user.message", { text: "fine", meta: { request_id: "r1" } }), ev(2, "turn.completed")] });
+    await screen.findByText("fine");
+    expect(screen.queryByText(/r1/)).toBeNull();
+  });
+
   it("turns read-only when the CLI session expired, but history stays visible", async () => {
     mount({ history: [ev(1, "user.message", { text: "old question" }), ev(2, "turn.failed", { meta: { failure: "session_expired" } })] });
     await screen.findByText("old question");
@@ -302,6 +321,34 @@ describe("<ConversationList>", () => {
     expect(onSelect).toHaveBeenCalledWith("c1");
     expect(screen.queryByRole("button", { name: "New conversation" })).toBeNull();
     expect(server.callsTo("/models")).toEqual([]);
+  });
+
+  it.each([
+    { order: "without it", listed: false },
+    { order: "with it", listed: true },
+  ])("shows once a conversation created before the history arrives $order", async ({ listed }) => {
+    const server = fakeServer();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const client = createClient({
+      baseUrl: "/api",
+      fetch: async (url, init) => {
+        if (String(url).includes("/conversations?") && (init?.method ?? "GET") === "GET") {
+          await gate;
+          const page = (await (await server.fetch(url, init)).json()) as { items: { id: string }[] };
+          const added = { ...page.items[0]!, id: "c-new", title: "" };
+          return jsonResponse({ ...page, items: listed ? [added, ...page.items] : page.items });
+        }
+        return server.fetch(url, init);
+      },
+    });
+    const onSelect = vi.fn();
+    render(<AicliProvider client={client}><ConversationList profile="claude_code" onSelect={onSelect} /></AicliProvider>);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "New conversation" }));
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith("c-new"));
+    release();
+    await screen.findByRole("button", { name: /My chat/ });
+    expect(screen.getAllByRole("button", { name: /^Untitled/ })).toHaveLength(1);
   });
 
   it("skips profile discovery when creation is disabled even with a configured profile", async () => {

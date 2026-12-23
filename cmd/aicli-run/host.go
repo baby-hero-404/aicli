@@ -259,8 +259,9 @@ func openClient(c *hostConfig, d deps, logger *slog.Logger) (*aicli.Client, erro
 		Permissions: func(context.Context, account.Subject) (routing.Permissions, error) { return c.permissions(), nil },
 		Settings:    c.Settings, Policy: policy, Text: aicli.TextLimits{Timeout: time.Duration(c.TextTimeout)},
 		AllowUnverifiedJobs: c.AllowUnverifiedJobs, Workspace: c.workspace,
+		Logger: logger,
 		Conversations: &conversation.Config{
-			Store: conversations, Logger: logger,
+			Store:   conversations,
 			Routing: &conversation.Routing{StateRoot: filepath.Join(c.State, "sessions"), MoveLogins: true, Transfer: transfer},
 		},
 	})

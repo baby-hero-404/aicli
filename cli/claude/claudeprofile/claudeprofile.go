@@ -35,7 +35,7 @@ func All() map[string]profile.Profile {
 			LoginCommand:    []string{"claude", "auth", "login"},
 			// Unverified until Phase 0 gate 1 records them against a pinned binary.
 			CredentialEnv: []string{"ANTHROPIC_API_KEY"},
-			// Delivered in a job on claude 2.1.353 (docs/agents.md).
+			// Delivered in jobs on claude 2.1.348 and 2.1.353 (see Evidence in cli/claude).
 			OutputSchemaFlag: "--json-schema", OutputSchemaMode: "inline",
 		},
 		"claude_code_notools": {

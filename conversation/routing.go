@@ -79,7 +79,8 @@ type Exchange struct {
 	// Tools is empty unless Transfer.IncludeTools is set.
 	Tools []string
 
-	last int64 // Seq of its last event
+	last      int64 // Seq of its last event
+	afterTool bool  // a tool was used since the last text
 }
 
 // Query asks for the routes of one turn.
@@ -210,7 +211,7 @@ func (s *Service) CreateRouted(ctx context.Context, p Principal, in RoutedInput)
 	if err := s.routes.CreateRouted(ctx, c, r); err != nil {
 		return Conversation{}, fmt.Errorf("conversation: create: %w", err)
 	}
-	s.audit(p, ActionCreate, c.ID, "", "ok")
+	s.audit(ctx, p, ActionCreate, c.ID, "", "ok")
 	return c, nil
 }
 
@@ -350,7 +351,7 @@ func (s *Service) SendRouted(ctx context.Context, p Principal, id string, in Rou
 		}
 	}
 	if err := s.reserve(p); err != nil {
-		s.audit(p, ActionSend, id, "", "too_many_turns")
+		s.audit(ctx, p, ActionSend, id, "", "too_many_turns")
 		return Turn{}, false, err
 	}
 	started := false
@@ -398,17 +399,17 @@ func (s *Service) SendRouted(ctx context.Context, p Principal, id string, in Rou
 		case errors.Is(err, ErrRouteChanged) && try < maxClaimAttempts:
 			continue // someone asked for a switch meanwhile
 		case errors.Is(err, ErrTurnInProgress), errors.Is(err, ErrRouteChanged):
-			s.audit(p, ActionSend, id, "", "turn_in_progress")
+			s.audit(ctx, p, ActionSend, id, "", "turn_in_progress")
 			return Turn{}, false, err
 		case err != nil:
 			return Turn{}, false, fmt.Errorf("conversation: claim turn: %w", err)
 		}
 		started = true
-		w := s.accept(t, in.Text)
+		w := s.accept(ctx, t, in.Text)
 		rt := &routedTurn{s: s, p: p, c: c, turn: t, state: r, step: next, message: in.Text, w: w}
 		s.wg.Add(1)
 		go s.runTurn(context.WithoutCancel(ctx), p, c, t, w, rt.execute)
-		s.audit(p, ActionSend, id, t.ID, "started")
+		s.audit(ctx, p, ActionSend, id, t.ID, "started")
 		return t, false, nil
 	}
 }
@@ -447,7 +448,7 @@ func (s *Service) SwitchProvider(ctx context.Context, p Principal, id string, se
 	if _, err := s.routes.SaveRoute(ctx, id, "", r); err != nil {
 		return RouteView{}, fmt.Errorf("conversation: request switch: %w", err)
 	}
-	s.audit(p, ActionSwitch, id, "", "requested")
+	s.audit(ctx, p, ActionSwitch, id, "", "requested")
 	return s.Route(ctx, p, id)
 }
 

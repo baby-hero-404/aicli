@@ -247,6 +247,9 @@ func (t *terminal) printResult(res aicli.Result, err error) error {
 		if res.Route.Provider != "" {
 			fmt.Fprintf(t.stderr, "aicli-run: tried %d times, last with %s\n", res.Dispatches, describe(res.Route.Provider, res.Route.Model, res.Route.RawModel, res.Route.Tier, res.Route.Effort, res.Route.RawEffort))
 		}
+		for i, a := range res.Attempts {
+			fmt.Fprintf(t.stderr, "aicli-run: attempt %d: %s %s: %s after %s\n", i+1, a.Provider, a.RawModel, a.Reason, a.Elapsed.Round(100*time.Millisecond))
+		}
 		return err
 	}
 	if t.json {
@@ -442,17 +445,24 @@ func (t *terminal) follow(ctx context.Context, h *aicli.Conversation, turnID str
 		return "", err
 	}
 	var text strings.Builder
+	afterTool := false
 	for e := range events {
 		if e.TurnID != turnID {
 			continue
 		}
 		switch e.Kind {
 		case stream.KindAssistantText:
-			text.WriteString(e.Text)
+			said := e.Text
+			if afterTool && text.Len() > 0 {
+				said = "\n\n" + said // another message than the one before the tool
+			}
+			afterTool = false
+			text.WriteString(said)
 			if !t.json {
-				fmt.Fprint(t.stdout, e.Text)
+				fmt.Fprint(t.stdout, said)
 			}
 		case stream.KindToolUse:
+			afterTool = true
 			t.progress(stream.Event{Kind: e.Kind, Tool: e.Tool})
 		case stream.KindTurnCompleted, stream.KindTurnFailed, stream.KindTurnCancelled:
 			if !t.json && text.Len() > 0 {

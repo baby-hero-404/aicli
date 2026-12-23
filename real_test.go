@@ -79,8 +79,9 @@ func TestJobsOnTheRealRunner(t *testing.T) {
 		{"without a callback", "0.179.0", nil, nil, false, ""},
 		{"with a callback", "0.179.0", func(stream.Event) {}, nil, false, ""},
 		{"with a schema", "0.179.0", nil, []Option{schema}, false, ""},
-		{"no record of the version", "0.177.3", nil, nil, false, routing.KindUnsupportedCapability},
-		{"no record, allowed", "0.177.3", nil, []Option{schema}, true, ""},
+		{"on the version of the base image", "0.177.3", func(stream.Event) {}, []Option{schema}, false, ""},
+		{"no record of the version", "0.178.0", nil, nil, false, routing.KindUnsupportedCapability},
+		{"no record, allowed", "0.178.0", nil, []Option{schema}, true, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f, rt := newRealFixture(t, tt.version, func(c *Config) { c.AllowUnverifiedJobs = tt.allow })
@@ -107,7 +108,7 @@ func TestJobsOnTheRealRunner(t *testing.T) {
 // A prompt goes only to the version its profile is pinned to: the runner refuses every other one, so the
 // planner must not offer it, whatever is recorded.
 func TestPromptsOnTheRealRunnerNeedThePinnedVersion(t *testing.T) {
-	for _, version := range []string{"0.179.0", "0.177.3"} {
+	for _, version := range []string{"0.179.0", "0.178.0"} {
 		f, rt := newRealFixture(t, version, nil)
 		_, err := f.ask()
 		kind(t, err, routing.KindUnsupportedCapability)
@@ -118,11 +119,16 @@ func TestPromptsOnTheRealRunnerNeedThePinnedVersion(t *testing.T) {
 			t.Errorf("%s: %+v, %v", version, cat, err)
 		}
 	}
+	f, rt := newRealFixture(t, "0.177.3", nil)
+	rt.Results = append([]*sandbox.CommandResult{{Stdout: "codex-cli 0.177.3"}}, rt.Results...) // the pin is checked as well as the plan
+	if res, err := f.ask(); err != nil || res.Text != "pong" {
+		t.Errorf("the pinned version: %+v, %v", res, err)
+	}
 	r := &run.Runner{}
 	for _, tt := range []struct {
 		ref, version string
 		want         bool
-	}{{"claude_code_notools", "2.1.348", true}, {"claude_code_notools", "2.1.353", false}, {"openai_codex_notools", "0.179.0", false}} {
+	}{{"claude_code_notools", "2.1.348", true}, {"claude_code_notools", "2.1.353", false}, {"openai_codex_notools", "0.177.3", true}, {"openai_codex_notools", "0.179.0", false}} {
 		if got := r.Evidence(tt.ref, tt.version).Text; got != tt.want {
 			t.Errorf("%s on %s: %v", tt.ref, tt.version, got)
 		}

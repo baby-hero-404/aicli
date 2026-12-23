@@ -27,6 +27,8 @@ export interface TurnView {
   retryAfterSeconds?: number;
   /** The server's sentence about the failure. */
   reason?: string;
+  /** What the server logged the turn under. */
+  requestId?: string;
   usage?: TurnUsage;
   /** What answered, on a routed conversation. */
   route?: Route;
@@ -46,5 +48,11 @@ export declare function sessionExpired(turns: readonly TurnView[]): boolean;
 export declare function kindMessage(code: string): string | undefined;
 /** A short, user-facing sentence for a failure code. */
 export declare function failureMessage(code: string | undefined, retryAfterSeconds?: number): string;
+/** Adds the ID that lets an operator find the request in the server's log. */
+export declare function withRequestId(text: string, requestId: string | undefined): string;
+/** The sentence for a failed turn. The request ID follows, unless the user is the one who can help. */
+export declare function turnFailure(t: TurnView): string;
+/** Adds the model the CLI said it ran to name, when that is not the one it was asked for. */
+export declare function withReported(name: string | undefined, rawModel?: string, reportedModel?: string): string | undefined;
 /** One line for a route: provider, model and effort. */
 export declare function describeRoute(r: Route): string;

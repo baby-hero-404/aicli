@@ -52,7 +52,7 @@ type line struct {
 	Subtype           string          `json:"subtype"`
 	SessionID         string          `json:"session_id"`
 	Model             string          `json:"model"`
-	Message           *message        `json:"message"`
+	Message           json.RawMessage `json:"message"`
 	IsError           bool            `json:"is_error"`
 	Result            string          `json:"result"`
 	Usage             *usage          `json:"usage"`
@@ -61,17 +61,6 @@ type line struct {
 
 type message struct {
 	Content json.RawMessage `json:"content"`
-}
-
-// UnmarshalJSON accepts the plain-string message of a system line such as permission_denied
-// (claude 2.1.348). Nothing is read from it: the refusal is reported again in the result's
-// permission_denials.
-func (m *message) UnmarshalJSON(b []byte) error {
-	if len(b) > 0 && b[0] == '"' {
-		return nil
-	}
-	type object message
-	return json.Unmarshal(b, (*object)(m))
 }
 
 type block struct {
@@ -102,25 +91,31 @@ func (d *Decoder) Decode(raw []byte) ([]stream.Event, error) {
 		return nil, fmt.Errorf("claude: decode line: %w", err)
 	}
 	switch l.Type {
+	// A system line may carry its message as a plain string (permission_denied, claude 2.1.348).
+	// Nothing is read from it: the refusal is reported again in the result's permission_denials.
 	case "system":
 		if l.Subtype == "init" {
 			return []stream.Event{{Kind: stream.KindTurnStarted, SessionID: l.SessionID, Model: l.Model}}, nil
 		}
 	case "assistant", "user":
-		return d.blocks(l), nil
+		return d.blocks(l)
 	case "result":
 		return d.result(l), nil
 	}
 	return nil, nil
 }
 
-func (d *Decoder) blocks(l line) []stream.Event {
-	if l.Message == nil {
-		return nil
+func (d *Decoder) blocks(l line) ([]stream.Event, error) {
+	if len(l.Message) == 0 {
+		return nil, nil
+	}
+	var m message
+	if err := json.Unmarshal(l.Message, &m); err != nil {
+		return nil, fmt.Errorf("claude: decode %s message: %w", l.Type, err)
 	}
 	var blocks []block
-	if json.Unmarshal(l.Message.Content, &blocks) != nil {
-		return nil // a plain string content is the user's own message
+	if json.Unmarshal(m.Content, &blocks) != nil {
+		return nil, nil // a plain string content is the user's own message
 	}
 	var out []stream.Event
 	for _, b := range blocks {
@@ -148,7 +143,7 @@ func (d *Decoder) blocks(l line) []stream.Event {
 			}})
 		}
 	}
-	return out
+	return out, nil
 }
 
 // FailureDetail returns the vendor diagnostic for classification only.
@@ -157,7 +152,7 @@ func (d *Decoder) FailureDetail() string { return d.failure }
 func (d *Decoder) result(l line) []stream.Event {
 	var out []stream.Event
 	for _, p := range l.PermissionDenials {
-		out = append(out, stream.Event{Kind: stream.KindToolResult, Tool: &stream.Tool{
+		out = append(out, stream.Event{Kind: stream.KindToolResult, Recap: true, Tool: &stream.Tool{
 			Name: p.ToolName, Summary: stream.Truncate(string(compactJSON(p.ToolInput)), d.MaxSummary), IsError: true, Denied: true,
 		}})
 	}

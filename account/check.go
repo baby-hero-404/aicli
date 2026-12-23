@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli/profileset"
@@ -51,6 +52,8 @@ type CheckRequest struct {
 	BusyWait time.Duration
 	// Sleep replaces the wait between attempts (tests).
 	Sleep func(ctx context.Context, d time.Duration) error
+	// Logger gets what the check changed about the login (see Pool.Logger); nil discards.
+	Logger *slog.Logger
 }
 
 // Check leases the account (a check can refresh an OAuth token, so it must never run beside a
@@ -93,12 +96,12 @@ func Check(ctx context.Context, s Store, c Checker, req CheckRequest) (CheckStat
 	if lease == nil {
 		return status, err
 	}
-	return checkLeased(ctx, s, c, lease, p, ref, req.Base)
+	return checkLeased(ctx, s, c, lease, p, ref, req.Base, req.Logger)
 }
 
 // checkLeased runs the auth check of profile p (ref) on a leased login, keeps a refreshed login
 // and releases the lease with the outcome.
-func checkLeased(ctx context.Context, s Store, c Checker, lease *Lease, p profile.Profile, ref string, base run.Request) (CheckStatus, error) {
+func checkLeased(ctx context.Context, s Store, c Checker, lease *Lease, p profile.Profile, ref string, base run.Request, log *slog.Logger) (CheckStatus, error) {
 	r := base
 	r.Profile, r.Command, r.AuthCheckCommand = ref, p.Command, p.AuthCheckCommand
 	r.CredentialFiles, r.CredentialEnv, r.LeaseID = lease.Creds.FileStrings(), lease.Creds.Env, lease.ID
@@ -107,7 +110,7 @@ func checkLeased(ctx context.Context, s Store, c Checker, lease *Lease, p profil
 	}
 	var status CheckStatus
 	var verdict error
-	err := UseLease(ctx, s, c, lease, func(ctx context.Context) Use {
+	err := UseLease(ctx, s, c, lease, log, func(ctx context.Context) Use {
 		res, checkErr := c.Check(ctx, r)
 		var use Use
 		if res != nil {

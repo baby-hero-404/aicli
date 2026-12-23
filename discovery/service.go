@@ -316,7 +316,7 @@ func (s *Service) probe(ctx context.Context, acc account.Account, login Login, v
 
 	var res *run.ModelsResult
 	var probeErr error
-	err = account.UseLease(ctx, s.cfg.Accounts, s.cfg.Runner, lease, func(ctx context.Context) account.Use {
+	err = account.UseLease(ctx, s.cfg.Accounts, s.cfg.Runner, lease, s.cfg.Logger, func(ctx context.Context) account.Use {
 		var use account.Use
 		if now, ok := LoginOf(lease.Account); !ok || now != login {
 			probeErr = ErrReplaced

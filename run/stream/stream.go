@@ -32,6 +32,14 @@ const (
 // DefaultMaxSummary is the default cap, in bytes, on Tool.Summary.
 const DefaultMaxSummary = 4096
 
+// MetaUsageScope is the Meta key that says what the token counts of a turn.completed cover. Without it
+// they are those of the turn. With UsageCumulative they are the running total of the CLI's session, so
+// those of a resumed turn include every turn before it.
+const (
+	MetaUsageScope  = "usage_scope"
+	UsageCumulative = "cumulative"
+)
+
 // Tool describes a tool call in a tool.use or tool.result Event.
 type Tool struct {
 	Name string `json:"name"`
@@ -64,6 +72,9 @@ type Event struct {
 	// Final marks an assistant.text whose Text is the whole final answer: it replaces any reply
 	// text before it (a structured answer that follows preamble text). Never serialized.
 	Final bool `json:"-"`
+	// Recap marks a tool.result that repeats, at the end of the turn, a call made earlier: the reply
+	// text before it still is the closing message. Never serialized.
+	Recap bool `json:"-"`
 }
 
 // Decoder turns one complete line of CLI output into events.

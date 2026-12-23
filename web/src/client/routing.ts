@@ -37,8 +37,13 @@ export interface ChoiceList {
   efforts: Choice[];
   models: Choice[];
   providers: ProviderChoice[];
-  /** What a request may ask to give up when its first choice cannot serve it. */
-  fallbacks: Choice[];
+  /** What a request may allow or forbid giving up when its first choice cannot serve it. */
+  fallbacks: FallbackChoice[];
+}
+
+/** `key` allows it for one request and `denyKey` forbids it; with neither the settings decide. */
+export interface FallbackChoice extends Choice {
+  denyKey: string;
 }
 
 /** Keys from a ChoiceList. What is left out is chosen by the settings. */
@@ -48,6 +53,7 @@ export interface Selection {
   tier?: string;
   effort?: string;
   rawEffort?: string;
+  /** For each fallback its `key` or its `denyKey`. */
   fallbacks?: string[];
 }
 
@@ -60,7 +66,8 @@ export interface RouteChoice {
   tier?: string;
   effort?: string;
   rawEffort?: string;
-  fallbacks?: string[];
+  /** By name: "provider", "model", "effort", "tier". One that is left out follows the settings. */
+  fallbacks?: Record<string, "allow" | "never">;
 }
 
 /** The keys for a choice, and the parts of it that the list no longer offers. Without a list that is every part. */
@@ -85,7 +92,11 @@ export function selectKeys(list: ChoiceList | undefined, choice: RouteChoice): {
   find("tier", list?.tiers, choice.tier);
   find("effort", list?.efforts, choice.effort);
   find("rawEffort", model?.rawEfforts, choice.rawEffort);
-  const fallbacks = (list?.fallbacks ?? []).filter((f) => choice.fallbacks?.includes(f.name)).map((f) => f.key);
+  // One that is no longer offered was forbidden by the host, so leaving it out allows nothing.
+  const fallbacks = (list?.fallbacks ?? []).flatMap((f) => {
+    const wanted = choice.fallbacks?.[f.name];
+    return wanted ? [wanted === "allow" ? f.key : f.denyKey] : [];
+  });
   if (fallbacks.length > 0) selection.fallbacks = fallbacks;
   return { selection, missing };
 }
@@ -104,10 +115,22 @@ export interface Route {
   relaxed?: string[];
 }
 
+/** One start of a CLI for a request. */
+export interface Attempt {
+  provider: string;
+  rawModel: string;
+  /** Why it failed, as an error kind; absent for an answer. */
+  reason?: string;
+  startedAt: string;
+  elapsedMs: number;
+}
+
 export interface AskResult {
   text: string;
   requested: { provider?: string; model?: string; rawModel?: string; tier?: string; effort?: string; rawEffort?: string };
   route: Route;
+  /** What was tried, in order, and why the request moved on. */
+  attempts?: Attempt[];
   /** How many times a CLI was started for it. */
   dispatches: number;
   elapsedMs: number;

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -52,6 +53,10 @@ type Pool struct {
 	// starts, so a caller can register the lent credentials for redaction. It must not keep
 	// the lease's credentials.
 	OnLease func(*Lease)
+	// Logger gets one record when a run changes the state of a login (a cooldown, a quarantine, a
+	// login that is now Uncertain or was refreshed) or had to wait for one. A record holds IDs,
+	// never credentials. nil discards.
+	Logger *slog.Logger
 }
 
 func (p *Pool) now() time.Time {
@@ -131,13 +136,16 @@ func (p *Pool) acquire(ctx context.Context, targets []Target, o RunOptions) (*Le
 	for i := range reqs {
 		reqs[i].Holder = holder
 	}
-	wait := backoffStart
+	wait, start, waited := backoffStart, time.Now(), false
 	for {
 		var busy, uncertain bool
 		var quota *NoAccountError
 		for i, req := range reqs {
 			lease, err := p.Store.Acquire(ctx, req)
 			if err == nil {
+				if waited {
+					logWait(ctx, p.Logger, lease, time.Since(start))
+				}
 				return lease, targets[i], nil
 			}
 			var na *NoAccountError
@@ -162,7 +170,9 @@ func (p *Pool) acquire(ctx context.Context, targets []Target, o RunOptions) (*Le
 			}
 			return nil, Target{}, &NoAccountError{Kind: KindAuth}
 		}
+		waited = true
 		if err := p.sleep(ctx, jitter(wait)); err != nil {
+			logWait(ctx, p.Logger, nil, time.Since(start))
 			return nil, Target{}, err
 		}
 		wait = min(wait*2, backoffMax)
@@ -272,8 +282,12 @@ func (p *Pool) lend(ctx context.Context, l *Lease, model string, call func(ctx c
 		model = ""
 	}
 	relErr := p.Store.Release(bg, l.Account.ID, l.ID, rev, model, res.outcome)
+	logState(ctx, p.Logger, ending{
+		lease: l, model: model, outcome: res.outcome, lost: lost != nil,
+		updated: len(res.updated) > 0, saveErr: saveErr, relErr: relErr,
+	})
 	if len(res.updated) > 0 && !errors.Is(callErr, sandbox.ErrNotStopped) {
-		discard(bg, p.Store, p.Runner, l, saveErr == nil && relErr == nil)
+		discard(bg, p.Store, p.Runner, l, p.Logger, saveErr == nil && relErr == nil)
 	}
 	if relErr != nil {
 		relErr = fmt.Errorf("account: release lease: %w", relErr)

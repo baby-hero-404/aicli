@@ -262,7 +262,7 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, hide = [], class
 					reload();
 				},
 				onCancel: () => setForm(null)
-			}),
+			}, form.account?.id ?? "new"),
 			/* @__PURE__ */ jsxs("div", {
 				role: "tabpanel",
 				id: "aicli-accounts-panel",

@@ -50,7 +50,7 @@ The sample file [routing.example.json](../go-server/routing.example.json) contai
 With the current pinned image:
 
 - **Conversations** work on providers that have a model list in `ROUTING` (`claude` and `codex`).
-- **Ask** (no-tools) works on **Claude** only; `codex` 0.177.3 and `agy` 1.6.1 have no recorded no-tools check yet, and errors are returned as-is.
+- **Ask** (no-tools) works on **Claude** and **Codex**; `agy` 1.6.1 has no tool-free mode, and errors are returned as-is.
 
 ## The demo in detail
 
@@ -66,7 +66,7 @@ Follow **Continue** or jump to any step from the sidebar (the menu on small scre
 4. **Ask** — enter a question or click **Use example** to fill in an editable draft. Try the same prompt three ways:
    - **Prompt only** sends just the text. Compare **Requested** and **Used** under the answer.
    - **By quality** selects a model tier without choosing a provider, model or reasoning effort.
-   - **Advanced** lets you pick a provider, model or quality, effort and permitted fallbacks. Try high quality with low effort. Switching back to **Prompt only** keeps the draft but sends none of these settings.
+   - **Advanced** lets you pick a provider, model or quality, effort and, per fallback, Default, Allow or Never. Try high quality with low effort. Switching back to **Prompt only** keeps the draft but sends none of these settings.
 5. **Run task** — give the CLI a single job in a fresh workspace. Unlike Ask, this allows tools.
 6. **Chat** — choose an optional route and click **New conversation**. Use **Send** or Ctrl/Command+Enter. In the demo a second message should show **Session resumed**. Try the commands below, **Model for the next message**, **Switch provider…**, **Export JSON** and **Export Markdown**. Reopen a conversation from History.
 7. **Routing settings** — edit and reset **My preferences** or view **Routing policy** (only `admin` can change it).

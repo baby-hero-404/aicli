@@ -13,7 +13,9 @@ func All() map[string]profile.Profile {
 			Command: "codex",
 			// Plain text output by default; with Request.OnEvent the adapter adds `--json` and
 			// decodes the JSONL events (cli/codex). Resume uses `codex exec resume <id>`.
-			Args: []string{"exec", "--dangerously-bypass-approvals-and-sandbox", profile.PromptFileInstruction},
+			// Off: the apps connected to a ChatGPT account, which act outside the sandbox, and the plugins
+			// that codex downloads by itself.
+			Args: []string{"exec", "--dangerously-bypass-approvals-and-sandbox", "--disable", "apps", "--disable", "plugins", profile.PromptFileInstruction},
 			// "codex login status" is read-only and prints "Logged in using
 			// ChatGPT" on success (verified against the real binary).
 			AuthCheckCommand:   "codex login status",
@@ -29,7 +31,7 @@ func All() map[string]profile.Profile {
 			LoginCommand:    []string{"codex", "login"},
 			// Plain `codex login` waits for the browser on a local port of its own machine.
 			RemoteLoginCommand: []string{"codex", "login", "--device-auth"},
-			// Delivered in a job on codex 0.179.0 (docs/agents.md).
+			// Delivered in jobs on codex 0.177.3 and 0.179.0 (see Evidence in cli/codex).
 			OutputSchemaFlag: "--output-schema", OutputSchemaMode: "file",
 		},
 		"openai_codex_notools": {

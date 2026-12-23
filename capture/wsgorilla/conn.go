@@ -3,7 +3,7 @@
 // Wire protocol (server to client, JSON text frames):
 //
 //	{"type":"stdout","data":"..."}      terminal output
-//	{"type":"error","message":"..."}    a session error
+//	{"type":"error","message":"...","requestId":"..."}  a session error, and the ID of its log record
 //	{"type":"exit","payload":{path:content}}  the session ended; payload holds collected files
 //
 // Client to server: raw text/binary frames are terminal input, except a frame starting with
@@ -82,6 +82,11 @@ func (c *Conn) SendStdout(format string, args ...any) {
 // SendError reports a session error to the client.
 func (c *Conn) SendError(format string, args ...any) {
 	_ = c.sendJSON(map[string]any{"type": "error", "message": fmt.Sprintf(format, args...)})
+}
+
+// sendFailure is SendError with the ID to ask the operator about.
+func (c *Conn) sendFailure(requestID, message string) {
+	_ = c.sendJSON(map[string]any{"type": "error", "message": message, "requestId": requestID})
 }
 
 // SendExit tells the client the session ended and hands over the collected files. A nil map sends

@@ -1,4 +1,4 @@
-import { Route } from "./routing.js";
+import { Attempt, Route } from "./routing.js";
 export type EventKind = "user.message" | "turn.started" | "assistant.text" | "tool.use" | "tool.result" | "turn.completed" | "turn.failed" | "turn.cancelled";
 export type TurnStatus = "running" | "completed" | "failed" | "cancelled";
 export interface Conversation {
@@ -49,6 +49,7 @@ export interface ConversationEvent {
   text?: string;
   tool?: ToolInfo;
   /**
+   * For user.message: `request_id`, under which the server logged the message and its turn.
    * For turn.failed: `failure` (for example "quota_exceeded") and, when known, `retry_after_seconds`.
    * On the final event of a turn run on a pooled account: `account_id`; of a routed one: `reason`,
    * `provider`, `model`, `raw_model`, `tier`, `effort`.
@@ -87,5 +88,9 @@ export declare class ApiError extends Error {
   readonly code: string;
   /** When trying again may help, if the server said so. */
   readonly retryAfterSeconds?: number;
-  constructor(status: number, code: string, message: string, retryAfterSeconds?: number);
+  /** The ID under which the server logged the request: what an operator needs to look into it. */
+  readonly requestId?: string;
+  /** What was started before it failed, for AicliClient.ask and run. */
+  readonly attempts?: Attempt[];
+  constructor(status: number, code: string, message: string, retryAfterSeconds?: number, requestId?: string, attempts?: Attempt[]);
 }

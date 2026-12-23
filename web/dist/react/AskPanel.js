@@ -1,5 +1,6 @@
 "use client";
 import { ApiError } from "../client/types.js";
+import { failureMessage, withReported } from "./model.js";
 import { describeRequest } from "./describe.js";
 import { cls } from "./MessageList.js";
 import { useClient } from "./AicliProvider.js";
@@ -11,14 +12,28 @@ const pre = {
 	whiteSpace: "pre-wrap",
 	overflowWrap: "anywhere"
 };
-function describeSelection({ provider, model, rawModel, tier, effort, rawEffort }) {
-	const name = model && rawModel && model !== rawModel ? `${model} (${rawModel})` : model || rawModel;
+function describeSelection({ provider, model, rawModel, reportedModel, tier, effort, rawEffort }) {
+	const name = withReported(model && rawModel && model !== rawModel ? `${model} (${rawModel})` : model || rawModel, rawModel, reportedModel);
 	return [
 		provider && `Provider: ${provider}`,
 		name && `Model: ${name}`,
 		tier && `Quality: ${tier}`,
 		(effort || rawEffort) && `Effort: ${effort || rawEffort}`
 	].filter(Boolean).join(" · ") || "Automatic";
+}
+/** Every start of a CLI for one prompt, and why the request moved on. */
+function Attempts({ list }) {
+	return /* @__PURE__ */ jsxs("details", {
+		className: "aicli-attempts",
+		children: [/* @__PURE__ */ jsxs("summary", { children: [
+			"What was tried (",
+			list.length,
+			")"
+		] }), /* @__PURE__ */ jsx("ol", {
+			"aria-label": "What was tried",
+			children: list.map((a, i) => /* @__PURE__ */ jsx("li", { children: `${a.provider} · ${a.rawModel}: ${a.reason ? failureMessage(a.reason) : "answered"} (${(a.elapsedMs / 1e3).toFixed(1)} s)` }, i))
+		})]
+	});
 }
 /** One prompt and its answer, without a conversation: a plain question, or a job on one of the host's tasks. */
 function AskPanel({ tasks = [], task: assigned, examplePrompt, className }) {
@@ -27,12 +42,13 @@ function AskPanel({ tasks = [], task: assigned, examplePrompt, className }) {
 	const input = useRef(null);
 	const [prompt, setPrompt] = useState("");
 	const [selected, setSelected] = useState("");
-	const task = assigned?.key ?? selected;
+	const task = assigned?.key ?? tasks.find((t) => t.key === selected)?.key ?? "";
 	const isJob = assigned !== void 0 || task !== "";
 	const missingTask = isJob && !task;
 	const route = usePromptRoute(isJob ? "jobs" : "ask", !missingTask);
 	const [result, setResult] = useState(null);
 	const [error, setError] = useState(null);
+	const [failed, setFailed] = useState([]);
 	const [working, setWorking] = useState(false);
 	const running = useRef(null);
 	const canSubmit = !working && prompt.trim() !== "" && !missingTask && route.ready;
@@ -48,6 +64,7 @@ function AskPanel({ tasks = [], task: assigned, examplePrompt, className }) {
 		running.current = ac;
 		setWorking(true);
 		setError(null);
+		setFailed([]);
 		setResult(null);
 		try {
 			setResult(await (isJob ? client.run({
@@ -60,6 +77,7 @@ function AskPanel({ tasks = [], task: assigned, examplePrompt, className }) {
 			}, ac.signal)));
 		} catch (err) {
 			if (err instanceof ApiError && err.code === "choice_expired") route.reload();
+			if (err instanceof ApiError) setFailed(err.attempts ?? []);
 			setError(ac.signal.aborted ? "Cancelled." : describeRequest(err));
 		} finally {
 			setWorking(false);
@@ -152,6 +170,7 @@ function AskPanel({ tasks = [], task: assigned, examplePrompt, className }) {
 				className: "aicli-error",
 				children: error
 			}),
+			failed.length > 0 && /* @__PURE__ */ jsx(Attempts, { list: failed }),
 			result && /* @__PURE__ */ jsxs("div", {
 				className: "aicli-assistant",
 				children: [
@@ -183,6 +202,7 @@ function AskPanel({ tasks = [], task: assigned, examplePrompt, className }) {
 							result.usage && ` · ${result.usage.tokens} tokens`
 						]
 					}),
+					result.attempts && result.attempts.length > 1 && /* @__PURE__ */ jsx(Attempts, { list: result.attempts }),
 					result.route.relaxed && result.route.relaxed.length > 0 && /* @__PURE__ */ jsxs("p", {
 						className: "aicli-hint",
 						children: [

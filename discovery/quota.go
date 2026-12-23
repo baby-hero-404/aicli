@@ -68,7 +68,7 @@ func (s *Service) Quota(ctx context.Context, accountID string) (QuotaReport, err
 	}
 	report := QuotaReport{AccountID: login.AccountID, CLI: login.CLI, Version: version, At: s.cfg.Now()}
 	var readErr error
-	err = account.UseLease(ctx, s.cfg.Accounts, s.cfg.Runner, lease, func(ctx context.Context) account.Use {
+	err = account.UseLease(ctx, s.cfg.Accounts, s.cfg.Runner, lease, s.cfg.Logger, func(ctx context.Context) account.Use {
 		var use account.Use
 		if now, ok := LoginOf(lease.Account); !ok || now != login {
 			readErr = ErrReplaced

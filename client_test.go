@@ -731,3 +731,76 @@ func TestHiddenOnOneLoginOnly(t *testing.T) {
 		t.Errorf("the login that shows it: %v", err)
 	}
 }
+
+// The planner decides "hidden" per login, so the merged catalog may call a model hidden only when
+// every login does, whichever login comes first.
+func TestCatalogModelHiddenOnOneLoginOnly(t *testing.T) {
+	for name, hiddenOn := range map[string]string{"first login hides it": "x", "second login hides it": "y"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, nil)
+			for _, login := range []string{"x", "y"} {
+				reed := entry("reed", allEfforts...)
+				reed.Hidden = login == hiddenOn
+				f.runner.models[login] = []model.Entry{reed}
+			}
+			f.signIn("y", "cli:codex", "openai_codex", nil)
+			f.refresh()
+			f.perms.Providers[0].Hidden = []string{"reed"}
+			cat, err := f.client.Catalog(t.Context(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(cat.Providers[0].Models, func(m CatalogModel) bool { return m.RawID == "reed" })
+			if i < 0 || cat.Providers[0].Models[i].Hidden {
+				t.Errorf("model %d of %+v, want listed and not hidden", i, cat.Providers[0].Models)
+			}
+		})
+	}
+}
+
+// A saved setting that allows a fallback applies to a call that says nothing; one call can refuse it.
+func TestFallbackChoices(t *testing.T) {
+	yes := true
+	key := func(name string, of func(FallbackChoice) string) func(ChoiceList) []string {
+		return func(l ChoiceList) []string {
+			i := slices.IndexFunc(l.Fallbacks, func(f FallbackChoice) bool { return f.Name == name })
+			return []string{of(l.Fallbacks[i])}
+		}
+	}
+	allow, deny := func(f FallbackChoice) string { return f.Key }, func(f FallbackChoice) string { return f.DenyKey }
+	for name, tt := range map[string]struct {
+		saved *bool
+		keys  func(ChoiceList) []string
+		want  routing.Kind // empty: another provider answers
+	}{
+		"default follows a setting that allows": {&yes, func(ChoiceList) []string { return nil }, ""},
+		"never beats a setting that allows":     {&yes, key("provider", deny), routing.KindQuotaExhausted},
+		"default without a setting":             {nil, func(ChoiceList) []string { return nil }, routing.KindQuotaExhausted},
+		"allow without a setting":               {nil, key("provider", allow), ""},
+		"never for another choice only":         {&yes, key("model", deny), ""},
+		"allow and never together": {nil, func(l ChoiceList) []string {
+			return append(key("provider", allow)(l), key("provider", deny)(l)...)
+		}, routing.KindInvalidRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, func(c *Config, _ *fixture) { c.Settings = routing.Settings{ProviderFallback: tt.saved} })
+			f.runner.answer = func(acc string) *run.OneShotResult {
+				if acc == "x" {
+					return &run.OneShotResult{ErrorKind: run.ErrorKindQuota, QuotaScope: cli.QuotaScopeLogin}
+				}
+				return nil
+			}
+			list, err := f.client.ChoiceList(t.Context(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			atlas := slices.IndexFunc(list.Models, func(c Choice) bool { return c.Name == "atlas" })
+			keys := append([]string{list.Providers[0].Key, list.Models[atlas].Key}, tt.keys(list)...)
+			res, err := f.ask(WithChoices(keys...))
+			kind(t, err, tt.want)
+			if err == nil && res.Route.Provider != "claude" {
+				t.Errorf("provider = %q, want claude", res.Route.Provider)
+			}
+		})
+	}
+}

@@ -29,8 +29,15 @@ type ChoiceList struct {
 	Efforts   []Choice         `json:"efforts"`
 	Models    []Choice         `json:"models"`
 	Providers []ProviderChoice `json:"providers"`
-	// Fallbacks are the ones that a call may ask for.
-	Fallbacks []Choice `json:"fallbacks"`
+	// Fallbacks are the ones that a call may allow or forbid. One that the host forbids is not listed.
+	Fallbacks []FallbackChoice `json:"fallbacks"`
+}
+
+// FallbackChoice is a constraint that a call may give up. Key allows it and DenyKey forbids it, for that
+// call only; with neither the settings decide.
+type FallbackChoice struct {
+	Choice
+	DenyKey string `json:"denyKey"`
 }
 
 // Choice is one thing to choose. Name is text for people.
@@ -102,7 +109,7 @@ func (c *Client) ChoiceList(ctx context.Context, jobs bool) (ChoiceList, error) 
 		return ChoiceList{}, err
 	}
 	until := c.cfg.Now().Add(ChoiceTTL)
-	out := ChoiceList{Revision: cat.Revision, ExpiresAt: until, Tiers: []Choice{}, Efforts: []Choice{}, Models: []Choice{}, Providers: []ProviderChoice{}, Fallbacks: []Choice{}}
+	out := ChoiceList{Revision: cat.Revision, ExpiresAt: until, Tiers: []Choice{}, Efforts: []Choice{}, Models: []Choice{}, Providers: []ProviderChoice{}, Fallbacks: []FallbackChoice{}}
 	seal := func(x choice) string {
 		x.User, x.Revision, x.Until, x.Jobs = who.subject.UserID, cat.Revision, until, jobs
 		b, _ := json.Marshal(x) // strings, a time and a bool always marshal
@@ -159,7 +166,10 @@ func (c *Client) ChoiceList(ctx context.Context, jobs bool) (ChoiceList, error) 
 		{"effort", who.perms.ForbidEffortFallback}, {"tier", who.perms.ForbidTierFallback},
 	} {
 		if !f.forbid {
-			out.Fallbacks = append(out.Fallbacks, Choice{Key: seal(choice{Kind: "fallback", Value: f.name}), Name: f.name})
+			out.Fallbacks = append(out.Fallbacks, FallbackChoice{
+				Choice:  Choice{Key: seal(choice{Kind: "fallback", Value: f.name}), Name: f.name},
+				DenyKey: seal(choice{Kind: "no fallback", Value: f.name}),
+			})
 		}
 	}
 	return out, nil
@@ -229,10 +239,11 @@ func (x choice) apply(ch *choices) error {
 		o = WithEffort(model.Effort(x.Value))
 	case "raw effort":
 		o = WithRawEffort(x.Value)
-	case "fallback":
+	case "fallback", "no fallback":
+		allow := x.Kind == "fallback"
 		o = map[string]Option{
-			"provider": WithProviderFallback(true), "model": WithModelFallback(true),
-			"effort": WithEffortFallback(true), "tier": WithTierFallback(true),
+			"provider": WithProviderFallback(allow), "model": WithModelFallback(allow),
+			"effort": WithEffortFallback(allow), "tier": WithTierFallback(allow),
 		}[x.Value]
 	}
 	if o == nil {

@@ -397,9 +397,9 @@ func newServer(cfg serverConfig) (http.Handler, *aicli.Client, *janitor.Janitor,
 		Policy:              policy,
 		AllowUnverifiedJobs: true,
 		Workspace:           workspace,
+		Logger:              logger,
 		Conversations: &conversation.Config{
-			Store:  convStore,
-			Logger: logger,
+			Store: convStore,
 			Routing: &conversation.Routing{
 				StateRoot: routedSessions,
 				Transfer: &conversation.Transfer{
@@ -528,6 +528,7 @@ func mountAccounts(mux *http.ServeMux, cfg serverConfig, store account.Store, ru
 			AllowedOrigins: allowed,
 			Banner:         api.LoginBanner,
 			OnComplete:     api.CompleteLogin,
+			Logger:         cfg.logger,
 		}
 		mux.HandleFunc("GET /api/pool/login/ws", func(w http.ResponseWriter, r *http.Request) {
 			ws.ServeTerminal(w, r, accountapi.TicketScope)

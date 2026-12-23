@@ -4,6 +4,7 @@ package codexmodels
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/model"
@@ -15,6 +16,8 @@ const (
 	clientName   = "aicli"
 	// refreshMethod asks the client for new ChatGPT tokens. aicli has none to give.
 	refreshMethod = "account/chatgptAuthTokens/refresh"
+	// cacheFile is where codex keeps the last list that its backend sent, below its state directory.
+	cacheFile = "models_cache.json"
 )
 
 // Args starts the app server. The server exits when its stdin closes.
@@ -22,8 +25,11 @@ func Args() []string { return []string{"app-server"} }
 
 // Signals says what a recorded CLI version's answer proves. The zero value proves nothing.
 type Signals struct {
-	// Live: the list comes from the signed-in account's backend. Empty: an empty list from it is an
-	// answer, not a failure.
+	// Live: this version writes cacheFile when the signed-in account's backend sent the list, and only
+	// then. Without a login, or when the backend fails, codex answers with the list built into it and
+	// says nothing. So the file is read too, and the list is live if both name the same models. This
+	// holds for a probe, whose state directory starts without the file. Empty: an empty list from the
+	// backend is an answer, not a failure.
 	Live, Empty bool
 }
 
@@ -36,6 +42,8 @@ type Dialogue struct {
 	pages    int
 	cursors  map[string]bool
 	models   []model.Entry
+	asked    bool // for cacheFile
+	live     bool
 	complete bool
 }
 
@@ -71,6 +79,9 @@ func (d *Dialogue) Line(line []byte) ([]byte, bool, error) {
 		return reply, false, err
 	case first:
 		return append(initialized(), d.ask("")...), false, nil
+	case d.asked:
+		d.live, d.complete = d.sentByBackend(result), true
+		return nil, true, nil
 	}
 	return d.page(result)
 }
@@ -96,6 +107,10 @@ func (d *Dialogue) page(result json.RawMessage) ([]byte, bool, error) {
 	}
 	d.pages++
 	if p.NextCursor == nil || *p.NextCursor == "" {
+		if d.signals.Live && d.session.home != "" {
+			d.asked, d.session.mayRefuse = true, true
+			return d.session.ask("fs/readFile", map[string]any{"path": d.session.home + "/" + cacheFile}), false, nil
+		}
 		d.complete = true
 		return nil, true, nil
 	}
@@ -108,6 +123,32 @@ func (d *Dialogue) page(result json.RawMessage) ([]byte, bool, error) {
 	}
 	d.cursors[cursor] = true
 	return d.ask(cursor), false, nil
+}
+
+// sentByBackend reports whether the answer holds a cacheFile of this version with exactly the listed models.
+func (d *Dialogue) sentByBackend(result json.RawMessage) bool {
+	var file struct {
+		Data []byte `json:"dataBase64"`
+	}
+	var cache struct {
+		Version string `json:"client_version"`
+		Models  *[]struct {
+			Slug string `json:"slug"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(result, &file) != nil || json.Unmarshal(file.Data, &cache) != nil || cache.Version != d.session.version || cache.Models == nil {
+		return false
+	}
+	var sent, listed []string
+	for _, m := range *cache.Models {
+		sent = append(sent, m.Slug)
+	}
+	for _, m := range d.models {
+		listed = append(listed, m.ID)
+	}
+	slices.Sort(sent)
+	slices.Sort(listed)
+	return slices.Equal(sent, listed)
 }
 
 func (e entry) entry() model.Entry {
@@ -134,10 +175,10 @@ func (d *Dialogue) Result() (model.Listing, error) {
 		return model.Listing{}, cli.ModelProbeFailure(cli.ModelProbeIncomplete, "the CLI stopped before the end of the list")
 	}
 	l := model.Listing{Source: model.SourceUnknown, Models: d.models}
-	if d.signals.Live {
+	if d.live {
 		l.Source = model.SourceLive
 	}
-	return cli.CheckListing(l, d.signals.Live && d.signals.Empty)
+	return cli.CheckListing(l, d.live && d.signals.Empty)
 }
 
 func request(id int, method string, params map[string]any) []byte {

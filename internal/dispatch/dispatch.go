@@ -4,6 +4,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/discovery"
+	"github.com/baby-hero-404/aicli/internal/diag"
 	"github.com/baby-hero-404/aicli/routing"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -41,6 +43,8 @@ type Dispatcher struct {
 	// Limit is how many times a stateless call may start a CLI. Zero means the default.
 	Grace time.Duration
 	Limit int
+	// Logger gets one record per started CLI, and one per provider that was passed over; nil discards.
+	Logger *slog.Logger
 	// Now and Sleep are for tests.
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -65,10 +69,22 @@ type Route struct {
 	Login     account.Login
 	// Version is the CLI version that was asked for.
 	Version string
+	// Attempts are the starts of a CLI for the call, in order.
+	Attempts []Attempt
 	// Dispatches counts how many times a CLI was started for the call.
 	Dispatches int
 	// ReportedModel is what the CLI said it ran, if it did.
 	ReportedModel string
+}
+
+// Attempt is one start of a CLI. Model is the CLI's name for it, and Reason why the attempt failed; it is
+// empty for an answer.
+type Attempt struct {
+	Provider, Model string
+	Login           account.Login
+	Reason          routing.Kind
+	Started         time.Time
+	Elapsed         time.Duration
 }
 
 // attempt is one start of a CLI and what became of it. fatal ends the call; retry is why another
@@ -78,6 +94,7 @@ type attempt struct {
 	fatal      error
 	retryAfter time.Time
 	reported   string
+	unstarted  bool // it failed before the CLI was started
 }
 
 type tried struct {
@@ -88,12 +105,13 @@ type tried struct {
 // state is the bookkeeping of one call.
 type state struct {
 	*Dispatcher
-	call       Call
-	grace      map[string]time.Duration // left, by provider
-	tried      map[tried]bool
-	dispatches int
-	last       error // of the last failed attempt
-	at         Route // of the last attempt
+	call     Call
+	grace    map[string]time.Duration // left, by provider
+	tried    map[tried]bool
+	attempts []Attempt
+	idle     time.Time // when the call began to look for its next login
+	last     error     // of the last failed attempt
+	at       Route     // of the last attempt
 
 	quota, auth, busy, down, noCatalog, gone bool
 	retryAt                                  time.Time
@@ -130,7 +148,7 @@ func (d *Dispatcher) limit() int {
 // start tries the candidates until one attempt is final. once means that nothing may follow a started
 // CLI, whatever came of it.
 func (d *Dispatcher) start(ctx context.Context, call Call, once bool, do func(ctx context.Context, l *account.Lease, c routing.Candidate) attempt) (Route, error) {
-	s := &state{Dispatcher: d, call: call, grace: map[string]time.Duration{}, tried: map[tried]bool{}}
+	s := &state{Dispatcher: d, call: call, grace: map[string]time.Duration{}, tried: map[tried]bool{}, idle: d.now()}
 	list := call.Plan.Candidates
 	for from := 0; from < len(list); {
 		to := from + 1
@@ -144,12 +162,14 @@ func (d *Dispatcher) start(ctx context.Context, call Call, once bool, do func(ct
 		}
 		route, done, err := s.block(ctx, list[from:to], once, do)
 		if done {
-			route.Dispatches = s.dispatches
+			route.Attempts, route.Dispatches = s.attempts, len(s.attempts)
 			return route, err
 		}
 		from = to
 	}
-	return Route{Dispatches: s.dispatches}, s.exhausted()
+	route := s.at // the last attempt; empty when there was none
+	route.Attempts, route.Dispatches = s.attempts, len(s.attempts)
+	return route, s.exhausted()
 }
 
 // block tries the candidates between which nothing is given up: whatever is free first, then what gets
@@ -165,6 +185,7 @@ func (s *state) block(ctx context.Context, block []routing.Candidate, once bool,
 	poll := pollFirst
 	for {
 		busy := false
+		var over routing.Kind // why a login was not taken in this round
 		for _, c := range block {
 			for {
 				if err := ctx.Err(); err != nil {
@@ -174,7 +195,7 @@ func (s *state) block(ctx context.Context, block []routing.Candidate, once bool,
 				var none *account.NoAccountError
 				if errors.As(err, &none) {
 					busy = busy || none.Busy
-					s.note(none)
+					over = cmp.Or(s.note(none), over)
 					break
 				}
 				if err != nil {
@@ -182,22 +203,27 @@ func (s *state) block(ctx context.Context, block []routing.Candidate, once bool,
 				}
 				route := Route{Candidate: c, Login: account.Login{AccountID: lease.Account.ID, Generation: lease.Account.Generation}}
 				skip, err := s.check(ctx, c, lease)
+				over = cmp.Or(skip, over)
 				if err != nil {
 					s.release(ctx, lease)
 					return route, true, err
 				}
 				s.tried[s.key(c, route.Login)] = true
-				if skip {
+				if skip != "" {
 					s.release(ctx, lease)
 					continue
 				}
-				if s.dispatches >= s.limit() {
+				if len(s.attempts) >= s.limit() {
 					// Usually untried sees this coming, but it cannot tell when the store fails.
 					s.release(ctx, lease)
 					return s.at, true, tooMany()
 				}
-				s.dispatches++
+				began := s.now()
 				a := do(ctx, lease, c)
+				if a.unstarted {
+					return route, true, a.fatal
+				}
+				s.attempted(ctx, c, lease, began, a.fatal)
 				route.ReportedModel = a.reported
 				s.at = route
 				s.moved(ctx, c, lease, a.reported)
@@ -212,16 +238,18 @@ func (s *state) block(ctx context.Context, block []routing.Candidate, once bool,
 				default:
 					s.auth = true
 				}
-				if s.dispatches >= s.limit() && s.untried(ctx) {
+				if len(s.attempts) >= s.limit() && s.untried(ctx) {
 					return route, true, tooMany()
 				}
 			}
 		}
 		if !busy {
+			s.passedOver(ctx, provider, over)
 			return Route{}, false, nil
 		}
 		if s.grace[provider] <= 0 {
 			s.busy = true
+			s.passedOver(ctx, provider, routing.KindBusy)
 			return Route{}, false, nil
 		}
 		wait := min(time.Duration(float64(poll)*(0.8+0.4*rand.Float64())), s.grace[provider])
@@ -233,6 +261,49 @@ func (s *state) block(ctx context.Context, block []routing.Candidate, once bool,
 		s.grace[provider] -= max(s.now().Sub(began), wait)
 		poll = min(poll*2, pollMax)
 	}
+}
+
+// attempted keeps and logs what became of a started CLI.
+func (s *state) attempted(ctx context.Context, c routing.Candidate, l *account.Lease, began time.Time, err error) {
+	a := Attempt{
+		Provider: c.Provider, Model: c.Model, Login: account.Login{AccountID: l.Account.ID, Generation: l.Account.Generation},
+		Reason: routing.KindOf(err), Started: began, Elapsed: s.now().Sub(began),
+	}
+	s.attempts = append(s.attempts, a)
+	level := slog.LevelInfo
+	attrs := []slog.Attr{
+		slog.Int("attempt", len(s.attempts)), slog.String("provider", a.Provider), slog.String("model", a.Model),
+		slog.String("cli_version", c.Version(l.Account.ID)), slog.String("account_id", l.Account.ID), slog.String("lease_id", l.ID),
+		slog.Int64("duration_ms", a.Elapsed.Milliseconds()), slog.Int64("lease_wait_ms", began.Sub(s.idle).Milliseconds()),
+	}
+	if err != nil {
+		level = slog.LevelWarn
+		attrs = append(attrs, slog.String("reason", string(a.Reason)))
+		var known *routing.Error
+		if errors.As(err, &known) {
+			attrs = append(attrs, slog.String("detail", known.Detail)) // a fixed sentence or SafeError
+			if known.Err != nil {
+				attrs = append(attrs, slog.Any("err", known.Err)) // from aicli, a store or the runtime
+			}
+		}
+	}
+	s.logger(ctx).LogAttrs(ctx, level, "dispatch: attempt", attrs...)
+	s.idle = s.now()
+}
+
+// passedOver logs why a provider's logins were left without starting a CLI on them. There is nothing to
+// say about those that were all tried.
+func (s *state) passedOver(ctx context.Context, provider string, why routing.Kind) {
+	if why != "" {
+		s.logger(ctx).Info("dispatch: passed over", "provider", provider, "reason", string(why), "lease_wait_ms", s.now().Sub(s.idle).Milliseconds())
+	}
+}
+
+func (d *Dispatcher) logger(ctx context.Context) *slog.Logger {
+	if d.Logger == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return diag.Logger(ctx, d.Logger)
 }
 
 func tooMany() error {
@@ -263,29 +334,29 @@ func (s *state) key(c routing.Candidate, l account.Login) tried {
 	return tried{l, c.Provider, c.Model, c.CLIEffort}
 }
 
-// check looks once more at what may have changed since the plan was made. skip drops the login for this
-// candidate without counting an attempt.
-func (s *state) check(ctx context.Context, c routing.Candidate, l *account.Lease) (skip bool, err error) {
+// check looks once more at what may have changed since the plan was made. skip, if not empty, is why the
+// login is dropped for this candidate without counting an attempt.
+func (s *state) check(ctx context.Context, c routing.Candidate, l *account.Lease) (skip routing.Kind, err error) {
 	if s.call.Recheck != nil {
 		if err := s.call.Recheck(ctx, c, l.Account); err != nil {
-			return false, err
+			return "", err
 		}
 	}
 	if c.Alias == "" {
-		return false, nil
+		return "", nil
 	}
 	err = s.Models.CheckAlias(ctx, l.Account.ID, c.Alias, c.Model)
 	switch {
 	case errors.Is(err, discovery.ErrAliasMoved):
 		s.gone = true
-		return true, nil
+		return routing.KindModelUnavailable, nil
 	case errors.Is(err, discovery.ErrCatalogUnavailable):
 		s.noCatalog = true
-		return true, nil
+		return routing.KindCatalogUnavailable, nil
 	case err != nil:
-		return false, failure(ctx, err)
+		return "", failure(ctx, err)
 	}
-	return false, nil
+	return "", nil
 }
 
 // moved notes that an alias ran another model than the list says.
@@ -305,18 +376,22 @@ func (s *state) release(ctx context.Context, l *account.Lease) {
 	bg, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer stop()
 	if err := s.Pool.Store.Release(bg, l.Account.ID, l.ID, l.Account.Revision, "", account.Outcome{}); err != nil {
-		slog.Default().Warn("dispatch: a login that was not used could not be given back", "account_id", l.Account.ID, "err", err)
+		s.logger(ctx).Warn("dispatch: a login that was not used could not be given back", "account_id", l.Account.ID, "err", err)
 	}
 }
 
-func (s *state) note(none *account.NoAccountError) {
+// note keeps why no login was to be had, and returns it; it is empty when that says nothing.
+func (s *state) note(none *account.NoAccountError) routing.Kind {
 	switch none.Kind {
 	case account.KindQuota:
 		s.quota = true
 		s.retry(none.RetryAfter)
+		return routing.KindQuotaExhausted
 	case account.KindUncertain:
 		s.down = true
+		return routing.KindLoginUnavailable
 	}
+	return ""
 }
 
 func (s *state) retry(at time.Time) {
@@ -456,7 +531,7 @@ func (d *Dispatcher) Job(ctx context.Context, call Call, request func(routing.Ca
 		req, err := request(c, l.Account)
 		if err != nil {
 			(&state{Dispatcher: d}).release(ctx, l)
-			return attempt{fatal: failure(ctx, err)}
+			return attempt{fatal: failure(ctx, err), unstarted: true}
 		}
 		req.Model, req.Effort, req.EffortListed, req.CLIVersion = c.Name(), c.CLIEffort, c.CLIEffort != "", c.Version(l.Account.ID)
 		version = req.CLIVersion

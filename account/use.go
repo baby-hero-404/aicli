@@ -25,22 +25,25 @@ type Use struct {
 // ended, because the token a rewritten file replaces may be spent. It does not renew the lease: take
 // one that outlives fn. Pool does more, for runs of any length. runner is what fn starts the CLI
 // with; if it is a *run.Runner, or has the same Discard, the files it kept are deleted at the end.
+// log gets what changed about the login (see Pool.Logger) and may be nil.
 //
 // The error wraps ErrCredentialWriteBack when the new files could not be stored. It is another one
 // when the lease could not be released. Either way the account becomes Uncertain, unless its login
 // was replaced meanwhile (ErrLeaseLost).
-func UseLease(ctx context.Context, s Store, runner any, lease *Lease, fn func(ctx context.Context) Use) (err error) {
+func UseLease(ctx context.Context, s Store, runner any, lease *Lease, log *slog.Logger, fn func(ctx context.Context) Use) (err error) {
 	id, rev := lease.Account.ID, lease.Account.Revision
 	use := Use{Outcome: Outcome{Uncertain: true}} // if fn panics
 	defer func() {
 		bg, stop := context.WithTimeout(context.WithoutCancel(ctx), bookkeepingTimeout)
 		defer stop()
-		stored := err == nil
-		if rerr := s.Release(bg, id, lease.ID, rev, "", use.Outcome); rerr != nil {
+		saveErr := err
+		rerr := s.Release(bg, id, lease.ID, rev, "", use.Outcome)
+		if rerr != nil {
 			err = errors.Join(err, fmt.Errorf("account: release lease: %w", rerr))
 		}
+		logState(ctx, log, ending{lease: lease, outcome: use.Outcome, updated: len(use.UpdatedFiles) > 0, saveErr: saveErr, relErr: rerr})
 		if len(use.UpdatedFiles) > 0 && !use.Outcome.Uncertain {
-			discard(bg, s, runner, lease, stored && err == nil)
+			discard(bg, s, runner, lease, log, err == nil)
 		}
 	}()
 	use = fn(ctx)
@@ -68,7 +71,7 @@ func UseLease(ctx context.Context, s Store, runner any, lease *Lease, fn func(ct
 // discard deletes the login files that the runtime kept for a lease whose process has ended. settled
 // means that the store has them and the lease is released. If not, they are what a recovery needs,
 // unless the login they belong to is gone.
-func discard(ctx context.Context, s Store, runner any, lease *Lease, settled bool) {
+func discard(ctx context.Context, s Store, runner any, lease *Lease, log *slog.Logger, settled bool) {
 	r, ok := runner.(interface {
 		Discard(ctx context.Context, leaseID string) error
 	})
@@ -82,6 +85,6 @@ func discard(ctx context.Context, s Store, runner any, lease *Lease, settled boo
 		}
 	}
 	if err := r.Discard(ctx, lease.ID); err != nil && !errors.Is(err, sandbox.ErrCannotReclaim) {
-		slog.Default().Warn("account: login files of a finished run were not deleted", "account_id", lease.Account.ID, "err", err)
+		leaseLogger(ctx, log, lease).Warn("account: login files of a finished run were not deleted", "err", err)
 	}
 }

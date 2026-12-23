@@ -393,7 +393,7 @@ func TestCheck(t *testing.T) {
 		{"ok", okThen(`{"loggedIn": true}`, nil), exitOK, "ok", false},
 		{"confirmed logout quarantines", okThen(`{"loggedIn": false}`, nil), exitFail, "auth_invalid", true},
 		{"inconclusive check is an error and quarantines nothing", []*sandbox.CommandResult{{}, {ExitCode: 3, Stderr: "boom"}}, exitFail, "error", false},
-		{"confirmed logout with a non-zero exit quarantines", []*sandbox.CommandResult{{}, {ExitCode: 1, Stderr: "Not logged in"}}, exitFail, "auth_invalid", true},
+		{"a non-zero exit says nothing about a key", []*sandbox.CommandResult{{}, {ExitCode: 1, Stderr: "Not logged in"}}, exitFail, "error", false},
 		{"missing binary is an error", []*sandbox.CommandResult{{ExitCode: 1}}, exitFail, "error", false},
 	}
 	for _, tt := range tests {
@@ -431,6 +431,22 @@ func TestCheck_PassesTheKeyAndNetworkToTheRuntime(t *testing.T) {
 		if req.CredentialEnv["ANTHROPIC_API_KEY"] != apiKey || req.NetworkMode != sandbox.NetworkModeBridge {
 			t.Errorf("request = %+v", req)
 		}
+	}
+}
+
+func TestCheck_DeadLoginWithANonZeroExit(t *testing.T) {
+	r := newRig(t)
+	r.login = func(_ []string, home string, _ []string) error { return writeLogin(home) }
+	if code := r.run("login", "--profile", "openai_codex", "--id", "o"); code != exitOK {
+		t.Fatal(r.errOut.String())
+	}
+	r.out.Reset()
+	r.rt.Results = []*sandbox.CommandResult{{}, {ExitCode: 1, Stderr: "Not logged in"}}
+	if code := r.run("check", "--id", "o"); code != exitFail || strings.TrimSpace(r.out.String()) != "auth_invalid" {
+		t.Errorf("exit = %d, out = %q, stderr = %q", code, r.out.String(), r.errOut.String())
+	}
+	if acc, _ := r.get("o"); !acc.AuthInvalid || acc.ActiveLeases != 0 {
+		t.Errorf("account = %+v, want it quarantined and no lease left", acc)
 	}
 }
 

@@ -4,7 +4,7 @@ import { describe, describeRequest } from "./describe.js";
 import { cls } from "./MessageList.js";
 import { useClient } from "./AicliProvider.js";
 import { PromptRoute, usePromptRoute } from "./PromptRoute.js";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 // src/react/ConversationList.tsx
 /**
@@ -18,6 +18,7 @@ function ConversationList({ profile, profiles, tasks, selectedId, canCreate = tr
 	const [chosenProfile, setChosenProfile] = useState(profile ?? options[0]);
 	const activeProfile = options.includes(chosenProfile) ? chosenProfile : options[0];
 	const [items, setItems] = useState([]);
+	const created = useRef([]);
 	const [next, setNext] = useState();
 	const [loading, setLoading] = useState(true);
 	const [creating, setCreating] = useState(false);
@@ -46,8 +47,9 @@ function ConversationList({ profile, profiles, tasks, selectedId, canCreate = tr
 	]);
 	useEffect(() => {
 		const ac = new AbortController();
+		created.current = [];
 		client.conversations.list({ limit: pageSize }, ac.signal).then((page) => {
-			setItems(page.items);
+			setItems([...created.current.filter((c) => !page.items.some((x) => x.id === c.id)), ...page.items]);
 			setNext(page.nextCursor);
 			setLoading(false);
 		}, (err) => {
@@ -91,7 +93,8 @@ function ConversationList({ profile, profiles, tasks, selectedId, canCreate = tr
 				...activeModel ? { model: activeModel } : {},
 				...activeEffort ? { effort: activeEffort } : {}
 			});
-			setItems((prev) => [c, ...prev]);
+			created.current = [c, ...created.current];
+			setItems((prev) => [c, ...prev.filter((x) => x.id !== c.id)]);
 			onSelect(c.id);
 		} catch (err) {
 			if (err instanceof ApiError && err.code === "choice_expired") route.reload();

@@ -484,7 +484,9 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (result *
 
 	started = true // even when the call fails: a cancelled request may still have been carried out
 	if _, err := r.client.ContainerStart(ctx, containerID, client.ContainerStartOptions{}); err != nil {
-		return interrupted("", ""), fmt.Errorf("start docker container: %w", err)
+		res := interrupted("", "")
+		res.ExitCode = -1 // it may never have run
+		return res, fmt.Errorf("start docker container: %w", err)
 	}
 
 	// Stream logs with Follow:true starting right after the container
@@ -715,7 +717,7 @@ func (r *Runtime) streamContainerLogs(ctx context.Context, containerID string, r
 
 	var logFile *os.File
 	if logFilePath != "" {
-		if err := os.MkdirAll(filepath.Dir(logFilePath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(logFilePath), 0o700); err != nil {
 			logReader.Close()
 			return nil, nil, nil, nil, nil, nil, fmt.Errorf("create run log dir: %w", err)
 		}
@@ -723,13 +725,14 @@ func (r *Runtime) streamContainerLogs(ctx context.Context, containerID string, r
 		// path (e.g. task retry re-running the same step) should not erase
 		// the previous attempt's trace, matching the checkpoint/artifact
 		// append conventions used elsewhere in this package.
-		logFile, err = os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		logFile, err = os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			logReader.Close()
 			return nil, nil, nil, nil, nil, nil, fmt.Errorf("open run log file: %w", err)
 		}
-		stdoutW = io.MultiWriter(stdoutBuf, logFile)
-		stderrW = io.MultiWriter(stderrBuf, logFile)
+		fw := watch.NewSyncWriter(logFile) // a full disk must not end the copying
+		stdoutW = io.MultiWriter(stdoutBuf, fw)
+		stderrW = io.MultiWriter(stderrBuf, fw)
 	}
 
 	// watch.Activity/watch.LoopDetector both wrap the already-composed

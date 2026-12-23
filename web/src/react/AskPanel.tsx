@@ -1,10 +1,11 @@
 "use client";
 
 import { useId, useRef, useState, type FormEvent } from "react";
-import { ApiError, type AskResult } from "../client";
+import { ApiError, type AskResult, type Attempt } from "../client";
 import { useClient } from "./AicliProvider";
 import { describeRequest } from "./describe";
 import { cls } from "./MessageList";
+import { failureMessage, withReported } from "./model";
 import { PromptRoute, usePromptRoute } from "./PromptRoute";
 
 /** Something the host lets users work on. */
@@ -26,14 +27,30 @@ export interface AskPanelProps {
 
 const pre = { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } as const;
 
-function describeSelection({ provider, model, rawModel, tier, effort, rawEffort }: AskResult["requested"]) {
-  const name = model && rawModel && model !== rawModel ? `${model} (${rawModel})` : model || rawModel;
+function describeSelection({ provider, model, rawModel, reportedModel, tier, effort, rawEffort }: AskResult["requested"] & Partial<AskResult["route"]>) {
+  const name = withReported(model && rawModel && model !== rawModel ? `${model} (${rawModel})` : model || rawModel, rawModel, reportedModel);
   return [
     provider && `Provider: ${provider}`,
     name && `Model: ${name}`,
     tier && `Quality: ${tier}`,
     (effort || rawEffort) && `Effort: ${effort || rawEffort}`,
   ].filter(Boolean).join(" · ") || "Automatic";
+}
+
+/** Every start of a CLI for one prompt, and why the request moved on. */
+function Attempts({ list }: { list: readonly Attempt[] }) {
+  return (
+    <details className="aicli-attempts">
+      <summary>What was tried ({list.length})</summary>
+      <ol aria-label="What was tried">
+        {list.map((a, i) => (
+          <li key={i}>
+            {`${a.provider} · ${a.rawModel}: ${a.reason ? failureMessage(a.reason) : "answered"} (${(a.elapsedMs / 1000).toFixed(1)} s)`}
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
 }
 
 /** One prompt and its answer, without a conversation: a plain question, or a job on one of the host's tasks. */
@@ -43,12 +60,14 @@ export function AskPanel({ tasks = [], task: assigned, examplePrompt, className 
   const input = useRef<HTMLTextAreaElement>(null);
   const [prompt, setPrompt] = useState("");
   const [selected, setSelected] = useState("");
-  const task = assigned?.key ?? selected;
+  // A chosen task that the host no longer offers falls back to an answer.
+  const task = assigned?.key ?? tasks.find((t) => t.key === selected)?.key ?? "";
   const isJob = assigned !== undefined || task !== "";
   const missingTask = isJob && !task;
   const route = usePromptRoute(isJob ? "jobs" : "ask", !missingTask);
   const [result, setResult] = useState<AskResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState<readonly Attempt[]>([]);
   const [working, setWorking] = useState(false);
   const running = useRef<AbortController | null>(null);
   const canSubmit = !working && prompt.trim() !== "" && !missingTask && route.ready;
@@ -65,11 +84,13 @@ export function AskPanel({ tasks = [], task: assigned, examplePrompt, className 
     running.current = ac;
     setWorking(true);
     setError(null);
+    setFailed([]);
     setResult(null);
     try {
       setResult(await (isJob ? client.run({ task, prompt, selection }, ac.signal) : client.ask({ prompt, selection }, ac.signal)));
     } catch (err) {
       if (err instanceof ApiError && err.code === "choice_expired") route.reload();
+      if (err instanceof ApiError) setFailed(err.attempts ?? []);
       setError(ac.signal.aborted ? "Cancelled." : describeRequest(err));
     } finally {
       setWorking(false);
@@ -139,6 +160,7 @@ export function AskPanel({ tasks = [], task: assigned, examplePrompt, className 
           {error}
         </p>
       )}
+      {failed.length > 0 && <Attempts list={failed} />}
       {result && (
         <div className="aicli-assistant">
           <span className="aicli-author">Response</span>
@@ -151,6 +173,7 @@ export function AskPanel({ tasks = [], task: assigned, examplePrompt, className 
             {result.elapsedMs} ms · {result.dispatches} {result.dispatches === 1 ? "dispatch" : "dispatches"}
             {result.usage && ` · ${result.usage.tokens} tokens`}
           </p>
+          {result.attempts && result.attempts.length > 1 && <Attempts list={result.attempts} />}
           {result.route.relaxed && result.route.relaxed.length > 0 && (
             <p className="aicli-hint">Your first choice could not serve this. Changed: {result.route.relaxed.join(", ")}.</p>
           )}

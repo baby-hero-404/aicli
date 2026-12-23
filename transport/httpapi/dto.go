@@ -91,12 +91,3 @@ type profileDTO struct {
 	Models  []string `json:"models"`
 	Efforts []string `json:"efforts"`
 }
-
-type errorBody struct {
-	Error errorDetail `json:"error"`
-}
-
-type errorDetail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}

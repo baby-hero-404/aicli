@@ -26,6 +26,9 @@ func (c *Client) newConversations(cfg conversation.Config) (*conversation.Servic
 	if cfg.Now == nil {
 		cfg.Now = c.cfg.Now
 	}
+	if cfg.Logger == nil {
+		cfg.Logger = c.cfg.Logger
+	}
 	s, err := conversation.NewService(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("aicli: %w", err)
@@ -235,6 +238,7 @@ func (h *Conversation) Info(ctx context.Context) (ConversationInfo, error) {
 // a message that was sent before returns its turn and true. The options are for this turn only, on the
 // conversation's provider.
 func (h *Conversation) Send(ctx context.Context, prompt, clientMessageID string, opts ...Option) (conversation.Turn, bool, error) {
+	ctx = withRunID(ctx) // the turn keeps it
 	s, p, err := h.c.service(ctx)
 	if err != nil {
 		return conversation.Turn{}, false, err

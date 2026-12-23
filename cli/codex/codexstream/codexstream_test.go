@@ -54,6 +54,10 @@ func TestDecode_Success(t *testing.T) {
 	if m := evs[4].Meta; m["input_tokens"] != "120" || m["output_tokens"] != "30" || m["total_tokens"] != "150" {
 		t.Errorf("meta = %v", m)
 	}
+	// Recorded on codex 0.177.3: the numbers of a resumed turn include the turns before it.
+	if m := evs[4].Meta; m[stream.MetaUsageScope] != stream.UsageCumulative {
+		t.Errorf("the count is not marked as that of the session: %v", m)
+	}
 }
 
 func TestDecode_Failures(t *testing.T) {

@@ -146,3 +146,14 @@ func TestDecode_RecordedDenial(t *testing.T) {
 		t.Errorf("denied tool results = %v, want one Bash", denied)
 	}
 }
+
+// Only a system line may carry its message as a string. On a line that is read, it is a shape
+// the decoder does not know and must count as skipped, not drop in silence.
+func TestDecode_StringMessageOnAReadLine(t *testing.T) {
+	for _, typ := range []string{"assistant", "user"} {
+		var d Decoder
+		if evs, err := d.Decode([]byte(`{"type":"` + typ + `","message":"text"}`)); err == nil {
+			t.Errorf("%s: events = %v, nil; want an error", typ, evs)
+		}
+	}
+}

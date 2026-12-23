@@ -3,11 +3,13 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/baby-hero-404/aicli/conversation"
+	"github.com/baby-hero-404/aicli/transport/internal/httpx"
 )
 
 func (a *api) events(w http.ResponseWriter, r *http.Request, p conversation.Principal) {
@@ -75,32 +77,61 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request, p conversation.Prin
 	w.WriteHeader(http.StatusOK)
 	// A long-lived response must outlive the server's write timeout, if it has one.
 	_ = rc.SetWriteDeadline(time.Time{})
-	if _, err := fmt.Fprint(w, ": ok\n\n"); err != nil || rc.Flush() != nil {
-		return
+	started, sent := time.Now(), last
+	cause := a.copyEvents(w, r, rc, ch, &sent)
+	level := slog.LevelDebug
+	if cause == streamWriteFailed {
+		level = slog.LevelInfo
 	}
+	httpx.Logger(w, a.log).LogAttrs(r.Context(), level, "stream: closed",
+		slog.String("conversation_id", id), slog.String("cause", cause),
+		slog.Int64("last_seq", sent), slog.Int64("duration_ms", time.Since(started).Milliseconds()))
+}
 
+// Why a stream was closed.
+const (
+	streamClientGone  = "client_gone"
+	streamWriteFailed = "write_failed"
+	streamEncode      = "encode_failed"
+	// streamEnded: the service is closing, or the caller may no longer read the conversation.
+	streamEnded = "ended"
+)
+
+// copyEvents sends events until the stream has to end and says why. sent is the last one that was written.
+func (a *api) copyEvents(w http.ResponseWriter, r *http.Request, rc *http.ResponseController, ch <-chan conversation.Event, sent *int64) string {
+	write := func(format string, args ...any) bool {
+		_, err := fmt.Fprintf(w, format, args...)
+		return err == nil && rc.Flush() == nil
+	}
+	if !write(": ok\n\n") {
+		return streamWriteFailed
+	}
 	beat := time.NewTicker(a.cfg.Heartbeat)
 	defer beat.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
-			return
+			return streamClientGone
 		case <-beat.C:
-			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil || rc.Flush() != nil {
-				return
+			if !write(": ping\n\n") {
+				return streamWriteFailed
 			}
 		case e, open := <-ch:
 			if !open {
-				return
+				if r.Context().Err() != nil {
+					return streamClientGone
+				}
+				return streamEnded
 			}
 			data, err := json.Marshal(toEvent(e)) // JSON never contains a raw newline
 			if err != nil {
-				a.log.Error("httpapi: encode event", "err", err)
-				return
+				httpx.Logger(w, a.log).Error("httpapi: encode event", "err", err)
+				return streamEncode
 			}
-			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", e.Seq, e.Kind, data); err != nil || rc.Flush() != nil {
-				return
+			if !write("id: %d\nevent: %s\ndata: %s\n\n", e.Seq, e.Kind, data) {
+				return streamWriteFailed
 			}
+			*sent = e.Seq
 		}
 	}
 }

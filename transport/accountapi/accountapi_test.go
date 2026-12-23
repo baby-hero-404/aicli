@@ -479,3 +479,25 @@ func TestCompleteLoginAntigravityNewName(t *testing.T) {
 		t.Errorf("stored files = %q, want the login under %s", creds.Files, canonical)
 	}
 }
+
+// Managing an account is not being allowed to spend its quota: an administrator sees another
+// user's private account and cannot use it, and the list says so.
+func TestListSaysWhetherTheCallerMayUseTheAccount(t *testing.T) {
+	e := newEnv(t)
+	id := e.mustCreate(alice, `{"profile":"claude_code","apiKey":"k"}`)
+	for name, tt := range map[string]struct {
+		w    who
+		want bool
+	}{"owner": {alice, true}, "administrator": {root, false}} {
+		var l struct {
+			Items []struct {
+				ID                string
+				CanManage, CanUse bool
+			}
+		}
+		e.do(tt.w, "GET", "/accounts", "").decode(t, &l)
+		if len(l.Items) != 1 || l.Items[0].ID != id || !l.Items[0].CanManage || l.Items[0].CanUse != tt.want {
+			t.Errorf("%s: items = %+v, want canUse %v", name, l.Items, tt.want)
+		}
+	}
+}

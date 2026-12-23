@@ -46,6 +46,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"os"
@@ -64,6 +65,7 @@ import (
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/cli/builtin"
 	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/internal/diag"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -347,11 +349,13 @@ func parseOptions(args []string, stderr io.Writer) (*options, error) {
 // fillFromResult copies what the run reported into run.json.
 func fillFromResult(out *resultFile, res *run.Result, scrub *scrubber) {
 	out.Command = scrub.Scrub(res.Command)
+	out.KillReason = res.KillReason
 	out.ExitCode, out.Success, out.Error = res.ExitCode, res.Success, scrub.Scrub(res.Error)
 	out.QuotaExceeded, out.AuthInvalid, out.AuthInvalidConfirmed = res.QuotaExceeded, res.AuthInvalid, res.AuthInvalidConfirmed
 	out.IdleTimeout, out.LoopKilled, out.AwaitingInput = res.IdleTimeoutHit, res.LoopKilled, res.AwaitingInput
 	out.ErrorKind, out.TurnCompleted, out.SessionID = string(res.ErrorKind), res.TurnCompleted, scrub.Scrub(res.SessionID)
-	out.ToolsDenied, out.SkippedLines, out.Telemetry = res.ToolsDenied, res.SkippedLines, res.Telemetry
+	out.ToolsDenied, out.Telemetry = res.ToolsDenied, res.Telemetry
+	out.SkippedLines, out.UndecodableLines, out.OverlongLines = res.SkippedLines, res.UndecodableLines, res.OverlongLines
 	if res.ToolVersions != nil {
 		out.ExecutedToolVersions = res.ToolVersions
 	}
@@ -485,6 +489,10 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		secretValues = append(secretValues, v)
 	}
 	scrub := newScrubber(creds, secretValues...)
+	// The logs are started over, so the result of the run before must not stay beside them.
+	if err := os.Remove(filepath.Join(opt.out, resultName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fail(fmt.Errorf("remove the old %s: %w", resultName, err))
+	}
 	logs := map[string]*traceWriter{}
 	for _, name := range []string{traceName, stdoutName, stderrName} {
 		w, err := openTrace(filepath.Join(opt.out, name), scrub)
@@ -500,12 +508,14 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		return fail(fmt.Errorf("create %s: %w", eventsName, err))
 	}
 	defer events.Close()
+	runID := diag.NewID()
+	ctx = diag.With(ctx, slog.String("run_id", runID))
 	req := run.Request{
 		Profile: opt.profile, Command: p.Command, Args: opt.args,
 		Prompt: string(prompt), PromptViaStdin: !slices.ContainsFunc(opt.args, func(a string) bool { return strings.Contains(a, "{prompt_file}") }),
 		Workspace: opt.workspace, Image: opt.image, Timeout: opt.timeout, IdleTimeout: opt.idleTimeout,
 		CredentialFiles: credentialMap(creds), ToolVersions: opt.tools,
-		TaskID: newTaskID(), LogWriter: trace, SessionDir: opt.sessionDir, ReadOnlyMounts: mounts,
+		TaskID: "aicli-run-" + runID, LogWriter: trace, SessionDir: opt.sessionDir, ReadOnlyMounts: mounts,
 		StdoutLog: logs[stdoutName], StderrLog: logs[stderrName], OnDecodedEvent: events.Add,
 		NetworkMode: opt.network, Env: opt.env, CredentialEnv: credEnv, Model: opt.model, ResumeSessionID: opt.resume,
 	}
@@ -533,7 +543,8 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 		runCtx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
 		leased := &leasedRunner{Runner: runner, loginFiles: p.CredentialFiles}
-		pool := &account.Pool{Store: store, Runner: leased, OnLease: func(l *account.Lease) {
+		logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		pool := &account.Pool{Store: store, Runner: leased, Logger: logger, OnLease: func(l *account.Lease) {
 			scrub.addCredentials(l.Creds)
 			leased.accountID = l.Account.ID
 			credentialNames = slices.Sorted(maps.Keys(l.Creds.Env))
@@ -553,13 +564,13 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	}
 
 	out := resultFile{
-		SchemaVersion: resultSchemaVersion, Argv: scrubAll(scrub, opt.args), Model: opt.model,
+		SchemaVersion: resultSchemaVersion, RunID: runID, Argv: scrubAll(scrub, opt.args), Model: opt.model,
 		EnvNames: opt.env.names(), CredentialEnv: credentialNames, NetworkMode: opt.network,
 		Profile: opt.profile, DurationMS: elapsed.Milliseconds(),
 		ToolVersions: map[string]string(opt.tools), CredentialFiles: credNames(creds),
 		WroteBack: writeBackDisabled, AICLICommit: d.commit(), SessionDir: opt.sessionDir,
 		ReadOnlyMounts: make([]resultMount, 0, len(mounts)), Image: sandbox.ImageInfo{Ref: opt.image},
-		ExecutedToolVersions: map[string]string{},
+		ExecutedToolVersions: map[string]string{}, ExitCode: -1,
 	}
 	if out.Image.Ref == "" {
 		out.Image.Ref = dockerrt.DefaultImage
@@ -608,15 +619,10 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if res != nil {
 		fallback = res.Output
 	}
-	for _, name := range []string{stdoutName, stderrName} {
-		if err := logs[name].Finish(""); err != nil {
-			fmt.Fprintln(stderr, "aicli-run:", scrub.Scrub(err.Error()))
-			return exitRunFail
-		}
-	}
-	if err := trace.Finish(fallback); err != nil {
-		fmt.Fprintln(stderr, "aicli-run:", scrub.Scrub(err.Error()))
-		return exitRunFail
+	// A full disk costs the logs, not what the run did.
+	if err := errors.Join(logs[stdoutName].Finish(""), logs[stderrName].Finish(""), trace.Finish(fallback), events.Finish()); err != nil {
+		out.LogIncomplete = true
+		fmt.Fprintln(stderr, "aicli-run: the logs are incomplete:", scrub.Scrub(err.Error()))
 	}
 	if err := writeResult(filepath.Join(opt.out, resultName), out); err != nil {
 		fmt.Fprintln(stderr, "aicli-run:", scrub.Scrub(err.Error()))

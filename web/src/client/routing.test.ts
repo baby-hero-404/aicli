@@ -8,8 +8,8 @@ import { ApiError } from "./types";
 describe("selectKeys", () => {
   const list = choiceList();
   it("turns names into keys, and a raw model into its provider's key", () => {
-    expect(selectKeys(list, { tier: "high", effort: "low", fallbacks: ["model"] })).toEqual({
-      selection: { tier: "1:high", effort: "1:low", fallbacks: ["1:model"] },
+    expect(selectKeys(list, { tier: "high", effort: "low", fallbacks: { model: "allow", provider: "never" } })).toEqual({
+      selection: { tier: "1:high", effort: "1:low", fallbacks: ["1:no-provider", "1:model"] },
       missing: [],
     });
     expect(selectKeys(list, { provider: "codex", rawModel: "brook", rawEffort: "ultra" }).selection).toEqual({
@@ -27,7 +27,7 @@ describe("selectKeys", () => {
 
 describe("selectKeys without a list", () => {
   it("offers nothing, so that a choice cannot turn into Auto", () => {
-    expect(selectKeys(undefined, { provider: "codex", rawModel: "brook", rawEffort: "ultra", fallbacks: ["model"] })).toEqual({ selection: {}, missing: ["codex", "brook", "ultra"] });
+    expect(selectKeys(undefined, { provider: "codex", rawModel: "brook", rawEffort: "ultra", fallbacks: { model: "never" } })).toEqual({ selection: {}, missing: ["codex", "brook", "ultra"] });
     expect(selectKeys(undefined, { model: "atlas", tier: "high", effort: "low" }).missing).toEqual(["atlas", "high", "low"]);
     expect(selectKeys(undefined, {})).toEqual({ selection: {}, missing: [] });
   });

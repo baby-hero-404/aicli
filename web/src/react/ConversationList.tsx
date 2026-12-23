@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, type Conversation, type ProfileOptions } from "../client";
 import { useClient } from "./AicliProvider";
 import { describe, describeRequest } from "./describe";
@@ -37,6 +37,8 @@ export function ConversationList({ profile, profiles, tasks, selectedId, canCrea
   const [chosenProfile, setChosenProfile] = useState(profile ?? options[0]!);
   const activeProfile = options.includes(chosenProfile) ? chosenProfile : options[0]!;
   const [items, setItems] = useState<Conversation[]>([]);
+  // Created since the list was last asked for: the first page may have been read before them.
+  const created = useRef<Conversation[]>([]);
   const [next, setNext] = useState<string | undefined>();
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -68,9 +70,10 @@ export function ConversationList({ profile, profiles, tasks, selectedId, canCrea
 
   useEffect(() => {
     const ac = new AbortController();
+    created.current = [];
     client.conversations.list({ limit: pageSize }, ac.signal).then(
       (page) => {
-        setItems(page.items);
+        setItems([...created.current.filter((c) => !page.items.some((x) => x.id === c.id)), ...page.items]);
         setNext(page.nextCursor);
         setLoading(false);
       },
@@ -116,7 +119,8 @@ export function ConversationList({ profile, profiles, tasks, selectedId, canCrea
               ...(activeEffort ? { effort: activeEffort } : {}),
             },
       );
-      setItems((prev) => [c, ...prev]);
+      created.current = [c, ...created.current];
+      setItems((prev) => [c, ...prev.filter((x) => x.id !== c.id)]);
       onSelect(c.id);
     } catch (err) {
       if (err instanceof ApiError && err.code === "choice_expired") route.reload();

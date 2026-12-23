@@ -52,8 +52,13 @@ type Config struct {
 	// Heartbeat is how often an idle stream sends a comment line (default 15s).
 	Heartbeat time.Duration
 
-	// Logger receives server-side errors only (never request bodies). Defaults to discarding.
+	// Logger receives one record per request and the errors behind them; never a body, a query or a
+	// header. Defaults to discarding.
 	Logger *slog.Logger
+	// RequestID returns the ID that a trusted proxy gave the request, 1 to 128 characters of A-Z, a-z,
+	// 0-9, '.', '_' and '-'. Without it, or when it returns something else, the handler makes the ID. A
+	// client must not be able to choose it.
+	RequestID func(*http.Request) string
 	// Now is for tests.
 	Now func() time.Time
 }
@@ -115,13 +120,13 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		mux.HandleFunc("POST /conversations/{id}/messages", a.route(a.send))
 	}
 	if a.svc == nil {
-		return mux, nil
+		return httpx.Observe(mux, cfg.Logger, cfg.RequestID), nil
 	}
 	mux.HandleFunc("POST /conversations/{id}/turns/{turnID}/cancel", a.route(a.cancel))
 	mux.HandleFunc("GET /conversations/{id}/events", a.route(a.events))
 	mux.HandleFunc("GET /conversations/{id}/stream", a.route(a.stream))
 	mux.HandleFunc("GET /conversations/{id}/export", a.route(a.export))
-	return mux, nil
+	return httpx.Observe(mux, cfg.Logger, cfg.RequestID), nil
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, p conversation.Principal)
@@ -161,7 +166,7 @@ func (a *api) fail(w http.ResponseWriter, status int, code, msg string) {
 			code = string(routing.KindInvalidRequest)
 		}
 	}
-	a.json(w, status, errorBody{Error: errorDetail{Code: code, Message: msg}})
+	a.json(w, status, httpx.NewErrorBody(w, code, msg))
 }
 
 func (a *api) json(w http.ResponseWriter, status int, v any) {
@@ -169,7 +174,7 @@ func (a *api) json(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
-		a.log.Warn("httpapi: write response", "err", err)
+		httpx.Logger(w, a.log).Warn("httpapi: write response", "err", err)
 	}
 }
 
@@ -205,7 +210,7 @@ func (a *api) serviceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, conversation.ErrInvalidArgument):
 		a.fail(w, http.StatusBadRequest, "invalid_field", publicReason(err))
 	default:
-		a.log.Error("httpapi: internal error", "err", err)
+		httpx.Logger(w, a.log).Error("httpapi: internal error", "err", err)
 		a.fail(w, http.StatusInternalServerError, "internal", "internal error")
 	}
 }

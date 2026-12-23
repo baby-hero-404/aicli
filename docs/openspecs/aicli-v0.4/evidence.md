@@ -90,7 +90,7 @@ The read-only root run used `docker run` directly: `ReadonlyRootfs` is not imple
 Seen while checking, not fixed:
 
 - After a timeout, output the CLI prints on `SIGTERM` is not captured: `sandbox/docker` copies the output before it stops the container.
-- `run.json` reports `exit_code: 0` for a timed-out run, including one that was killed. `success` is false and `error_kind` is `timeout`.
+- `run.json` reports `exit_code: 0` for a timed-out run, including one that was killed. `success` is false and `error_kind` is `timeout`. Fixed later on 2026-12-23: `run.json` now has the real exit code, or `-1`, and a `kill_reason`.
 
 ### Recorded fixtures
 
@@ -116,6 +116,87 @@ Fixed in the working tree after the recordings, tests first; each was then rerun
 2. **A dead agy login was not classified.** agy 1.6.1 answers `Eligibility check failed: ... oauth2: "invalid_grant"`; `aicli-run` reported `error_kind: exit`. `cli/agy` now matches that message as a confirmed auth failure: `error_kind: auth`, `auth_invalid: true`, in both `stream-json` and `json`.
 
 3. **`aicli-auth check` could not tell that the same agy login was dead.** `Runner.Check` read the output only when the check command exited 0, and `agy models` exits 1. A non-zero exit is now read for a vendor-confirmed signature only; anything else stays inconclusive. Rerun: the refused login gives `auth_invalid`, a working agy login gives `ok`.
+
+### Corrections after a code review (2026-12-23)
+
+Covered by tests on the recordings and stand-in runtimes; not rerun against the real CLIs.
+
+- `codex login status` ignores `CODEX_API_KEY`: with a key and no `auth.json`, codex 0.177.3 prints `Not logged in` and exits 1. Fix 3 above would have marked such an account invalid, so a non-zero exit of the check is now inconclusive for every account whose login is in the environment.
+- The agy signature of fix 2 also matched a reply that quoted the error in a plain-text run. It now has to be a line that starts with `error:`, or the `error` field of the JSON summary.
+- Codex's `Your access token could not be refreshed. Please log out and sign in again` is now a confirmed auth failure. Before, only the generic `401` was seen, which does not quarantine.
+- A claude denial, which the result line repeats after the answer, no longer empties `final_message`.
+- `agystream` hands the error of a failed result to the classifier, so a dead login is found when stderr is empty.
+- A `-unified` login file in a session directory is removed before the run. One that the CLI writes during the run is returned as the refreshed login. Without a session directory it is still lost with the container: that agy writes a refreshed token under this name was not observed (gate 4).
+
+## What Codex 0.177.3 offers the model (2026-12-23)
+
+`codex features list` shows `browser_use`, `computer_use` and other tool features on by default, and the decoy of `verify-notools` has no canary for them. So the exact arguments of `openai_codex_notools` were run against a stand-in model server. Codex and the server shared one container of the same image, with `--network none`, no real login and no quota; only `openai_base_url` was added. The server answered the first request with 19 tool calls (shell, `exec`, patch, browser, computer use, tool search and suggestion, sub-agent, MCP resources and others) and the second with text. Each case ran with a made-up API key and a made-up ChatGPT login, with the same result.
+
+| Arguments | Tools in the request | Forced calls | Canary program |
+| --- | --- | --- | --- |
+| the profile | none (`tools: []`) | all 19 refused as unsupported | did not run |
+| the profile without `model_catalog_json` | `exec`, `wait`, `spawn_agent`, `sleep` and others | `exec` and `list_mcp_resources` were accepted | did not run |
+| plain `codex exec` without a sandbox (control) | the same and more | `exec_command` ran | **ran** |
+
+- `-c model_catalog_json` does load the private catalog: the request carried its instructions and its model. The catalog is what removes the tools; the `--disable` switches alone do not.
+- `--disable js_repl` is accepted under `--strict-config`.
+- Not covered: tools that a server would add for a real account, as there was no network. The live 5/5 run is the evidence for that.
+
+## Codex 0.177.3 lists the account's models (2026-12-23)
+
+Run with the owner's permission, with a file login (ChatGPT account), in the same image.
+
+**Signal.** `model/list` answers with 15 built-in models, without an error, when nobody is signed in and when the backend refuses, fails, hangs or sends an empty list (each tried against a stand-in backend with no network). Codex writes `models_cache.json` only after an answer of the backend, and `fs/readFile` of the same app server returns it.
+
+| Case | Models listed | `models_cache.json` |
+| --- | --- | --- |
+| stand-in backend sends 2 models | those 2 | the same 2 |
+| backend sends an empty list | 15 built in | empty |
+| 401, 500, no answer | 15 built in | none |
+| no login, or an API key | 15 built in; the backend is not asked | none |
+| **real login** | **13** (4 hidden), 1 page, 1.1 s | the same 13 |
+
+The real list has `gpt-reserve`, which is not built in, and lacks `gpt-5.5` and the two `gpt-daybreak` models, which are. No prompt was sent, the server asked for no new tokens, it exited by itself, and the login file was unchanged.
+
+**The whole path.** `aicli-run models refresh`, then `aicli-run ask "Reply with exactly: pong"`, with no provider or model chosen, the example's `model_rules` and **no `static_models`**: the list became live, 9 classified models were offered, and `gpt-6.2-sol` answered `pong` in one attempt (5.6 s, 213 tokens). The stored login was unchanged and stayed usable.
+
+Not covered: an account on another plan, a token close to expiry, a list of several pages, and whether the reading counts against a rate limit.
+
+## A job and a conversation through the client, Codex 0.177.3 (2026-12-23)
+
+Same image, login and configuration as above: no static list, no `allow_unverified_jobs`, `gpt-6.2-sol` chosen by default. The workspace started empty.
+
+| Step | Result |
+| --- | --- |
+| `aicli-run run --task` with a prompt to write a file with a shell command | the file was there with the right content; answer `done`; one attempt, 10.2 s, 38,975 tokens |
+| `aicli-run conversation send`, first message: remember a word | `completed`, stored, 9.5 s |
+| second message, in another process and container: which word? | the right word; same model, 8.0 s |
+| afterwards | the stored login was unchanged; no login file in the session directory; no container left |
+
+Seen in these runs:
+
+- **Two messages were shown as one.** Text before and after a tool call was joined without a break in the terminal, in the web components and in the history handed to another provider. Fixed the same day, tests first.
+- **Codex loaded the account's connected apps.** The session directory held a cache of 116 app tools from 8 connectors of the ChatGPT account, 19 of them marked destructive. `openai_codex` does not switch `apps` off (`openai_codex_notools` does). Whether the model could call them in these runs was not checked. The profile now passes `--disable apps`, in resumed runs too. One more real turn with it, in a new conversation, wrote its file, answered `done` (9.9 s, 37,712 tokens) and left no app cache.
+- **Codex downloaded plugins by itself.** With the apps off, that session still held 4 plugins from OpenAI's curated list, 174 files, 4 of them `.mcp.json` or `.app.json`. Whether they were active was not checked. The profile now passes `--disable plugins` as well.
+- **Both flags hold in a resumed session.** A new conversation of two real messages: the file was written, the second message got the remembered word, and after each of them there was no app cache and no plugin file.
+- **Codex reports the tokens of the whole session.** In that conversation the second message is stored and shown with 63,398 tokens; Codex's own log gives 37,790 for the first and 25,608 for the second. `usage` in `turn.completed` is the running total of the thread, so every resumed Codex turn was overstated. Fixed the same day, tests first, with these two numbers as a test case: a turn shows the difference to the total before it. Not run again with a real login.
+- **The prompt is read from a file (open).** The agent profiles tell the CLI to open the prompt file, so Codex starts every turn with a shell call, even when the message forbids tools, and says so in its answer.
+
+## Records taken from these runs (2026-12-23)
+
+`Evidence` in `cli/codex` and `cli/claude` now covers the versions of the base image. **Maintainer review is still pending**; no real login was used again for it.
+
+| Profile and version | Recorded | From |
+| --- | --- | --- |
+| `openai_codex_notools`, 0.177.3 | `Text` | `verify-notools`, 5/5, and the section above |
+| `openai_codex`, 0.177.3 | `Agent` | the shell command in the read-only root run, with the profile's sandbox flag |
+| | `Stream`, `Schema` | the `aicli-run` turns and the `schema` recording |
+| | `Resume` | the two turns with one session directory: the second one answered from the first |
+| `claude_code`, 2.1.348 | `Agent`, `Stream`, `Schema` | the same kinds of run |
+
+- The `Agent` runs used `docker run` with the restrictions listed above, not `aicli-run`.
+- Not recorded, as it was not run: another model, effort or login on a resumed session, API keys, and Claude resume.
+- The model list of `openai_codex` 0.177.3 is recorded as safe and live (section above). Claude and agy still need a static list.
 
 ## Still open
 

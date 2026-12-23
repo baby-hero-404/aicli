@@ -18,7 +18,10 @@ function selectKeys(list, choice) {
 	find("tier", list?.tiers, choice.tier);
 	find("effort", list?.efforts, choice.effort);
 	find("rawEffort", model?.rawEfforts, choice.rawEffort);
-	const fallbacks = (list?.fallbacks ?? []).filter((f) => choice.fallbacks?.includes(f.name)).map((f) => f.key);
+	const fallbacks = (list?.fallbacks ?? []).flatMap((f) => {
+		const wanted = choice.fallbacks?.[f.name];
+		return wanted ? [wanted === "allow" ? f.key : f.denyKey] : [];
+	});
 	if (fallbacks.length > 0) selection.fallbacks = fallbacks;
 	return {
 		selection,

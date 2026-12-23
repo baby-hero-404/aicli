@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -113,6 +114,53 @@ func TestSwitchProvider(t *testing.T) {
 	}
 	if !slices.Equal(providers, []string{"codex", "codex", "claude", "claude"}) {
 		t.Errorf("providers = %v", providers)
+	}
+}
+
+// Codex counts the tokens of its whole session. A turn shows its own, also after the conversation left for
+// another provider and came back to a new session.
+func TestTurnsShowTheirOwnTokens(t *testing.T) {
+	t.Parallel()
+	c := newChat(t, transferWith(func(tr *conversation.Transfer) { tr.RecentOnly = true }))
+	c.summarizer("s")
+	h := c.open()
+	n, scope := 0, stream.UsageCumulative
+	c.fail = func(req run.Request) *run.Result {
+		meta := map[string]string{"input_tokens": strconv.Itoa(n), "output_tokens": "0", "total_tokens": strconv.Itoa(n)}
+		if scope != "" {
+			meta[stream.MetaUsageScope] = scope
+		}
+		req.OnEvent(stream.Event{Kind: stream.KindTurnCompleted, Meta: meta})
+		return nil
+	}
+	for i, tt := range []struct {
+		to, scope string
+		reported  int
+		want      string
+	}{
+		{"", stream.UsageCumulative, 100, "100"},
+		{"", stream.UsageCumulative, 250, "150"},
+		{"claude", "", 40, "40"},
+		{"", "", 45, "45"},
+		{"codex", stream.UsageCumulative, 300, "300"}, // a new session: nothing to take off
+		{"", stream.UsageCumulative, 330, "30"},
+	} {
+		if tt.to != "" {
+			c.switchTo(h, WithProvider(tt.to))
+		}
+		c.set(func() { n, scope = tt.reported, tt.scope })
+		turn := c.ok(h, fmt.Sprintf("message %d", i))
+		events, err := h.Events(t.Context(), 0, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := events[len(events)-1]
+		if last.TurnID != turn.ID || last.Meta["total_tokens"] != tt.want {
+			t.Errorf("message %d: %v, want %s", i, last.Meta, tt.want)
+		}
+		if strings.Contains(fmt.Sprint(last.Meta), "native-session") {
+			t.Errorf("message %d: a native ID in %v", i, last.Meta)
+		}
 	}
 }
 
@@ -416,6 +464,25 @@ func TestTools(t *testing.T) {
 		if got := strings.Contains(c.lastPrompt(), "secret plan"); got != include {
 			t.Errorf("include %v: %v", include, got)
 		}
+	}
+}
+
+// The other provider is shown what was said before and after a tool as separate paragraphs.
+func TestTransferSeparatesTextAroundATool(t *testing.T) {
+	t.Parallel()
+	c := newChat(t, transferWith(func(tr *conversation.Transfer) { tr.RecentOnly = true }))
+	c.runner.answer = func(string) *run.OneShotResult { return &run.OneShotResult{ErrorKind: run.ErrorKindExit} }
+	h := c.open()
+	c.fail = func(req run.Request) *run.Result {
+		req.OnEvent(stream.Event{Kind: stream.KindAssistantText, Text: "I will look."})
+		req.OnEvent(stream.Event{Kind: stream.KindToolUse, Tool: &stream.Tool{Name: "read"}})
+		return nil
+	}
+	c.ok(h, "one")
+	c.switchTo(h, WithProvider("claude"))
+	c.ok(h, "two")
+	if p := c.lastPrompt(); !strings.Contains(p, "> I will look.\n> \n> ") {
+		t.Errorf("prompt:\n%s", p)
 	}
 }
 

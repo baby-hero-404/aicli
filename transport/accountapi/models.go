@@ -10,6 +10,7 @@ import (
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/discovery"
+	"github.com/baby-hero-404/aicli/transport/internal/httpx"
 )
 
 type weakModelView struct {
@@ -196,7 +197,7 @@ func (h *Handler) discover(w http.ResponseWriter, r *http.Request, s account.Sub
 	switch {
 	case errors.Is(refreshErr, discovery.ErrNotStored):
 		// Before the probe's own error, which can be beside it: this one needs somebody's attention.
-		h.log.Error("accountapi: model discovery could not be stored", "account_id", acc.ID, "err", refreshErr)
+		httpx.Logger(w, h.log).Error("accountapi: model discovery could not be stored", "account_id", acc.ID, "err", refreshErr)
 		h.fail(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	case refreshErr == nil, errors.As(refreshErr, &pe):
@@ -227,6 +228,6 @@ func (h *Handler) discover(w http.ResponseWriter, r *http.Request, s account.Sub
 	if c.LastError == "" && pe != nil {
 		c.LastError = pe.Class
 	}
-	h.log.Info("accountapi: model discovery finished", "account_id", acc.ID, "user", s.UserID, "source", string(c.Source), "last_error", string(c.LastError))
+	httpx.Logger(w, h.log).Info("accountapi: model discovery finished", "account_id", acc.ID, "user", s.UserID, "source", string(c.Source), "last_error", string(c.LastError))
 	h.json(w, http.StatusOK, toCatalogView(c, h.cfg.DiscoverySimulated))
 }

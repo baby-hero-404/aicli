@@ -68,7 +68,7 @@ export function choiceList(generation = "1"): ChoiceList {
       { ...k("claude"), stale: true, models: [model("atlas-v2", "atlas", "high", ["high"])] },
       { ...k("agy"), unavailable: "catalog_unavailable", models: [] },
     ],
-    fallbacks: [k("provider"), k("model")],
+    fallbacks: ["provider", "model"].map((name) => ({ ...k(name), denyKey: `${generation}:no-${name}` })),
   };
 }
 

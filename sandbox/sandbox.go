@@ -90,7 +90,9 @@ type CommandRequest struct {
 	// (io.MultiWriter alongside the buffered CommandResult.Stdout/Stderr) as
 	// it runs, not just after exit — so a persistent log survives a mid-run
 	// container kill. Conventionally a
-	// file under LogsHostDir, but the two are independent knobs.
+	// file under LogsHostDir, but the two are independent knobs. The file (mode
+	// 0600) gets the raw output, secrets included: run.Request.LogFilePath redacts.
+	// A failing disk never stops the run.
 	LogFilePath string
 
 	// ReadOnlyMounts are bind mounts the sandbox cannot write: container target path -> host
@@ -238,6 +240,8 @@ type TerminalSize struct {
 
 // CommandResult is the outcome of a Run.
 type CommandResult struct {
+	// ExitCode is -1 when it is not known, for example beside the error of a
+	// command that could not be started.
 	ExitCode int
 	Stdout   string
 	Stderr   string
@@ -258,8 +262,8 @@ type CommandResult struct {
 	// decides how to treat it via KillReason, same as it already does for
 	// non-zero ExitCode.
 	Killed bool
-	// KillReason is "idle_timeout", "loop_detected", or "oom_killed" when
-	// Killed is true, "" otherwise.
+	// KillReason is one of the KillReason constants when Killed is true, ""
+	// otherwise.
 	KillReason string
 
 	// OutputLimitExceeded is true when stdout or stderr passed CommandRequest.MaxOutputBytes
@@ -302,6 +306,10 @@ const (
 	KillReasonOOM = "oom_killed"
 	// KillReasonOutputLimit: stdout or stderr passed CommandRequest.MaxOutputBytes.
 	KillReasonOutputLimit = "output_limit"
+	// KillReasonDeadline and KillReasonCancelled: the context of the run ended. A runtime reports
+	// that as its error; package run turns it into the reason.
+	KillReasonDeadline  = "deadline_exceeded"
+	KillReasonCancelled = "cancelled"
 )
 
 // BinaryResolver is implemented by a Runtime that can say which program a command would start,

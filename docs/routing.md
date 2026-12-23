@@ -8,18 +8,21 @@ is behind the Go calls, the [terminal commands](#terminal), the [HTTP API](#http
 > **What works with a real CLI today.** Only what was recorded on that exact CLI version, and all records
 > are of logins kept in files: an API key has none.
 >
-> - Prompts: Claude Code 2.1.348 only. They run on the one version their profile is pinned to, and the
->   version that Codex is pinned to (0.177.3) has no tool-free check on record.
-> - Jobs: Claude Code 2.1.353, Codex 0.179.0, agy 1.6.1; a job with a schema on the first two. Others, and
->   API keys, need `AllowUnverifiedJobs`. A schema is never sent to agy, whose profile has no option for it.
-> - Conversations: continuing one after its first message has no record on any CLI, so it needs
->   `AllowUnverifiedJobs`. Moving one to another login is refused for lack of a record; moving it to another
->   provider works, except after its login changed.
-> - No CLI has a recorded way to prove its model list, so a host must supply [a static
->   list](models.md#a-static-list) and the rules that classify it; without them every call fails with
->   `catalog_unavailable`.
+> - Prompts: Claude Code 2.1.348 and Codex 0.177.3, the one version that each profile is pinned to. agy
+>   has no tool-free mode.
+> - Jobs: Claude Code 2.1.348 and 2.1.353, Codex 0.177.3 and 0.179.0, agy 1.6.1; a job with a schema on
+>   the first two. Others, and API keys, need `AllowUnverifiedJobs`. A schema is never sent to agy, whose
+>   profile has no option for it.
+> - Conversations: continuing one after its first message is recorded on Codex 0.177.3 only, with the model
+>   and effort it started with. Everything else needs `AllowUnverifiedJobs`. Moving one to
+>   another login is refused for lack of a record; moving it to another provider works, except after its
+>   login changed.
+> - Model lists: Codex 0.177.3 with a login file lists its own models. For every other CLI, version and API
+>   keys a host must supply [a static list](models.md#a-static-list). The rules that classify the models
+>   always come from the host. Without a list, or without rules, a call fails with `catalog_unavailable`.
 >
-> No run with a real login has been recorded for this client yet.
+> With a real login this client was run on Codex 0.177.3 only (2026-12-23): one `Ask`, one job and one
+> conversation of two messages.
 
 ## Set-up
 
@@ -74,6 +77,26 @@ res, err = client.RunTask(ctx, "repo", "Fix the failing test", onEvent)
 `Ask`, `Run` and the rest return `*routing.Error`. `Kind` is stable, `Detail` a fixed sentence that is
 safe to show, and `Err` for your logs only. The [table of kinds](openspecs/prompt-routing/specs.md#error-kinds)
 gives the HTTP status and exit code of each.
+
+### What was tried
+
+`Result.Attempts` lists every start of a CLI in order: provider, model, when, how long, and the kind of error
+that made the call move on. It is complete beside an error too. It names no account.
+
+`Config.Logger` gets the same with the account, and discards by default. The records of one `Ask`, `Run` or
+turn share a `run_id`, and over HTTP also the [request ID](conversation.md#request-ids):
+
+| Record | Level | Says |
+|---|---|---|
+| `routing: planned` | debug | how many `candidates`, the `fallbacks` with the settings layer that allowed each, why logins were `skipped`; or the `reason` why there is no plan |
+| `dispatch: attempt` | info, warn if it failed | `attempt`, `provider`, `model`, `cli_version`, `account_id`, `lease_id`, `duration_ms`, `lease_wait_ms`; `reason`, `detail` and `err` of a failure |
+| `dispatch: passed over` | info | the `provider` whose logins were left without starting a CLI, and the `reason`: `busy`, `quota_exhausted` (they rest), `login_unavailable`, ... |
+
+What a run did to its login (a cooldown, a quarantine, a refresh) is in
+[`account: state`](accounts.md#records-of-a-logins-state), with the same `run_id`.
+
+`lease_id` is the label `aicli.lease` of the Docker container that ran the attempt. No record holds a prompt, an
+answer, CLI output or a session ID.
 
 ## Conversations
 
@@ -147,7 +170,7 @@ aicli-run preferences set --reset tier
   `static_models`.
 - `policy set` and `models refresh` of shared accounts need `"admin": true`.
 - Exit status: 0; 2 for `invalid_request`, `selection_conflict` and mistakes in the command or the
-  configuration; 1 for everything else. The answer goes to stdout, the route and errors to stderr;
+  configuration; 1 for everything else. A failed `ask` or `run` lists its attempts, and `-v` logs to stderr. The answer goes to stdout, the route and errors to stderr;
   `--json` prints one object.
 
 `aicli-run --profile ... -- ARGS`, which runs one CLI with the login in your home, works as before: see
@@ -164,7 +187,7 @@ The client's `Identity` is then `aicli.SubjectFromContext`. A subject without `U
 | Method and path | Body or query | Result |
 |---|---|---|
 | `GET /models` | `for=ask` (default) or `jobs` | what the caller may choose, with keys |
-| `POST /ask` | `{prompt, profile?, selection?}` | `{text, requested, route, dispatches, elapsedMs, ...}` |
+| `POST /ask` | `{prompt, profile?, selection?}` | `{text, requested, route, attempts, dispatches, elapsedMs, ...}` |
 | `POST /runs` | `{task, prompt, profile?, selection?}` | the same |
 | `GET`, `PATCH /routing/preferences`, `/routing/policy` | `{revision, set?, reset?}` | `{revision, settings, effective, sources, editable}` |
 | `POST /conversations` | `{task, title?, profile?, selection?, lockModel?, lockEffort?}` | `201` conversation with its `route` |
@@ -178,8 +201,12 @@ Listing, reading, cancelling, events, the stream and the export are those of
 `GET /models`, never names. A key is good for the caller it was made for, for 15 minutes, and until a
 model list, setting or permission changes; then it is `choice_expired` and the client fetches new ones. Set
 the same `Config.ChoiceKey` on every instance. Unknown fields are refused, and nothing else that a client
-sends reaches a CLI. Errors are `{"error": {"code", "message"}}` with the kind as the code, and
+sends reaches a CLI. Each fallback in the list has a `key` that allows it for the request and a `denyKey` that
+forbids it; put at most one of the two in `fallbacks`. With neither, the saved settings decide. A fallback that
+the host forbids is not listed. Errors are `{"error": {"code", "message", "requestId"}}` with the kind as the code, and
 `Retry-After` when somebody said when quota returns. Besides the kinds there is only `origin_not_allowed`.
+A failed `/ask` or `/runs` that started a CLI also has `attempts` beside `error`.
+[Request IDs](conversation.md#request-ids) lead from an answer to the server's log.
 
 `Config.Service` with `Authenticate` still serves conversations with a fixed profile; a handler has one or
 the other.
@@ -197,10 +224,11 @@ Use `<AskPanel />` for a single question, `<AskPanel task={{ key: "workspace", l
 for a dedicated job on that host task, or pass `tasks` for a choice between answers and jobs.
 An optional `examplePrompt` offers an editable draft without sending it.
 
+`AskPanel` lists what was tried, collapsed, when a request failed after a start or needed more than one.
 `AskPanel` starts on **Prompt only**; a new routed conversation starts on **Automatic**.
 Neither needs to load the list of choices. **By quality** sends only the tier you select.
 **Advanced** starts with that tier, then keeps its own draft for provider, model or quality,
-reasoning effort and permitted fallbacks. Only the active mode applies. The answer shows
+reasoning effort and fallbacks, each on **Default** (the saved settings), **Allow** or **Never**. Only the active mode applies. The answer shows
 **Requested** and **Used** from the server, even if you have since changed the form.
 
 ## Moving an installation

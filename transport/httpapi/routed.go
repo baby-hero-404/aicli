@@ -11,6 +11,7 @@ import (
 	"github.com/baby-hero-404/aicli/conversation"
 	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/routing"
+	"github.com/baby-hero-404/aicli/transport/internal/httpx"
 )
 
 // StatusOf returns the HTTP status of an error kind. KindCancelled and KindInterrupted have none: the
@@ -61,18 +62,24 @@ func (a *api) routed(mux *http.ServeMux) {
 }
 
 // clientError answers with the kind and the safe sentence of a *routing.Error.
-func (a *api) clientError(w http.ResponseWriter, err error) {
+func (a *api) clientError(w http.ResponseWriter, err error) { a.failedCall(w, err, nil) }
+
+// failedCall is clientError for a call that may have started CLIs.
+func (a *api) failedCall(w http.ResponseWriter, err error, attempts []aicli.Attempt) {
 	var e *routing.Error
 	if !errors.As(err, &e) {
 		e = &routing.Error{Kind: routing.KindInternal, Err: err}
 	}
 	if e.Kind == routing.KindInternal {
-		a.log.Error("httpapi: internal error", "err", err)
+		httpx.Logger(w, a.log).Error("httpapi: internal error", "err", err)
 	}
 	if wait := e.RetryAfter.Sub(a.cfg.Now()); !e.RetryAfter.IsZero() && wait > 0 && e.Kind != routing.KindAttemptsExhausted {
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 	}
-	a.fail(w, StatusOf(e.Kind), string(e.Kind), e.Detail)
+	a.json(w, StatusOf(e.Kind), struct {
+		httpx.ErrorBody
+		Attempts []attemptDTO `json:"attempts,omitempty"`
+	}{httpx.NewErrorBody(w, string(e.Kind), e.Detail), toAttempts(attempts)})
 }
 
 // selectionDTO holds the keys that GET /models gave out, by what they choose.
@@ -119,11 +126,30 @@ type resultDTO struct {
 	Text            string          `json:"text"`
 	Requested       requestedDTO    `json:"requested"`
 	Route           routeDTO        `json:"route"`
+	Attempts        []attemptDTO    `json:"attempts,omitempty"`
 	Dispatches      int             `json:"dispatches"`
 	ElapsedMS       int64           `json:"elapsedMs"`
 	SchemaDelivered bool            `json:"schemaDelivered,omitempty"`
 	Usage           *usageDTO       `json:"usage,omitempty"`
 	Dropped         []routing.Field `json:"dropped,omitempty"`
+}
+
+// attemptDTO is one start of a CLI. Which account it used is only in the log.
+type attemptDTO struct {
+	Provider string `json:"provider"`
+	RawModel string `json:"rawModel"`
+	// Reason is why it failed, absent for an answer.
+	Reason    routing.Kind `json:"reason,omitempty"`
+	StartedAt time.Time    `json:"startedAt"`
+	ElapsedMS int64        `json:"elapsedMs"`
+}
+
+func toAttempts(list []aicli.Attempt) []attemptDTO {
+	var out []attemptDTO
+	for _, a := range list {
+		out = append(out, attemptDTO{Provider: a.Provider, RawModel: a.RawModel, Reason: a.Reason, StartedAt: a.Started, ElapsedMS: a.Elapsed.Milliseconds()})
+	}
+	return out
 }
 
 type requestedDTO struct {
@@ -143,7 +169,7 @@ type usageDTO struct {
 func toResult(r aicli.Result) resultDTO {
 	q, x := r.Requested, r.Route
 	out := resultDTO{
-		Text: r.Text, Dispatches: r.Dispatches, ElapsedMS: r.Elapsed.Milliseconds(), SchemaDelivered: r.SchemaDelivered, Dropped: r.Dropped,
+		Text: r.Text, Attempts: toAttempts(r.Attempts), Dispatches: r.Dispatches, ElapsedMS: r.Elapsed.Milliseconds(), SchemaDelivered: r.SchemaDelivered, Dropped: r.Dropped,
 		Requested: requestedDTO{Provider: q.Provider, Model: q.Model, RawModel: q.RawModel, Tier: q.Tier, Effort: q.Effort, RawEffort: q.RawEffort},
 		Route:     routeDTO{Provider: x.Provider, Model: x.Model, RawModel: x.RawModel, Tier: x.Tier, Effort: x.Effort, RawEffort: x.RawEffort, ReportedModel: x.ReportedModel},
 	}
@@ -224,8 +250,9 @@ func (a *api) runTask(w http.ResponseWriter, r *http.Request, p conversation.Pri
 }
 
 func (a *api) result(w http.ResponseWriter, res aicli.Result, err error) {
+	httpx.NoteAttempts(w, len(res.Attempts))
 	if err != nil {
-		a.clientError(w, err)
+		a.failedCall(w, err, res.Attempts)
 		return
 	}
 	a.json(w, http.StatusOK, toResult(res))

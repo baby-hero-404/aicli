@@ -2,6 +2,8 @@ package wsgorilla
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -10,11 +12,14 @@ import (
 
 	"github.com/baby-hero-404/aicli/capture"
 	"github.com/baby-hero-404/aicli/capture/ticket"
+	"github.com/baby-hero-404/aicli/internal/diag"
 	"github.com/gorilla/websocket"
 )
 
 // DefaultSessionTimeout is the longest a terminal session runs when Handler.SessionTimeout is unset.
 const DefaultSessionTimeout = 30 * time.Minute
+
+const requestIDHeader = "X-Request-ID"
 
 // Handler serves a ticket-gated terminal session over WebSocket. It is framework-free: call
 // ServeTerminal from any router, passing the tenant scope the route belongs to.
@@ -46,11 +51,25 @@ type Handler struct {
 	DiscardFiles bool
 	// ServerOnly keeps captured files available to OnComplete and omits the exit payload.
 	ServerOnly bool
+	// Logger gets one record for a session that failed, with its stage; never the ticket or a file.
+	// nil discards.
+	Logger *slog.Logger
+	// RequestID, if set, supplies the ID of a request, for a host that already has one. It must not
+	// be copied from what the client sent. Without it, or if it is not well formed, ServeTerminal
+	// makes one. The ID is in the X-Request-ID header, in an error frame and in the record.
+	RequestID func(*http.Request) string
 }
 
 // ServeTerminal consumes the request's ticket for scope, upgrades to WebSocket and runs one
 // session. It writes the HTTP error itself when the ticket is missing, invalid or expired.
 func (h *Handler) ServeTerminal(w http.ResponseWriter, r *http.Request, scope string) {
+	id := ""
+	if h.RequestID != nil {
+		id = h.RequestID(r)
+	}
+	id = diag.EnsureID(id)
+	w.Header().Set(requestIDHeader, id)
+	r = r.WithContext(diag.With(r.Context(), slog.String("request_id", id)))
 	if h.Tickets == nil || h.Session == nil || h.Session.Runtime == nil {
 		http.Error(w, "terminal handler is not configured", http.StatusInternalServerError)
 		return
@@ -62,6 +81,8 @@ func (h *Handler) ServeTerminal(w http.ResponseWriter, r *http.Request, scope st
 	}
 	t, ok, err := h.Tickets.Consume(r.Context(), token, scope)
 	if err != nil {
+		// The store's error may name the key it looked for.
+		h.failed(r.Context(), "ticket", errors.New(strings.ReplaceAll(err.Error(), token, "[ticket]")))
 		http.Error(w, "ticket store unavailable", http.StatusInternalServerError)
 		return
 	}
@@ -71,7 +92,7 @@ func (h *Handler) ServeTerminal(w http.ResponseWriter, r *http.Request, scope st
 	}
 
 	up := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return OriginAllowed(r, h.AllowedOrigins) }}
-	ws, err := up.Upgrade(w, r, nil) // on failure Upgrade has already replied
+	ws, err := up.Upgrade(w, r, http.Header{requestIDHeader: {id}}) // on failure Upgrade has already replied
 	if err != nil {
 		return
 	}
@@ -92,7 +113,8 @@ func (h *Handler) ServeTerminal(w http.ResponseWriter, r *http.Request, scope st
 	if h.Seed != nil {
 		files, err := h.Seed(ctx, t)
 		if err != nil {
-			conn.SendError("%v", err)
+			h.failed(ctx, "seed", err)
+			conn.sendFailure(id, err.Error())
 			return
 		}
 		opts.Files = files
@@ -102,7 +124,17 @@ func (h *Handler) ServeTerminal(w http.ResponseWriter, r *http.Request, scope st
 	}
 	res, err := h.Session.RunWith(ctx, conn, opts)
 	if err != nil {
-		conn.SendError("%v", err)
+		// The error may name paths of the host and the runtime's own text: it stays on the server.
+		switch ctx.Err() {
+		case context.Canceled:
+			h.logger(ctx).InfoContext(ctx, "login: abandoned", "err", err)
+		case context.DeadlineExceeded:
+			h.failed(ctx, "collect", err)
+			conn.sendFailure(id, "The terminal session reached its time limit. Nothing was saved.")
+		default:
+			h.failed(ctx, "collect", err)
+			conn.sendFailure(id, "The terminal session failed. Nothing was saved.")
+		}
 		return
 	}
 	if h.DiscardFiles {
@@ -112,16 +144,41 @@ func (h *Handler) ServeTerminal(w http.ResponseWriter, r *http.Request, scope st
 		if err := h.OnComplete(t, res); err != nil {
 			// No exit frame: the client must not treat the session as saved. The error text stays
 			// on the server (it may name paths), the client gets a fixed sentence.
-			conn.SendError("The login could not be saved. Nothing was saved.")
+			h.failed(ctx, capture.StageStore, err)
+			conn.sendFailure(id, "The login could not be saved. Nothing was saved.")
 			return
 		}
 	}
+	files := res.Files
 	if h.ServerOnly {
-		_ = conn.SendExit(nil)
-		return
+		files = nil
+	} else {
+		conn.SendStdout("\r\nSession ended. Packaging credential...\r\n")
 	}
-	conn.SendStdout("\r\nSession ended. Packaging credential...\r\n")
-	_ = conn.SendExit(res.Files)
+	if err := conn.SendExit(files); err != nil {
+		h.failed(ctx, "acknowledge", err) // the client will think that nothing was saved
+	}
+}
+
+// failed writes the record of a session that failed at stage. A capture.CompleteError knows better.
+func (h *Handler) failed(ctx context.Context, stage string, err error) {
+	attrs := []slog.Attr{}
+	var ce *capture.CompleteError
+	if errors.As(err, &ce) {
+		stage = ce.Stage
+		if ce.AccountID != "" {
+			attrs = append(attrs, slog.String("account_id", ce.AccountID))
+		}
+	}
+	attrs = append(attrs, slog.String("stage", stage), slog.Any("err", err))
+	h.logger(ctx).LogAttrs(ctx, slog.LevelError, "login: failed", attrs...)
+}
+
+func (h *Handler) logger(ctx context.Context) *slog.Logger {
+	if h.Logger == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return diag.Logger(ctx, h.Logger)
 }
 
 // OriginAllowed reports whether a WebSocket handshake from r's Origin may proceed.

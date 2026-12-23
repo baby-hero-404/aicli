@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
@@ -79,6 +80,7 @@ func (c *cmdEnv) check(args []string) error {
 		AccountID: acc.ID, Profile: *ref,
 		Base:     run.Request{Workspace: workspace, Image: *image, TaskID: newTaskID()},
 		BusyWait: c.d.checkBusyWait, Sleep: c.sleep,
+		Logger: slog.New(slog.NewTextHandler(c.errOut, &slog.HandlerOptions{Level: slog.LevelWarn})),
 	})
 	if status == "" {
 		return err

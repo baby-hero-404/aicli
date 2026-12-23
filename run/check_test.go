@@ -99,3 +99,20 @@ func TestCheck_NonZeroExit(t *testing.T) {
 		})
 	}
 }
+
+// `codex login status` does not look at CODEX_API_KEY: with a key and no auth.json it prints
+// "Not logged in" and exits 1 (measured on 0.177.3). That says nothing about the key.
+func TestCheck_NonZeroExitSaysNothingAboutAnAPIKey(t *testing.T) {
+	req := baseReq(t)
+	req.Profile, req.Command, req.AuthCheckCommand = "openai_codex", "codex", "codex login status"
+	req.CredentialEnv = map[string]string{"CODEX_API_KEY": "k"}
+	req.NetworkMode = sandbox.NetworkModeBridge
+	runner, _ := newRunner(&sandbox.CommandResult{}, &sandbox.CommandResult{ExitCode: 1, Stderr: "Not logged in"})
+	res, err := runner.Check(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OK() || res.AuthInvalid || res.AuthInvalidConfirmed {
+		t.Errorf("res = %+v, want inconclusive", res)
+	}
+}

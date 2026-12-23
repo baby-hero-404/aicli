@@ -119,7 +119,7 @@ Keep two views instead of a global list of available models:
 | CLI and version | Probe entry point | Offline result | Live signal still to establish |
 | --- | --- | --- | --- |
 | agy 1.6.1 | `agy models` | Plain text only, no structured flag. Signed out it exits 1 with a sign-in message on stderr. | Output format, and whether output differs between accounts. |
-| Codex 0.177.3 | app-server `model/list` (`cursor`, `includeHidden`, `limit`, `modelProvider`) | Returns effort, hidden and default fields but no origin field. A bundled list of 15 models ships in the binary. | A signal separating a live list from the bundled or cached one. |
+| Codex 0.177.3 | app-server `model/list` (`cursor`, `includeHidden`, `limit`, `modelProvider`) | Returns effort, hidden and default fields but no origin field. A bundled list of 15 models ships in the binary. | Established 2026-12-23: `models_cache.json`, read through `fs/readFile`, names the same models ([evidence](../aicli-v0.4/evidence.md)). |
 | Claude 2.1.348 | `initialize` control request | Returns five aliases with `resolvedModel` and effort levels while signed out and offline. | Any difference that depends on the signed-in account. |
 
 **Claude identity.** Store `resolvedModel` as the raw ID and the alias as a label. Dispatch with the concrete ID when the evidence record for that version shows the CLI accepts it. A new target for the same alias is a new model plus an omission of the old one.

@@ -205,7 +205,7 @@ func (r *Recoverer) recoverOne(ctx context.Context, id, generation string, holde
 	if cleanup != nil {
 		defer cleanup()
 	}
-	status, err := checkLeased(ctx, r.Store, r.Runner, rec.Lease, p, acc.Profile, base)
+	status, err := checkLeased(ctx, r.Store, r.Runner, rec.Lease, p, acc.Profile, base, r.log())
 	if status != CheckOK {
 		return false, fmt.Errorf("login check: %s: %w", status, err)
 	}

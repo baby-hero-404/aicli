@@ -51,6 +51,12 @@ func TestRegistry_DetectAuthInvalid(t *testing.T) {
 		{"antigravity login refused by the server", "antigravity", `error: Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": oauth2: "invalid_grant" "Bad Request"`, rules.AuthInvalidConfirmed},
 		{"antigravity refused login inside a JSON summary", "antigravity", `{"status":"ERROR","error":"Eligibility check failed: Post \"https://example.invalid\": oauth2: \"invalid_grant\" \"Bad Request\""}`, rules.AuthInvalidConfirmed},
 		{"antigravity reply about invalid_grant", "antigravity", `I fixed the handler so that oauth2: "invalid_grant" is retried once.`, rules.AuthInvalidNone},
+		{"antigravity reply quoting the whole error", "antigravity", `{"status":"SUCCESS","response":"You saw: Eligibility check failed: Post x: oauth2: \"invalid_grant\" \"Bad Request\""}`, rules.AuthInvalidNone},
+		{"antigravity reply quoting the error summary", "antigravity", `{"status":"SUCCESS","response":"{\"status\":\"ERROR\",\"error\":\"Eligibility check failed: oauth2: \\\"invalid_grant"}`, rules.AuthInvalidNone},
+		{"antigravity auth check refused", "antigravity", "Fetching available models...\nError: Eligibility check failed: Post \"https://example.invalid\": oauth2: \"invalid_grant\" \"Bad Request\"", rules.AuthInvalidConfirmed},
+		{"codex refresh token refused, plain output", "openai_codex", "ERROR: Your access token could not be refreshed. Please log out and sign in again.", rules.AuthInvalidConfirmed},
+		{"codex refresh token refused, turn error", "openai_codex", `{"message":"Your access token could not be refreshed. Please log out and sign in again."}`, rules.AuthInvalidConfirmed},
+		{"codex reply quoting the refusal", "openai_codex", "The CLI said: Your access token could not be refreshed. Please log out and sign in again.", rules.AuthInvalidNone},
 		{"openai_codex not logged in", "openai_codex", "Error: not logged in, please run codex login", rules.AuthInvalidConfirmed},
 		{"codex stdin needs login", "openai_codex_notools", "Please run codex login", rules.AuthInvalidConfirmed},
 		{"notools shares its CLI's signatures", "claude_code_notools", "Not logged in", rules.AuthInvalidConfirmed},
@@ -547,5 +553,54 @@ func TestInsertBeforeFlag(t *testing.T) {
 	got := cli.InsertBeforeFlag(in, "-p", []string{"--k", "v"})
 	if !slices.Equal(got, []string{"a", "--k", "v", "-p", "x"}) || !slices.Equal(in, []string{"a", "-p", "x"}) {
 		t.Errorf("got %q, input %q", got, in)
+	}
+}
+
+// The records of the versions in the base image (docs/openspecs/aicli-v0.4/evidence.md). They must not
+// spread to a neighbouring version, nor claim what was not run.
+func TestEvidenceOfTheBaseImage(t *testing.T) {
+	r := registry(t)
+	for _, tt := range []struct {
+		ref, version string
+		want         cli.Evidence
+	}{
+		{"openai_codex_notools", "0.177.3", cli.Evidence{Text: true}},
+		{"openai_codex_notools", "0.178.0", cli.Evidence{}},
+		{"openai_codex", "0.177.3", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true}},
+		{"openai_codex", "0.178.0", cli.Evidence{}},
+		{"claude_code_notools", "2.1.348", cli.Evidence{Text: true}},
+		{"claude_code", "2.1.348", cli.Evidence{Agent: true, Stream: true, Schema: true}},
+		{"claude_code", "2.1.349", cli.Evidence{}},
+		{"antigravity_notools", "1.6.1", cli.Evidence{}},
+	} {
+		if got := r.Evidence(tt.ref, tt.version); got != tt.want {
+			t.Errorf("%s on %s: %+v, want %+v", tt.ref, tt.version, got, tt.want)
+		}
+	}
+}
+
+// A signed-in Codex offers the apps that are connected to the ChatGPT account, which act outside the
+// sandbox, and downloads plugins that nobody here chose. No built-in profile may load either, in a first
+// run or in a resumed one.
+func TestCodexProfilesLeaveAppsAndPluginsOff(t *testing.T) {
+	reg := registry(t)
+	off := func(args []string) bool {
+		for _, feature := range []string{"apps", "plugins"} {
+			if i := slices.Index(args, feature); i < 1 || args[i-1] != "--disable" {
+				return false
+			}
+		}
+		return true
+	}
+	for _, ref := range []string{"openai_codex", "openai_codex_notools"} {
+		p, _, ok := reg.Lookup(ref)
+		if !ok || !off(p.Args) {
+			t.Errorf("%s: %q", ref, p.Args)
+		}
+	}
+	p, _, _ := reg.Lookup("openai_codex")
+	args, err := reg.ResumeInvocation("openai_codex", "T1", p.Args)
+	if err != nil || !off(args) || args[len(args)-1] != p.Args[len(p.Args)-1] {
+		t.Errorf("resumed: %q, %v", args, err)
 	}
 }

@@ -23,7 +23,7 @@ add fields a host store must persist.
 - **`Result.Error` is sanitized.** It is now a fixed sentence per `Result.ErrorKind` and never carries
   CLI output (`Result.SafeError` is the same string). `Result.Output` still holds the redacted
   output for callers that handle it deliberately. Pre-flight errors no longer include CLI output
-  either. `ErrorKind` is one of `output_limit`, `idle_timeout`, `loop`, `auth`, `quota`,
+  either. `ErrorKind` is one of `output_limit`, `idle_timeout`, `loop`, `out_of_memory`, `auth`, `quota`,
   `awaiting_input`, `exit`, `incomplete_stream`, `turn_failed`, `session_mismatch`; empty on success.
 - **The selected output format determines classification.** Codex `--json`, Claude
   `--output-format json` or `stream-json`, and agy `--output-format stream-json` require a completed
@@ -47,10 +47,9 @@ add fields a host store must persist.
   before SIGKILL, so the exit status of a killed run is 143 as often as 137.
 - **Output is bounded.** `Result.Output` keeps the head and tail of each stream up to 8 MiB
   (`OutputTruncated`); `Request.MaxOutputBytes` kills a run that writes more (`OutputLimitExceeded`).
-- **The host runtime needs a pin.** `sandbox/host` with `AllowTools: false` runs only a no-tools profile
-  that has a `PinnedVersion`, and checks the binary's version itself. Only `openai_codex_notools`
-  has one; `claude_code_notools` is refused until a version is verified with
-  `aicli-tools verify-notools` and pinned. `antigravity_notools` is not host-eligible.
+- **The host runtime needs a pin.** `sandbox/host` with `AllowTools: false` runs only a no-tools profile that
+  has a `PinnedVersion`, and checks the binary's version itself: `openai_codex_notools` (codex 0.177.3) and
+  `claude_code_notools` (claude 2.1.348). `antigravity_notools` is not host-eligible.
 - **`aicli-run` output.** `trace.log` is scrubbed while it is written, and `.trace.raw` is gone (a stale
   one is deleted at the start). New: `stdout.log`, `stderr.log`, `events.jsonl`, and `run.json`
   schema version 2 (every v0.3.3 field keeps its name and meaning). New flags: `--ro-mount`,
@@ -60,6 +59,8 @@ add fields a host store must persist.
   `openai_codex` (proposal V19): Codex 0.179.0 rejects it in `exec` and in `exec resume`. The profile now
   passes `--dangerously-bypass-approvals-and-sandbox`; the hardened container is the sandbox. Without it
   a container run cannot write (recorded 2026-12-19: Codex's own sandbox fails in the container).
+  It also passes `--disable apps --disable plugins`: jobs no longer load the apps connected to a ChatGPT
+  account, nor the plugins that Codex downloads by itself.
 
 ## New
 
@@ -138,3 +139,21 @@ See the [spec set](openspecs/prompt-routing/proposal.md).
 - **`aicli-run`**: a first argument that is not a flag is a command. The form with `--profile` is unchanged.
 - **`sandbox.CommandRequest.StdinStream`** is new: stdin as a stream, for a command that must be
   answered while it runs. A runtime of your own must support it or refuse a request that sets it.
+- **HTTP logs.** `httpapi.Config.Logger` and `accountapi.Config.Logger` used to get errors only. They now also
+  get one info record per request. Error bodies gained `requestId`; see [conversation.md](conversation.md#request-ids).
+- **`aicli.Result.Attempts`** and `aicli.Config.Logger` are new; see [routing.md](routing.md#what-was-tried).
+  `Dispatches` no longer counts a job that failed before its CLI was started.
+- **The login terminal** (`capture/wsgorilla`) no longer sends the text of a failed session to the browser,
+  because it could name paths of the host. The client gets a fixed sentence and a `requestId`; set
+  `Handler.Logger` to see the cause. The error of a `Seed` hook is still sent.
+- **`account.Pool.Logger`** and `CheckRequest.Logger` are new. The pool no longer writes to `slog.Default()`:
+  set a logger to keep its warning about login files that were not deleted.
+- **`run.Result`** gained `UndecodableLines` and `OverlongLines` (`SkippedLines` is still their sum) and
+  `LogIncomplete`. `run.json` has the same three and `run_id`. A full disk under the logs of `aicli-run` no longer
+  makes it exit 1 without a `run.json`: it warns and sets `log_incomplete`.
+- **The audit record of a turn's end** has `stored` and `failure`. A turn that another instance recovered
+  meanwhile used to have the outcome `lost`; it now has the outcome of its run and `stored=false`.
+- **`user.message` events** carry `meta.request_id` when the message came with a request ID. JSON exports
+  include it. `@aicli/ui` has `ApiError.attempts` and `TurnView.requestId`.
+- **Tokens of a resumed Codex turn** in a conversation are those of the turn, not of the whole session. A conversation
+  that was started before the upgrade has no count for its next Codex turn. Stored events are not changed.

@@ -57,6 +57,10 @@ function missingMessage(choices, missing) {
 	return choices.list ? `Not available any more: ${what}. Choose again.` : `The models are not loaded, so your choice (${what}) cannot be used now. Reload them and try again.`;
 }
 const AUTO = "";
+const FALLBACK_LABELS = {
+	tier: "Lower quality when quota runs out",
+	effort: "Less reasoning effort"
+};
 function ChoiceStatus({ choices: { error, reload }, className }) {
 	if (error) return /* @__PURE__ */ jsxs("div", {
 		className: cls("aicli-picker", className),
@@ -158,6 +162,7 @@ function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = 
 			]
 		})]
 	});
+	const fallbacksSet = Object.keys(value.fallbacks ?? {}).length;
 	const exact = Boolean(value.model || value.rawModel);
 	return /* @__PURE__ */ jsxs("fieldset", {
 		className: cls("aicli-picker", className),
@@ -195,19 +200,47 @@ function RoutePicker({ choices, value, onChange, provider, hide = [], exclude = 
 			}),
 			!hide.includes("fallbacks") && list.fallbacks.length > 0 && /* @__PURE__ */ jsxs("details", {
 				className: "aicli-picker-fallbacks",
-				children: [/* @__PURE__ */ jsxs("summary", { children: ["Fallback options", value.fallbacks?.length ? ` (${value.fallbacks.length} selected)` : ""] }), list.fallbacks.map((f) => /* @__PURE__ */ jsxs("label", { children: [/* @__PURE__ */ jsx("input", {
-					type: "checkbox",
-					disabled,
-					checked: value.fallbacks?.includes(f.name) ?? false,
-					onChange: (e) => {
-						const rest = (value.fallbacks ?? []).filter((x) => x !== f.name);
-						const fallbacks = e.target.checked ? [...rest, f.name] : rest;
-						set({
-							...value,
-							fallbacks: fallbacks.length > 0 ? fallbacks : void 0
-						});
-					}
-				}), f.name === "tier" ? "Allow lower quality when quota runs out" : f.name === "effort" ? "Allow less reasoning effort" : `Allow another ${f.name}`] }, f.name))]
+				children: [
+					/* @__PURE__ */ jsxs("summary", { children: ["Fallback options", fallbacksSet > 0 ? ` (${fallbacksSet} set)` : ""] }),
+					/* @__PURE__ */ jsx("div", {
+						className: "aicli-picker-fields",
+						children: list.fallbacks.map((f) => /* @__PURE__ */ jsxs("label", {
+							className: "aicli-picker-field",
+							children: [/* @__PURE__ */ jsx("span", { children: FALLBACK_LABELS[f.name] ?? `Another ${f.name}` }), /* @__PURE__ */ jsxs("select", {
+								disabled,
+								value: value.fallbacks?.[f.name] ?? AUTO,
+								onChange: (e) => {
+									const fallbacks = { ...value.fallbacks };
+									const v = e.target.value;
+									if (v === "allow" || v === "never") fallbacks[f.name] = v;
+									else delete fallbacks[f.name];
+									set({
+										...value,
+										fallbacks: Object.keys(fallbacks).length > 0 ? fallbacks : void 0
+									});
+								},
+								children: [
+									/* @__PURE__ */ jsx("option", {
+										value: AUTO,
+										children: "Default"
+									}),
+									/* @__PURE__ */ jsx("option", {
+										value: "allow",
+										children: "Allow"
+									}),
+									/* @__PURE__ */ jsx("option", {
+										value: "never",
+										children: "Never"
+									})
+								]
+							})]
+						}, f.name))
+					}),
+					/* @__PURE__ */ jsx("p", {
+						className: "aicli-hint",
+						children: "What may change when your choice cannot serve the request. Default follows your saved settings."
+					})
+				]
 			}),
 			(chosen ? [chosen] : providers).some((p) => p.stale) && /* @__PURE__ */ jsx("p", {
 				className: "aicli-hint",

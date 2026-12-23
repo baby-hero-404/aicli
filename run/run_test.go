@@ -185,6 +185,31 @@ func TestRun_Classification(t *testing.T) {
 				t.Errorf("got %+v", r)
 			}
 		}},
+		{"idle stall is no loop", "claude_code", &sandbox.CommandResult{Killed: true, KillReason: sandbox.KillReasonIdleTimeout, ExitCode: 137}, func(t *testing.T, r *Result) {
+			if r.LoopKilled || r.KillReason != sandbox.KillReasonIdleTimeout {
+				t.Errorf("got %+v", r)
+			}
+		}},
+		{"loop killed by the runtime", "claude_code", &sandbox.CommandResult{Killed: true, KillReason: sandbox.KillReasonLoopDetected, ExitCode: 137}, func(t *testing.T, r *Result) {
+			if !r.LoopKilled || r.ErrorKind != ErrorKindLoop || r.KillReason != sandbox.KillReasonLoopDetected {
+				t.Errorf("got %+v", r)
+			}
+		}},
+		{"out of memory", "claude_code", &sandbox.CommandResult{Killed: true, KillReason: sandbox.KillReasonOOM, ExitCode: 137}, func(t *testing.T, r *Result) {
+			if r.Success || r.LoopKilled || r.ErrorKind != ErrorKindOutOfMemory || r.KillReason != sandbox.KillReasonOOM || strings.Contains(r.Error, "loop") {
+				t.Errorf("got %+v", r)
+			}
+		}},
+		{"out of memory after repeated output", "claude_code", &sandbox.CommandResult{Killed: true, KillReason: sandbox.KillReasonOOM, ExitCode: 137, Stderr: loop}, func(t *testing.T, r *Result) {
+			if r.LoopKilled || r.ErrorKind != ErrorKindOutOfMemory {
+				t.Errorf("got %+v", r)
+			}
+		}},
+		{"killed for a reason nobody knows", "claude_code", &sandbox.CommandResult{Killed: true, ExitCode: 137}, func(t *testing.T, r *Result) {
+			if r.Success || r.LoopKilled || r.ErrorKind != ErrorKindError {
+				t.Errorf("got %+v", r)
+			}
+		}},
 		{"waiting for input despite exit 0", "claude_code", &sandbox.CommandResult{Stdout: "Overwrite the file? (y/n)"}, func(t *testing.T, r *Result) {
 			if r.Success || !r.AwaitingInput {
 				t.Errorf("got %+v", r)
@@ -196,7 +221,8 @@ func TestRun_Classification(t *testing.T) {
 			}
 		}},
 		{"oom exit code", "claude_code", &sandbox.CommandResult{ExitCode: 137}, func(t *testing.T, r *Result) {
-			if !strings.Contains(r.Error, "out of memory") {
+			// Nobody confirmed it: a hint in the text, not a reason.
+			if !strings.Contains(r.Error, "out of memory") || r.ErrorKind != ErrorKindExit || r.KillReason != "" {
 				t.Errorf("got %+v", r)
 			}
 		}},
@@ -667,6 +693,50 @@ func TestRun_LeavesALoginThatIsNotAccountedFor(t *testing.T) {
 			_, _ = (&Runner{Runtime: rt}).Run(t.Context(), req)
 			if _, err := os.Stat(login); (err == nil) != tt.kept {
 				t.Errorf("kept: %v, want %v", err == nil, tt.kept)
+			}
+		})
+	}
+}
+
+// agy 1.6.1 also reads and writes its login under a "-unified" name. A file of that name in the
+// session directory is a login: a stale one must not reach the CLI, and one the CLI wrote during
+// the run is the refreshed login, to be handed back and not left behind.
+func TestRun_LoginAliasInTheSessionDir(t *testing.T) {
+	const canonical = ".gemini/antigravity-cli/antigravity-oauth-token"
+	for name, written := range map[string]string{"the CLI writes it": "refreshed", "the CLI does not": ""} {
+		t.Run(name, func(t *testing.T) {
+			sessionDir := filepath.Join(t.TempDir(), "s")
+			alias := filepath.Join(sessionDir, filepath.FromSlash(canonical)+"-unified")
+			write := func(content string) {
+				if err := os.MkdirAll(filepath.Dir(alias), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(alias, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("stale")
+			req := baseReq(t)
+			req.Profile, req.Command, req.Args = "antigravity", "agy", []string{"-p", promptInstruction}
+			req.SessionDir, req.CredentialFiles = sessionDir, map[string]string{canonical: "staged"}
+			runner, rt := newRunner()
+			rt.onRun = func(sandbox.CommandRequest) {
+				if _, err := os.Stat(alias); !os.IsNotExist(err) {
+					t.Errorf("a stale login is there for the CLI to use (err = %v)", err)
+				}
+				if written != "" {
+					write(written)
+				}
+			}
+			res, err := runner.Run(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(alias); !os.IsNotExist(err) {
+				t.Errorf("the login is still in the session directory (err = %v)", err)
+			}
+			if got := res.UpdatedCredentialFiles[canonical]; got != written {
+				t.Errorf("updated login = %q, want %q", got, written)
 			}
 		})
 	}

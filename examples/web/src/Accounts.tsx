@@ -124,7 +124,7 @@ function Providers({ client, demo, onStart }: { client: AccountsClient; demo: bo
         <ul className="provider-list">
           {data.providers.map((provider) => {
             const accounts = data.accounts.filter((a) => a.provider === provider.provider);
-            const ready = accounts.some((a) => a.state === "ok");
+            const ready = accounts.some((a) => a.canUse && a.state === "ok");
             const profile = provider.profiles[0];
             const label = providerNames[provider.provider] ?? provider.label;
             return (

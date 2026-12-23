@@ -1,6 +1,6 @@
 /** Public types of the conversation API. They mirror the JSON the server sends. */
 
-import type { Route } from "./routing";
+import type { Attempt, Route } from "./routing";
 
 export type EventKind =
   | "user.message"
@@ -65,6 +65,7 @@ export interface ConversationEvent {
   text?: string;
   tool?: ToolInfo;
   /**
+   * For user.message: `request_id`, under which the server logged the message and its turn.
    * For turn.failed: `failure` (for example "quota_exceeded") and, when known, `retry_after_seconds`.
    * On the final event of a turn run on a pooled account: `account_id`; of a routed one: `reason`,
    * `provider`, `model`, `raw_model`, `tier`, `effort`.
@@ -108,11 +109,17 @@ export class ApiError extends Error {
   readonly code: string;
   /** When trying again may help, if the server said so. */
   readonly retryAfterSeconds?: number;
-  constructor(status: number, code: string, message: string, retryAfterSeconds?: number) {
+  /** The ID under which the server logged the request: what an operator needs to look into it. */
+  readonly requestId?: string;
+  /** What was started before it failed, for AicliClient.ask and run. */
+  readonly attempts?: Attempt[];
+  constructor(status: number, code: string, message: string, retryAfterSeconds?: number, requestId?: string, attempts?: Attempt[]) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     if (retryAfterSeconds !== undefined) this.retryAfterSeconds = retryAfterSeconds;
+    if (requestId) this.requestId = requestId;
+    if (attempts) this.attempts = attempts;
   }
 }

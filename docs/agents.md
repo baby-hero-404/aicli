@@ -52,9 +52,10 @@ aicli-run --profile openai_codex --workspace /abs/ws --prompt-file prompt.txt \
 
 1. **Exit status:** `0` succeeded, `1` ran but did not succeed, `2` usage or pre-flight error (no container was created).
 2. **`<out>/run.json`** (schema 2). Decide on `success`, then `error_kind`:
-   `""` ok · `auth` · `quota` · `timeout` · `idle_timeout` · `loop` · `output_limit` · `awaiting_input` · `exit` ·
+   `""` ok · `auth` · `quota` · `timeout` · `idle_timeout` · `loop` · `out_of_memory` · `output_limit` · `awaiting_input` · `exit` ·
    `incomplete_stream` · `turn_failed` · `session_mismatch`. Also: `turn_completed`, `session_id`, `argv`, `account_id`,
-   `executed_tool_versions`, `image` (ref, id, digest), `network_mode`, `skipped_lines`, `tools_denied`.
+   `executed_tool_versions`, `image` (ref, id, digest), `network_mode`, `run_id`, `skipped_lines` (`undecodable_lines` + `overlong_lines`), `log_incomplete`, `tools_denied`,
+   `kill_reason` (why it was stopped; empty if it ended by itself). `exit_code` is `-1` when it is not known.
 3. **`events.jsonl`:** normalized events (`turn.started`, `assistant.text`, `tool.use`, `tool.result`, `turn.completed`);
    the last `assistant.text` before `turn.completed` is the answer. Raw output: `stdout.log`, `stderr.log`, `trace.log`.
 
@@ -99,6 +100,11 @@ aicli-auth encrypt
 
 - Codex 0.179.0 **rejects `--full-auto`**. The `openai_codex` profile uses
   `--dangerously-bypass-approvals-and-sandbox` because the container is the sandbox; never use that flag outside one.
+- A Codex signed in with a ChatGPT account **loads the apps connected to that account**, which act outside the
+  container, and downloads plugins by itself. The built-in profiles pass `--disable apps --disable plugins`.
+  Arguments that you write yourself after `aicli-run --` replace those of the profile: add both there too.
+- Codex reports the tokens of the **whole session**. Conversations take off the turns before, so each turn shows its
+  own; `run.Result` and the `run.json` of `aicli-run` with a resumed session keep Codex's running total.
 - Codex's own sandbox (`--sandbox workspace-write`) cannot start inside the container: writes fail.
 - A session directory belongs to one account; a fresh run in another account's directory is refused.
 - An image built for another UID fails to write mounted state. Build with your IDs.
