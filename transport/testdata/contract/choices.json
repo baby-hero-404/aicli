@@ -34,6 +34,7 @@
           "rawId": "big-2",
           "tier": "high",
           "hidden": true,
+          "onlyNamed": true,
           "efforts": [
             "high"
           ],

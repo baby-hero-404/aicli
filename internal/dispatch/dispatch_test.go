@@ -228,6 +228,65 @@ func TestExhaustedNamesTheLastAttempt(t *testing.T) {
 	}
 }
 
+// What the group's models share is used up with the first refusal; the others of the login still run.
+func TestQuotaOfAGroup(t *testing.T) {
+	reset := start.Add(3 * time.Hour)
+	f := newFixture(t, map[string]answer{"x/brook": func() (*run.OneShotResult, error) {
+		return &run.OneShotResult{ErrorKind: run.ErrorKindQuota, QuotaScope: cli.QuotaScopeGroup, RetryAfter: reset}, nil
+	}})
+	f.d.Pool.Runner = sharingRunner{f.cli}
+	f.login("codex", "x", "brook:medium", "atlas:high", "reed:low")
+	for i := range 2 {
+		f.in.Logins[0].Models[i].QuotaGroup = "g"
+	}
+	_, _, err := f.ask(t.Context())
+	f.want("x/brook x/reed", "", err)
+	if a := f.account("x"); !a.GroupCooldowns["g"].Equal(reset) || !a.CooldownUntil.IsZero() {
+		t.Errorf("account = %+v", a)
+	}
+
+	f.cli.calls = nil
+	f.in.Selection = routing.Selection{Model: "atlas"}
+	_, _, err = f.ask(t.Context())
+	f.want("", routing.KindQuotaExhausted, err)
+	var e *routing.Error
+	if !errors.As(err, &e) || !e.RetryAfter.Equal(reset) {
+		t.Errorf("err = %+v, want the reset time", err)
+	}
+
+	f.now = reset
+	_, _, err = f.ask(t.Context())
+	f.want("x/atlas", "", err)
+}
+
+// A choice whose limit is already known to be used up is not one that is left.
+func TestAttemptsWithARestingGroup(t *testing.T) {
+	f := newFixture(t, map[string]answer{"x/brook": func() (*run.OneShotResult, error) {
+		return &run.OneShotResult{ErrorKind: run.ErrorKindQuota, QuotaScope: cli.QuotaScopeGroup}, nil
+	}})
+	f.d.Pool.Runner, f.d.Limit = sharingRunner{f.cli}, 1
+	f.login("codex", "x", "brook:medium", "atlas:high")
+	for i := range 2 {
+		f.in.Logins[0].Models[i].QuotaGroup = "g"
+	}
+	_, _, err := f.ask(t.Context())
+	f.want("x/brook", routing.KindQuotaExhausted, err)
+}
+
+// sharingRunner is a fakeCLI whose brook and atlas have a limit in common.
+type sharingRunner struct{ *fakeCLI }
+
+func (sharingRunner) Adapter(string) cli.Adapter { return sharingCLI{} }
+
+type sharingCLI struct{ cli.Adapter }
+
+func (sharingCLI) ModelPolicy(id string) cli.ModelPolicy {
+	if id == "brook" || id == "atlas" {
+		return cli.ModelPolicy{QuotaGroup: "g"}
+	}
+	return cli.ModelPolicy{}
+}
+
 func TestQuotaScopeAndReset(t *testing.T) {
 	reset := start.Add(3 * time.Hour)
 	f := newFixture(t, map[string]answer{"x": func() (*run.OneShotResult, error) {

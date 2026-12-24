@@ -101,6 +101,10 @@ function AccountModels({ accountName, catalog, simulated = false, canManage, ref
 							"data-available": "false",
 							children: "restricted"
 						}),
+						m.onlyNamed && /* @__PURE__ */ jsx("span", {
+							className: "aicli-badge",
+							children: "only when chosen"
+						}),
 						m.rawEfforts && m.rawEfforts.length > 0 && /* @__PURE__ */ jsxs("span", {
 							className: "aicli-models-meta",
 							children: ["efforts: ", m.rawEfforts.join(", ")]

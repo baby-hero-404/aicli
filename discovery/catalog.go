@@ -50,19 +50,25 @@ func (c Catalog) Available() bool { return c.Source != "" }
 // CatalogModel is one model of a Catalog. Names and aliases are untrusted labels.
 type CatalogModel struct {
 	model.Entry
-	// Class is nil for a pending model: no reviewed rule names it.
+	// Class is nil when no reviewed rule names the model. It is then pending, unless OnlyNamed.
 	Class *model.Class
 	// Efforts maps the canonical levels this model supports to the CLI's spelling. A level is missing
 	// when the model does not have it, or nobody verified what the CLI's level means.
 	Efforts map[model.Effort]string
 	// Restricted means the account's own model list leaves this model out.
 	Restricted bool
+	// OnlyNamed models run only when a call names them: their provider says so, and then they need no
+	// rule, or a rule does. QuotaGroup is cli.ModelPolicy.QuotaGroup.
+	OnlyNamed  bool
+	QuotaGroup string
 	// MovedAliases are aliases of this model that were seen to run another one.
 	MovedAliases []string
 }
 
 // Routable reports whether automatic selection may consider the model.
-func (m CatalogModel) Routable() bool { return m.Class != nil && !m.Hidden && !m.Restricted }
+func (m CatalogModel) Routable() bool {
+	return m.Class != nil && !m.Hidden && !m.Restricted && !m.OnlyNamed
+}
 
 // View returns the catalog of one account as it is stored. It never asks for a new list, but it needs
 // the exact CLI version, which the runner may have to look up once per installation.
@@ -167,8 +173,15 @@ func (s *Service) staticFor(cliName, version string, h History) ([]model.Entry, 
 
 func (s *Service) describe(acc account.Account, cliName string, evidence cli.ModelEvidence, st VersionState, e model.Entry) CatalogModel {
 	m := CatalogModel{Entry: e, Restricted: len(acc.Models) > 0 && !slices.Contains(acc.Models, e.ID)}
+	if r, ok := s.cfg.Runner.(interface {
+		Adapter(profileRef string) cli.Adapter
+	}); ok {
+		policy := cli.PolicyOf(r.Adapter(acc.Profile), e.ID)
+		m.OnlyNamed, m.QuotaGroup = policy.OnlyNamed, policy.QuotaGroup
+	}
 	if class, ok := s.cfg.Rules.Classify(cliName, e.ID); ok {
 		m.Class = &class
+		m.OnlyNamed = m.OnlyNamed || class.OnlyNamed
 	}
 	for _, level := range e.Efforts.Value {
 		if canonical, ok := evidence.Efforts[level]; ok && canonical.Valid() {

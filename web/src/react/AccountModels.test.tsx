@@ -43,6 +43,7 @@ describe("<AccountModels>", () => {
       models: [
         { id: "m-<script>", name: xssName, tier: "high", routable: true, rawEfforts: ["low", "high"] },
         { id: "m-pending", pending: true, restricted: true, routable: false },
+        { id: "m-dear", onlyNamed: true, routable: false },
       ],
     };
     const { container } = render(<AccountModels accountName="Test" catalog={catalog} canManage={false} />);
@@ -53,6 +54,7 @@ describe("<AccountModels>", () => {
     expect(screen.getByText("m-<script>")).toBeTruthy();
     expect(screen.getByText("pending")).toBeTruthy();
     expect(screen.getByText("restricted")).toBeTruthy();
+    expect(screen.getByText("only when chosen")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Refresh models/ })).toBeNull();
   });
 

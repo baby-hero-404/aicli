@@ -301,7 +301,7 @@ func (h *Handler) clearCooldown(w http.ResponseWriter, r *http.Request, s accoun
 		return
 	}
 	if _, err := h.update(r.Context(), acc.ID, func(a *account.Account) error {
-		a.CooldownUntil, a.ModelCooldowns = time.Time{}, nil
+		a.CooldownUntil, a.ModelCooldowns, a.GroupCooldowns = time.Time{}, nil, nil
 		return nil
 	}); err != nil {
 		h.storeError(w, err)

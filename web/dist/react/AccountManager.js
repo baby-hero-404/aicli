@@ -127,7 +127,7 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, hide = [], class
 		version,
 		showCatalog
 	]);
-	const cooling = list?.items.some((a) => a.cooldownUntil) ?? false;
+	const cooling = list?.items.some((a) => a.cooldownUntil || a.modelCooldowns || a.groupCooldowns) ?? false;
 	useEffect(() => {
 		if (!cooling) return;
 		const id = setInterval(() => setNow(Date.now()), 1e3);
@@ -314,7 +314,16 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, hide = [], class
 													" cooling · ",
 													formatRemaining(Date.parse(t) - now)
 												]
-											}, m))
+											}, m)),
+											Object.entries(a.groupCooldowns ?? {}).map(([g, t]) => /* @__PURE__ */ jsxs("span", {
+												className: "aicli-badge",
+												"data-state": "cooldown",
+												children: [
+													g,
+													" models cooling · ",
+													formatRemaining(Date.parse(t) - now)
+												]
+											}, g))
 										]
 									}),
 									a.canManage && a.state !== "corrupt" && /* @__PURE__ */ jsxs("div", {
@@ -348,7 +357,7 @@ function AccountManager({ client, onStartLogin, refreshKey = 0, hide = [], class
 												onClick: () => setForm({ account: a }),
 												children: "Re-login"
 											}),
-											(a.cooldownUntil || a.modelCooldowns) && /* @__PURE__ */ jsx("button", {
+											(a.cooldownUntil || a.modelCooldowns || a.groupCooldowns) && /* @__PURE__ */ jsx("button", {
 												type: "button",
 												disabled,
 												onClick: () => void act(a.id, "Clear cooldown", () => client.clearCooldown(a.id)),

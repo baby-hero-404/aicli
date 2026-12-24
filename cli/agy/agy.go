@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli"
@@ -35,6 +36,8 @@ var (
 	_ cli.Evidencer       = Adapter{}
 	_ cli.ModelLister     = Adapter{}
 	_ cli.QuotaReader     = Adapter{}
+	_ cli.QuotaScoper     = Adapter{}
+	_ cli.ModelPolicer    = Adapter{}
 )
 
 // Name implements cli.Adapter.
@@ -147,6 +150,31 @@ func (Adapter) DetectQuota(combined string, _ int) (bool, time.Duration) {
 		return false, 0
 	}
 	return true, rules.ResetInDuration(combined)
+}
+
+// groupQuota is how agy says that a limit which models share is used up (both recorded on 1.6.3):
+// "Third-party quota reached. Please switch to Gemini models ..." for a Claude model and "Individual quota
+// reached. Please upgrade ..." for a Gemini model. Another wording covers the model that ran and no other.
+var groupQuota = regexp.MustCompile(`(?i)(third-party|individual) quota reached`)
+
+// QuotaScope implements cli.QuotaScoper.
+func (Adapter) QuotaScope(combined string) cli.QuotaScope {
+	if groupQuota.MatchString(combined) {
+		return cli.QuotaScopeGroup
+	}
+	return cli.QuotaScopeUnknown
+}
+
+// ModelPolicy implements cli.ModelPolicer. "/usage" reports one limit for "Claude and GPT models" and one
+// for "Gemini Models", the Orchestrators included (seen on 1.6.3).
+func (Adapter) ModelPolicy(id string) cli.ModelPolicy {
+	switch {
+	case strings.HasPrefix(id, "claude-"), strings.HasPrefix(id, "gpt-"):
+		return cli.ModelPolicy{QuotaGroup: "third-party"}
+	case strings.HasPrefix(id, "gemini-"):
+		return cli.ModelPolicy{QuotaGroup: "gemini"}
+	}
+	return cli.ModelPolicy{}
 }
 
 var authPatterns = []*regexp.Regexp{

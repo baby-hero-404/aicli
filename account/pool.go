@@ -13,6 +13,7 @@ import (
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/run"
+	"github.com/baby-hero-404/aicli/run/stream"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
 
@@ -128,7 +129,7 @@ func (p *Pool) acquire(ctx context.Context, targets []Target, o RunOptions) (*Le
 			return nil, Target{}, err
 		}
 		reqs[i] = AcquireRequest{
-			Provider: provider, Model: t.Model, AccountID: o.AccountID, LeaseTTL: p.ttl(),
+			Provider: provider, Model: t.Model, QuotaGroup: p.quotaGroup(t.Profile, t.Model), AccountID: o.AccountID, LeaseTTL: p.ttl(),
 			Subject: o.Subject, Routing: p.Routing, Prefer: o.Prefer,
 		}
 	}
@@ -177,6 +178,18 @@ func (p *Pool) acquire(ctx context.Context, targets []Target, o RunOptions) (*Le
 		}
 		wait = min(wait*2, backoffMax)
 	}
+}
+
+// quotaGroup names the limit that the provider of a profile lets model share with others, if the runner
+// knows it.
+func (p *Pool) quotaGroup(profile, model string) string {
+	r, ok := p.Runner.(interface {
+		Adapter(profileRef string) cli.Adapter
+	})
+	if !ok || model == "" {
+		return ""
+	}
+	return cli.PolicyOf(r.Adapter(profile), model).QuotaGroup
 }
 
 // holderOf returns where runner runs things, or the zero Holder when it cannot say; a crashed
@@ -344,7 +357,11 @@ func (p *Pool) OneShotOn(ctx context.Context, lease *Lease, model string, req ru
 		if res == nil {
 			return leased{}, callErr
 		}
-		return leased{outcome: p.oneShotOutcome(res), updated: res.UpdatedCredentialFiles, wholeLogin: res.QuotaScope == cli.QuotaScopeLogin}, callErr
+		out := p.oneShotOutcome(res)
+		if res.QuotaScope == cli.QuotaScopeGroup {
+			out.QuotaGroup = p.quotaGroup(req.Profile, model)
+		}
+		return leased{outcome: out, updated: res.UpdatedCredentialFiles, wholeLogin: res.QuotaScope == cli.QuotaScopeLogin}, callErr
 	})
 	return res, err
 }
@@ -359,13 +376,16 @@ func (p *Pool) RunOn(ctx context.Context, lease *Lease, model string, req run.Re
 		if res == nil {
 			return leased{}, callErr
 		}
-		out := Outcome{Success: res.Success, QuotaExceeded: res.QuotaExceeded, AuthInvalidConfirmed: res.AuthInvalidConfirmed}
+		out := Outcome{Success: res.Success, QuotaExceeded: res.QuotaExceeded, AuthInvalidConfirmed: res.AuthInvalidConfirmed, Quota: quotaSnapshot(res.RateLimit, p.now())}
 		if res.QuotaExceeded {
 			wait := res.QuotaCooldown
 			if wait <= 0 {
 				wait = p.cooldown()
 			}
 			out.CooldownUntil = p.now().Add(wait)
+			if res.QuotaScope == cli.QuotaScopeGroup {
+				out.QuotaGroup = p.quotaGroup(req.Profile, model)
+			}
 		}
 		return leased{outcome: out, updated: res.UpdatedCredentialFiles, wholeLogin: res.QuotaScope == cli.QuotaScopeLogin}, callErr
 	})
@@ -374,7 +394,7 @@ func (p *Pool) RunOn(ctx context.Context, lease *Lease, model string, req run.Re
 
 // oneShotOutcome translates a call's result into what the account should record.
 func (p *Pool) oneShotOutcome(res *run.OneShotResult) Outcome {
-	out := Outcome{Success: res.Success}
+	out := Outcome{Success: res.Success, Quota: quotaSnapshot(res.RateLimit, p.now())}
 	switch res.ErrorKind {
 	case run.ErrorKindQuota:
 		out.QuotaExceeded = true
@@ -386,6 +406,32 @@ func (p *Pool) oneShotOutcome(res *run.OneShotResult) Outcome {
 		out.AuthInvalidConfirmed = res.AuthInvalidConfirmed
 	}
 	return out
+}
+
+func quotaSnapshot(rl *stream.RateLimit, now time.Time) *QuotaSnapshot {
+	if rl == nil {
+		return nil
+	}
+	snap := &QuotaSnapshot{
+		ObservedAt:  now.UTC(),
+		Status:      rl.Status,
+		Type:        rl.Type,
+		Utilization: rl.Utilization,
+	}
+	if rl.ResetsAt > 0 {
+		snap.ResetsAt = time.Unix(rl.ResetsAt, 0).UTC()
+	}
+	if len(rl.Windows) > 0 {
+		snap.Windows = make(map[string]QuotaWindow, len(rl.Windows))
+		for k, w := range rl.Windows {
+			qw := QuotaWindow{ObservedAt: snap.ObservedAt, Status: w.Status, Utilization: w.Utilization}
+			if w.ResetsAt > 0 {
+				qw.ResetsAt = time.Unix(w.ResetsAt, 0).UTC()
+			}
+			snap.Windows[k] = qw
+		}
+	}
+	return snap
 }
 
 // exhausted turns a failure to get a lease into OneShot's result.

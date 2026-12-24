@@ -166,3 +166,50 @@ func TestASessionThatIsGoneIsNotNamed(t *testing.T) {
 		t.Errorf("events = %+v", evs)
 	}
 }
+
+func TestDecode_RateLimitEvent(t *testing.T) {
+	var d Decoder
+	evs, err := d.Decode([]byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"five_hour","resetsAt":1766570000,"utilization":0.82,"unifiedWindows":{"five_hour":{"status":"allowed_warning","utilization":0.82,"resetsAt":1766570000},"seven_day":{"status":"allowed","utilization":0.35,"resetsAt":1767000000}}},"session_id":"s1"}`))
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if len(evs) != 1 || evs[0].Kind != stream.KindRateLimit || evs[0].SessionID != "s1" || evs[0].RateLimit == nil {
+		t.Fatalf("events = %+v", evs)
+	}
+	rl := evs[0].RateLimit
+	if rl.Status != "allowed_warning" || rl.Type != "five_hour" || rl.ResetsAt != 1766570000 || rl.Utilization == nil || *rl.Utilization != 0.82 {
+		t.Fatalf("rateLimit = %+v", rl)
+	}
+	if w := rl.Windows["five_hour"]; w.Status != "allowed_warning" || w.Utilization == nil || *w.Utilization != 0.82 || w.ResetsAt != 1766570000 {
+		t.Errorf("five_hour = %+v", w)
+	}
+	if w := rl.Windows["seven_day"]; w.Status != "allowed" || w.Utilization == nil || *w.Utilization != 0.35 || w.ResetsAt != 1767000000 {
+		t.Errorf("seven_day = %+v", w)
+	}
+	// Minimal shape seen on claude 2.1.348.
+	evs, err = d.Decode([]byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"},"session_id":"s1"}`))
+	if err != nil || len(evs) != 1 || evs[0].RateLimit == nil || evs[0].RateLimit.Status != "allowed" {
+		t.Fatalf("minimal rate_limit_event = %+v, err = %v", evs, err)
+	}
+}
+
+// The state is advisory: one that does not have the known form must not make the line undecodable,
+// because an undecodable line fails the run.
+func TestDecode_UnknownRateLimitFormIsIgnored(t *testing.T) {
+	for name, info := range map[string]string{
+		"missing":             ``,
+		"null":                `,"rate_limit_info":null`,
+		"not an object":       `,"rate_limit_info":"allowed"`,
+		"reset as a string":   `,"rate_limit_info":{"status":"allowed","resetsAt":"2026-12-24T10:00:00Z"}`,
+		"reset as a fraction": `,"rate_limit_info":{"status":"allowed","resetsAt":1766570000.5}`,
+		"windows as a list":   `,"rate_limit_info":{"status":"allowed","unifiedWindows":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var d Decoder
+			evs, err := d.Decode([]byte(`{"type":"rate_limit_event","session_id":"s1"` + info + `}`))
+			if err != nil || len(evs) != 0 {
+				t.Errorf("events = %+v, err = %v, want neither", evs, err)
+			}
+		})
+	}
+}

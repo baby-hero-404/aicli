@@ -1,7 +1,6 @@
 {
   "model_rules": [
     { "cli": "claude", "id": "claude-opus-5-6", "canonical": "claude-opus-5-6", "tier": "high", "priority": 1 },
-    { "cli": "claude", "id": "claude-fable-5-2", "canonical": "claude-fable-5-2", "tier": "high", "priority": 2 },
     { "cli": "claude", "id": "claude-sonnet-5-6", "canonical": "claude-sonnet-5-6", "tier": "medium", "priority": 1 },
     { "cli": "claude", "id": "claude-haiku-5-5", "canonical": "claude-haiku-5-5", "tier": "low", "priority": 1 },
     { "cli": "codex", "id": "gpt-6.3-astra", "canonical": "gpt-6.3-astra", "tier": "high", "priority": 1 },

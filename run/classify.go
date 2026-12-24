@@ -51,7 +51,7 @@ func (c *call) result(out *sandbox.CommandResult, overlong int, err error) (*Res
 	res.SchemaApplied = c.schemaApplied
 	res.Image, res.NetworkMode, res.ImageInfo = out.Image, out.NetworkMode, out.ImageInfo
 	if c.sink != nil {
-		res.SessionID, res.ReportedModel = c.sink.sessionID, c.sink.model
+		res.SessionID, res.ReportedModel, res.RateLimit = c.sink.sessionID, c.sink.model, c.sink.rateLimit
 		res.UndecodableLines, res.OverlongLines = c.sink.skipped, overlong
 		res.SkippedLines = res.UndecodableLines + res.OverlongLines
 		if c.req.ResumeSessionID != "" && c.sink.sessionID == "" && !stoppedBeforeSession(res.ErrorKind) {

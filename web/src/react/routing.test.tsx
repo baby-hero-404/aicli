@@ -47,6 +47,29 @@ describe("<AskPanel>", () => {
     expect((await axe.run(container, { rules: { "color-contrast": { enabled: false } } })).violations).toEqual([]);
   });
 
+  it("marks a model that only runs when chosen, and offers its effort only then", async () => {
+    const list = choiceList();
+    const k = (name: string) => ({ key: `1:${name}`, name });
+    list.efforts.push(k("max"));
+    list.models.push(k("dear"));
+    list.providers[0]!.models.push({ ...k("dear-1"), id: "dear", rawId: "dear-1", tier: "high", onlyNamed: true, efforts: ["max"] });
+    const { server, user } = mount(<AskPanel />, { on: { "GET /models": () => jsonResponse(list), "POST /ask": () => jsonResponse(answer) } });
+    await openAdvanced(user);
+    expect(options("Effort")).toEqual(["Auto", "low", "high"]);
+    await user.selectOptions(select("Model"), "dear");
+    expect(options("Effort")).toEqual(["Auto", "max"]);
+    await user.selectOptions(select("Model"), "");
+    await user.selectOptions(select("Provider"), "codex");
+    expect(options("Model")).toEqual(["Auto", "brook", "atlas", "dear-1 (only when chosen)"]);
+    expect(options("Effort")).toEqual(["Auto", "low", "high"]);
+    await user.selectOptions(select("Model"), "dear-1");
+    await user.selectOptions(select("Effort"), "max");
+    await user.type(screen.getByRole("textbox", { name: "Prompt" }), "why?");
+    await user.click(button("Ask"));
+    await screen.findByText("42");
+    expect(server.callsTo("/ask")[0]?.body).toEqual({ prompt: "why?", selection: { provider: "1:codex", model: "1:dear-1", effort: "1:max" } });
+  });
+
   it("shows the model that answered when the CLI reports another one", async () => {
     const { user } = mount(<AskPanel />, { on: { "POST /ask": () => jsonResponse({ ...answer, route: { ...answer.route, reportedModel: "brook-mini" } }) } });
     await user.type(screen.getByRole("textbox", { name: "Prompt" }), "why?");

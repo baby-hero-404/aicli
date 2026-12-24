@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -614,5 +615,73 @@ func TestRun_AgyReplyQuotingTheError(t *testing.T) {
 	}
 	if !res.Success || res.AuthInvalid {
 		t.Errorf("success=%v authInvalid=%v, want an ordinary success", res.Success, res.AuthInvalid)
+	}
+}
+
+// withRateLimits puts one rate_limit_event per info before the result line of a claude stream.
+func withRateLimits(t *testing.T, stdout string, infos ...string) string {
+	t.Helper()
+	lines := strings.SplitAfter(strings.TrimSpace(stdout), "\n")
+	var b strings.Builder
+	for _, info := range infos {
+		b.WriteString(`{"type":"rate_limit_event","rate_limit_info":` + info + "}\n")
+	}
+	return strings.Join(lines[:len(lines)-1], "") + b.String() + lines[len(lines)-1] + "\n"
+}
+
+func TestRun_RateLimit(t *testing.T) {
+	const full = `{"status":"allowed_warning","rateLimitType":"five_hour","utilization":0.82,"resetsAt":1766570000,"unifiedWindows":{"five_hour":{"status":"allowed_warning","utilization":0.82,"resetsAt":1766570000},"seven_day":{"status":"allowed","utilization":0.35,"resetsAt":1767000000}}}`
+	for _, tt := range []struct {
+		name   string
+		infos  []string
+		status string             // "": no state
+		used   map[string]float64 // by window
+	}{
+		{"none", nil, "", nil},
+		{"windows", []string{full}, "allowed_warning", map[string]float64{"five_hour": 0.82, "seven_day": 0.35}},
+		{"a later event without windows keeps them", []string{full, `{"status":"allowed"}`}, "allowed", map[string]float64{"five_hour": 0.82, "seven_day": 0.35}},
+		{"a later event replaces the window it names", []string{full, `{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.9}}}`}, "allowed", map[string]float64{"five_hour": 0.9, "seven_day": 0.35}},
+		{"windows after an event without them", []string{`{"status":"allowed"}`, full}, "allowed_warning", map[string]float64{"five_hour": 0.82, "seven_day": 0.35}},
+		{"an unknown form does not fail the run", []string{`{"status":"allowed","resetsAt":"soon"}`}, "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout := withRateLimits(t, claudeOK(t), tt.infos...)
+			check := func(kind string, success bool, rl *stream.RateLimit) {
+				t.Helper()
+				if !success {
+					t.Errorf("%s failed", kind)
+				}
+				if (rl == nil) != (tt.status == "") {
+					t.Fatalf("%s: RateLimit = %+v", kind, rl)
+				}
+				if rl == nil {
+					return
+				}
+				used := map[string]float64{}
+				for name, w := range rl.Windows {
+					used[name] = *w.Utilization
+				}
+				if rl.Status != tt.status || !maps.Equal(used, tt.used) {
+					t.Errorf("%s: status %q, used %v, want %q, %v", kind, rl.Status, used, tt.status, tt.used)
+				}
+			}
+
+			req := claudeReq(t)
+			evs := collect(&req)
+			res, err := (&Runner{Runtime: &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: stdout}}}}).Run(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("Run", res.Success && res.SkippedLines == 0, res.RateLimit)
+			if slices.ContainsFunc(*evs, func(e stream.Event) bool { return e.Kind == stream.KindRateLimit || e.RateLimit != nil }) {
+				t.Errorf("the account's state was forwarded: %+v", *evs)
+			}
+
+			one, err, _ := oneShot(t, []*sandbox.CommandResult{claudeProbe(), {Stdout: stdout}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("OneShot", one.Success, one.RateLimit)
+		})
 	}
 }

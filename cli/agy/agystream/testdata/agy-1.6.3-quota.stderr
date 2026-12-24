@@ -1,0 +1,2 @@
+error: Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 23h53m46s.
+AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 23h53m46s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true,"error_id":"77777777-7777-4777-8777-777777777777-1"}

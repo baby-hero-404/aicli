@@ -50,6 +50,9 @@ func logState(ctx context.Context, base *slog.Logger, e ending) {
 		attrs := []slog.Attr{slog.String("scope", "login")}
 		if e.model != "" {
 			attrs = []slog.Attr{slog.String("scope", "model"), slog.String("model", e.model)}
+			if g := e.outcome.QuotaGroup; g != "" {
+				attrs = []slog.Attr{slog.String("scope", "group"), slog.String("model", e.model), slog.String("group", g)}
+			}
 		}
 		if until := e.outcome.CooldownUntil; !until.IsZero() {
 			attrs = append(attrs, slog.Time("until", until))

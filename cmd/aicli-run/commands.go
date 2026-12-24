@@ -503,7 +503,10 @@ func modelsCommand(fs *flag.FlagSet) func(context.Context, *terminal) error {
 			for _, m := range p.Models {
 				note := notes
 				if m.Hidden {
-					note = append(slices.Clone(notes), "hidden")
+					note = append(slices.Clone(note), "hidden")
+				}
+				if m.OnlyNamed {
+					note = append(slices.Clone(note), "only when named")
 				}
 				var efforts []string
 				for _, e := range m.Efforts {

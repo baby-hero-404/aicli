@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli"
+	"github.com/baby-hero-404/aicli/run/stream"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
 
@@ -71,6 +72,9 @@ type Result struct {
 	QuotaCooldown time.Duration
 	// QuotaScope is what the limit covers, when the CLI said it.
 	QuotaScope cli.QuotaScope
+	// RateLimit holds the last rate-limit state emitted during a streamed turn, when the CLI
+	// reports one (for example Claude Code's rate_limit_event), with the latest report of each window.
+	RateLimit *stream.RateLimit
 	// AuthInvalid means the output matches a "not authenticated" signature;
 	// AuthInvalidConfirmed means it matched a profile-specific one (safe to treat as permanent).
 	AuthInvalid          bool

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,10 +177,89 @@ func TestRoutingExampleJSONValid(t *testing.T) {
 			}
 		}
 	}
-	// "high" takes the first one, and Fable needs usage credits that a login may not have.
-	opus, _ := rules.Classify("claude", "claude-opus-5-6")
-	if fable, _ := rules.Classify("claude", "claude-fable-5-2"); opus.Priority >= fable.Priority {
-		t.Errorf("opus has priority %d and fable %d, want opus first", opus.Priority, fable.Priority)
+}
+
+// claudeRuntime answers for the pinned claude. Every model but those in works has reached its limit.
+type claudeRuntime struct {
+	sandboxmock.Runtime
+	works []string
+	mu    sync.Mutex
+	ran   []string
+}
+
+func (r *claudeRuntime) Run(_ context.Context, req sandbox.CommandRequest) (*sandbox.CommandResult, error) {
+	if slices.Contains(req.Command, "--version") {
+		return &sandbox.CommandResult{Stdout: pintest.Version("claude_code_notools") + " (Claude Code)\n"}, nil
+	}
+	name := ""
+	if i := slices.Index(req.Command, "--model"); i >= 0 {
+		name = req.Command[i+1]
+	}
+	r.mu.Lock()
+	r.ran = append(r.ran, name)
+	r.mu.Unlock()
+	out := &sandbox.CommandResult{Stdout: `{"type":"system","subtype":"init","session_id":"s1","model":"` + name + `"}` + "\n"}
+	if slices.Contains(r.works, name) {
+		out.Stdout += `{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]},"session_id":"s1"}` + "\n" +
+			`{"type":"result","subtype":"success","is_error":false,"result":"hi","session_id":"s1"}` + "\n"
+	} else {
+		out.ExitCode = 1
+		out.Stdout += `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Claude usage limit reached","session_id":"s1"}` + "\n"
+	}
+	if req.Output != nil {
+		_, _ = io.WriteString(req.Output, out.Stdout)
+	}
+	return out, nil
+}
+
+func TestFableRunsOnlyWhenNamed(t *testing.T) {
+	const fable = "claude-fable-5-2"
+	rf, err := readRoutingFile("routing.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &claudeRuntime{works: []string{fable}}
+	h, client, _, err := newServer(serverConfig{
+		rt: rt, data: t.TempDir(), store: accountmock.New(nil), origin: "http://localhost:5173",
+		staticModels: rf.StaticModels, modelRules: rf.ModelRules,
+	})
+	if err != nil {
+		t.Fatalf("newServer: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close(context.Background()) })
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	api := apiHelper{t: t, ts: ts, origin: "http://localhost:5173"}
+	if status, body := api.do(http.MethodPost, "/api/pool/accounts", "alice", `{"profile":"claude_code","files":{".claude/.credentials.json":"{}"}}`); status != http.StatusCreated {
+		t.Fatalf("add account = %d %s", status, body)
+	}
+
+	// Fable is the only model that would answer, and still nothing falls back to it.
+	status, body := api.do(http.MethodPost, "/api/aicli/ask", "alice", `{"prompt":"hello"}`)
+	if status != http.StatusTooManyRequests || len(rt.ran) == 0 || slices.Contains(rt.ran, fable) {
+		t.Fatalf("ask without a model = %d %s, ran %q", status, body, rt.ran)
+	}
+
+	status, body = api.do(http.MethodGet, "/api/aicli/models?for=ask", "alice", "")
+	var choices choiceListDTO
+	if err := json.Unmarshal(body, &choices); status != http.StatusOK || err != nil {
+		t.Fatalf("GET /models = %d %s, %v", status, body, err)
+	}
+	var provider, key string
+	for _, p := range choices.Providers {
+		for _, m := range p.Models {
+			if m.RawID == fable {
+				provider, key = p.Key, m.Key
+			}
+		}
+	}
+	if key == "" {
+		t.Fatalf("Fable cannot be chosen: %s", body)
+	}
+	rt.ran = nil
+	status, body = api.do(http.MethodPost, "/api/aicli/ask", "alice", `{"prompt":"hello","selection":{"provider":"`+provider+`","model":"`+key+`"}}`)
+	if status != http.StatusOK || !slices.Equal(rt.ran, []string{fable}) {
+		t.Errorf("ask for Fable = %d %s, ran %q", status, body, rt.ran)
 	}
 }
 

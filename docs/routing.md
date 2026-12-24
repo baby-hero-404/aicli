@@ -70,6 +70,10 @@ res, err = client.RunTask(ctx, "repo", "Fix the failing test", onEvent)
 - **`Ask` goes on** to another login, model or provider only after a quota limit or a login that is surely
   dead, at most 16 times. Any other failure is returned, because the prompt may have been worked on.
   **A job is never started twice.**
+- **Some models run only when a call names them**, today `claude-fable-*`: see
+  [models](models.md#models-that-run-only-when-named).
+- **A limit that models share rests all of them.** When agy says that the limit of its Claude and GPT models is used up,
+  none of them is started on that login until the reset, and its Gemini models go on. The Gemini models rest together in the same way.
 - A free login on another permitted model of the same provider is used before waiting for a busy one. A
   lower quality is used only when it was allowed and quota, not a busy login, is the reason.
 - A read-only task gets its files at `/source`, mounted read-only, and an empty directory to work in; one

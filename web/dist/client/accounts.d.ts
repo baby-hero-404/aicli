@@ -46,6 +46,8 @@ export interface Account {
   models?: string[];
   /** manage: model → end of its cooldown */
   modelCooldowns?: Record<string, string>;
+  /** manage: group of models that share a limit → end of its cooldown */
+  groupCooldowns?: Record<string, string>;
   /** manage */
   activeLeases?: number;
   /** manage */
@@ -103,6 +105,8 @@ export interface CatalogModel {
   tier?: string;
   pending?: boolean;
   restricted?: boolean;
+  /** Runs for a call that names it, and for no other. */
+  onlyNamed?: boolean;
   routable: boolean;
   movedAliases?: string[];
 }

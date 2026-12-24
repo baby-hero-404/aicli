@@ -191,7 +191,7 @@ type CatalogProvider struct {
 
 // CatalogModel is one model that at least one of the caller's logins offers.
 type CatalogModel struct {
-	// ID is the canonical ID, empty for a hidden model that nobody reviewed, and RawID the CLI's.
+	// ID is the canonical ID, empty for a model that nobody reviewed, and RawID the CLI's.
 	ID    string `json:"id,omitempty"`
 	RawID string `json:"raw_id"`
 	// Name is the CLI's label: text, not markup.
@@ -202,6 +202,8 @@ type CatalogModel struct {
 	RawEfforts []string       `json:"raw_efforts,omitempty"`
 	// Hidden models are only reached by their raw ID.
 	Hidden bool `json:"hidden,omitempty"`
+	// OnlyNamed models run for a call that names them, by either ID, and for no other.
+	OnlyNamed bool `json:"only_named,omitempty"`
 }
 
 // Catalog returns the choices for one kind of call. It never asks a CLI for a new list.
@@ -271,7 +273,7 @@ func (c *Client) catalog(v *view, op routing.Operation) (Catalog, error) {
 func (p *CatalogProvider) add(perm routing.ProviderPermission, m routing.Model, cat discovery.Catalog) {
 	i := slices.IndexFunc(p.Models, func(x CatalogModel) bool { return x.RawID == m.ID })
 	if i < 0 {
-		x := CatalogModel{RawID: m.ID, Hidden: m.Hidden}
+		x := CatalogModel{RawID: m.ID, Hidden: m.Hidden, OnlyNamed: m.OnlyNamed}
 		if m.Class != nil {
 			x.ID, x.Tier = m.Class.Canonical, m.Class.Tier
 		}

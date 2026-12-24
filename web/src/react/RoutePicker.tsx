@@ -111,7 +111,7 @@ export function RoutePicker({ choices, value, onChange, provider, hide = [], exc
   const models: ModelChoice[] = chosen ? chosen.models : [];
   const raw = models.find((m) => m.rawId === value.rawModel);
   const matching = (chosen ? models : providers.flatMap((p) => p.models)).filter((m) =>
-    raw ? m === raw : (!value.model || m.id === value.model) && (!value.tier || m.tier === value.tier),
+    raw ? m === raw : (value.model ? m.id === value.model : !m.onlyNamed) && (!value.tier || m.tier === value.tier),
   );
   const efforts = list.efforts.filter((e) => matching.some((m) => m.efforts?.includes(e.name)));
   const unavailable = providers.filter((p) => p.unavailable);
@@ -171,7 +171,7 @@ export function RoutePicker({ choices, value, onChange, provider, hide = [], exc
           "Model",
           value.rawModel ?? value.model ?? AUTO,
           chosen
-            ? models.map((m) => ({ value: m.rawId, label: m.name + (m.hidden ? " (hidden)" : "") }))
+            ? models.map((m) => ({ value: m.rawId, label: m.name + (m.hidden ? " (hidden)" : "") + (m.onlyNamed ? " (only when chosen)" : "") }))
             : list.models.map((m) => ({ value: m.name, label: m.name })),
           chooseModel,
         )}

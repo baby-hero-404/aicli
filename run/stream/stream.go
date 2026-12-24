@@ -27,6 +27,9 @@ const (
 	KindTurnFailed Kind = "turn.failed"
 	// KindTurnCancelled: the turn was cancelled before it finished.
 	KindTurnCancelled Kind = "turn.cancelled"
+	// KindRateLimit: the CLI reported account rate-limit / quota status during the turn. It is
+	// kept for the account layer and not forwarded to clients.
+	KindRateLimit Kind = "rate_limit"
 )
 
 // DefaultMaxSummary is the default cap, in bytes, on Tool.Summary.
@@ -75,6 +78,29 @@ type Event struct {
 	// Recap marks a tool.result that repeats, at the end of the turn, a call made earlier: the reply
 	// text before it still is the closing message. Never serialized.
 	Recap bool `json:"-"`
+	// RateLimit holds account quota status reported on a KindRateLimit event. Never serialized.
+	RateLimit *RateLimit `json:"-"`
+}
+
+// RateLimit is a provider's reported rate-limit state during a turn.
+type RateLimit struct {
+	// Status is the provider's status string (for example "allowed" or "allowed_warning").
+	Status string `json:"status,omitempty"`
+	// Type is the rate-limit category when reported.
+	Type string `json:"type,omitempty"`
+	// Utilization is the used fraction (0..1) when reported directly.
+	Utilization *float64 `json:"utilization,omitempty"`
+	// ResetsAt is the Unix timestamp (seconds) when the reported limit resets, or 0 if unknown.
+	ResetsAt int64 `json:"resets_at,omitempty"`
+	// Windows maps window names (for example "five_hour", "seven_day") to their state.
+	Windows map[string]RateLimitWindow `json:"windows,omitempty"`
+}
+
+// RateLimitWindow is one rolling quota window reported inside RateLimit.
+type RateLimitWindow struct {
+	Status      string   `json:"status,omitempty"`
+	Utilization *float64 `json:"utilization,omitempty"`
+	ResetsAt    int64    `json:"resets_at,omitempty"`
 }
 
 // Decoder turns one complete line of CLI output into events.

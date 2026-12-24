@@ -592,6 +592,50 @@ func TestClassificationAndEfforts(t *testing.T) {
 	}
 }
 
+// policyRunner is a fakeRunner whose CLI has terms of its own for some models.
+type policyRunner struct{ *fakeRunner }
+
+func (policyRunner) Adapter(string) cli.Adapter { return policyCLI{} }
+
+type policyCLI struct{ cli.Adapter }
+
+func (policyCLI) ModelPolicy(id string) cli.ModelPolicy {
+	return cli.ModelPolicy{OnlyNamed: strings.HasPrefix(id, "dear"), QuotaGroup: map[bool]string{true: "g"}[strings.HasSuffix(id, "-g")]}
+}
+
+func TestModelPolicy(t *testing.T) {
+	rules, err := model.NewRules(
+		model.Rule{CLI: "codex", ID: "dear-1", Class: model.Class{Canonical: "dear-1", Tier: model.High}},
+		model.Rule{CLI: "codex", ID: "dear-2", Class: model.Class{Canonical: "dear-2", Tier: model.High, OnlyNamed: false}},
+		model.Rule{CLI: "codex", ID: "plain-1", Class: model.Class{Canonical: "plain-1", Tier: model.High, OnlyNamed: true}},
+		model.Rule{CLI: "codex", ID: "plain-g", Class: model.Class{Canonical: "plain-g", Tier: model.High}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, func(c *discovery.Config) { c.Rules = rules })
+	f.runner.answer(lists(model.SourceLive, "dear-1", "dear-2", "dear-new-g", "plain-1", "plain-g"))
+	f.restart(func(c *discovery.Config) { c.Rules, c.Runner = rules, policyRunner{f.runner} })
+	f.signIn("x", "t", account.PutCreate)
+	f.refresh("x")
+	for i, want := range []struct {
+		id        string
+		onlyNamed bool
+		group     string
+		routable  bool
+	}{
+		{"dear-1", true, "", false},
+		{"dear-2", true, "", false}, // a rule cannot lift what the provider says
+		{"dear-new-g", true, "g", false},
+		{"plain-1", true, "", false}, // but it can say the same of another model
+		{"plain-g", false, "g", true},
+	} {
+		if m := f.view("x").Models[i]; m.ID != want.id || m.OnlyNamed != want.onlyNamed || m.QuotaGroup != want.group || m.Routable() != want.routable {
+			t.Errorf("model = %+v (routable %t), want %+v", m, m.Routable(), want)
+		}
+	}
+}
+
 func TestStaticList(t *testing.T) {
 	static := func(ids ...string) func(*discovery.Config) {
 		return func(c *discovery.Config) {

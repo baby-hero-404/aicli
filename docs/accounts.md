@@ -47,13 +47,17 @@ new one.
 | What the run showed | What the account gets |
 |---|---|
 | Success | nothing |
-| Quota / rate limit | a cooldown until the reset time the CLI reported, else `DefaultCooldown` (5 minutes). It is recorded for the model the run named, otherwise for the whole account |
+| Quota / rate limit | a cooldown until the reset time the CLI reported, else `DefaultCooldown` (5 minutes). It is recorded for the model the run named, otherwise for the whole account. When the CLI says that several models share the limit, as agy does, the whole group rests (`Account.GroupCooldowns`) and the login's other models go on. `Account.RestsUntil` answers for one model: the latest end of the rest of the login, of the model and of its group. A later, shorter limit shortens none of them |
 | A login the CLI said is dead, in a way specific to that vendor (`AuthInvalidConfirmed`) | `AuthInvalid`: the account is skipped until it is replaced (`aicli-auth login --replace`, `import-dir --replace`, `add-key --replace`). A generic `401`, or a model-access error, never does this |
 | The refreshed login could not be stored | `Uncertain` (login files only), and the result is returned with an error wrapping `account.ErrCredentialWriteBack`: the stored token may already have been redeemed |
 | The lease could not be released | the run's result and the store's error; login files become `Uncertain` when the lease expires |
 | The lease was lost, or the runtime could not confirm that the CLI stopped or could not read its login files back (`sandbox.ErrNotStopped`) | `Uncertain` (login files only) |
 
 A cancelled or timed-out run still returns the login files the CLI rewrote, and `Pool` stores them.
+
+When the CLI reports its limits during a turn (Claude Code's `rate_limit_event`), `Pool` also records them in
+`Account.Quota`. A report may name only some windows; the others keep their last state, so read each window's own
+`ObservedAt` and `ResetsAt`. A new login clears it, and nothing is routed on it yet.
 
 A failure is attributed to a login only if the run used the revision that is still current: a
 release against an old revision frees the lease and records cooldowns, and skips the quarantine, so
@@ -200,7 +204,7 @@ Without a logger nothing is written.
 
 | `state` | Level | Says |
 |---|---|---|
-| `cooldown` | warn | `scope` (`model` with the `model`, or `login`) and `until` |
+| `cooldown` | warn | `scope` (`model` with the `model`, `group` with the `model` and the `group`, or `login`) and `until` |
 | `quarantined` | warn | `reason`: `auth_invalid` |
 | `uncertain` | warn | `reason`: `lease_lost`, or `not_stopped` (the CLI may still run) |
 | `uncertain` | error | `reason`: `refresh_not_stored`, with the store's `err`: the login was refreshed and the new one is lost |
@@ -227,7 +231,8 @@ before the credentials are returned; an expired lease on login files is kept and
 `Uncertain`; a `Release` of a lease that ended returns `ErrLeaseLost` and changes nothing; `List` shows a record it cannot parse as
 `Corrupt` and `Acquire` skips it; returned credentials are copies.
 
-A store must also persist `Owner`, `Scope`, `Groups` and `Label`, and honor `AcquireRequest`'s
+A store must also persist `Owner`, `Scope`, `Groups`, `Label`, and the `Quota` and `GroupCooldowns` that `Release` records
+(`Outcome.QuotaGroup`). `Acquire` checks the group in `AcquireRequest.QuotaGroup` beside the model. It must honor `AcquireRequest`'s
 `Subject` (skip what `Subject.CanUse` refuses; a pinned account it refuses is `ErrNotFound`),
 `Routing` (`Subject.Tier` before `Priority` when tiered) and `Prefer` (first when eligible).
 `storetest` covers all three.

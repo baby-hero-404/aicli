@@ -2,7 +2,9 @@ package account_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,7 +12,9 @@ import (
 
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/account/accountmock"
+	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/run"
+	"github.com/baby-hero-404/aicli/run/stream"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
 
@@ -806,5 +810,114 @@ func TestLoginFilesAreDiscardedOnceAccountedFor(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPool_PersistsRateLimitQuota(t *testing.T) {
+	r := newRig(t)
+	r.addKey("a", "cli:claude", "k1")
+	u5, u7 := 0.42, 0.15
+	rl := &stream.RateLimit{
+		Status:      "allowed",
+		Utilization: &u5,
+		ResetsAt:    1766570000,
+		Windows: map[string]stream.RateLimitWindow{
+			"five_hour": {Status: "allowed", Utilization: &u5, ResetsAt: 1766570000},
+			"seven_day": {Status: "allowed", Utilization: &u7, ResetsAt: 1767000000},
+		},
+	}
+	r.run.runRes["k1"] = &run.Result{Success: true, RateLimit: rl}
+	if _, id, err := r.pool.Run(r.ctx, run.Request{Profile: "claude_code"}, ""); err != nil || id != "a" {
+		t.Fatalf("Run: id = %q, err = %v", id, err)
+	}
+	acc, _, err := r.store.Get(r.ctx, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acc.Quota == nil || acc.Quota.Status != "allowed" || acc.Quota.Utilization == nil || *acc.Quota.Utilization != 0.42 {
+		t.Fatalf("Quota = %+v", acc.Quota)
+	}
+	if w := acc.Quota.Windows["five_hour"]; w.Utilization == nil || *w.Utilization != 0.42 || w.ResetsAt.Unix() != 1766570000 || !w.ObservedAt.Equal(acc.Quota.ObservedAt) || w.ObservedAt.IsZero() {
+		t.Errorf("five_hour = %+v", w)
+	}
+	if w := acc.Quota.Windows["seven_day"]; w.Utilization == nil || *w.Utilization != 0.15 || w.ResetsAt.Unix() != 1767000000 {
+		t.Errorf("seven_day = %+v", w)
+	}
+}
+
+func TestQuotaSnapshot_JSONLeavesOutUnknownTimes(t *testing.T) {
+	b, err := json.Marshal(account.QuotaSnapshot{Status: "allowed", Windows: map[string]account.QuotaWindow{"five_hour": {Status: "allowed"}}})
+	if want := `{"status":"allowed","windows":{"five_hour":{"status":"allowed"}}}`; err != nil || string(b) != want {
+		t.Errorf("JSON = %s, %v, want %s", b, err, want)
+	}
+}
+
+// policyRunner is a fakeRunner whose models of the name "shared-*" have a limit in common.
+type policyRunner struct{ *fakeRunner }
+
+func (policyRunner) Adapter(string) cli.Adapter { return sharingCLI{} }
+
+type sharingCLI struct{ cli.Adapter }
+
+func (sharingCLI) ModelPolicy(id string) cli.ModelPolicy {
+	if strings.HasPrefix(id, "shared-") {
+		return cli.ModelPolicy{QuotaGroup: "shared"}
+	}
+	return cli.ModelPolicy{}
+}
+
+func TestQuotaOfAGroup(t *testing.T) {
+	until := time.Now().Add(time.Hour).Truncate(time.Second)
+	for _, tt := range []struct {
+		name, model  string
+		scope        cli.QuotaScope
+		groups       map[string]bool
+		models       map[string]bool
+		login, again bool // the whole login rests; a neighbour of the group still runs
+	}{
+		{"the CLI says it is shared", "shared-1", cli.QuotaScopeGroup, map[string]bool{"shared": true}, map[string]bool{"shared-1": true}, false, false},
+		{"the CLI does not say", "shared-1", cli.QuotaScopeUnknown, nil, map[string]bool{"shared-1": true}, false, true},
+		{"a model of no group", "alone", cli.QuotaScopeGroup, nil, map[string]bool{"alone": true}, false, true},
+		{"the whole login", "shared-1", cli.QuotaScopeLogin, nil, nil, true, false},
+		{"no model named", "", cli.QuotaScopeGroup, nil, nil, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, agentic := range []bool{false, true} {
+				r := newRig(t)
+				r.pool.Runner = policyRunner{r.run}
+				r.addKey("a", "cli:codex", "k1")
+				lease, err := r.pool.Lease(r.ctx, account.AcquireRequest{Provider: "cli:codex", Model: tt.model})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if agentic {
+					r.run.runRes["k1"] = &run.Result{QuotaExceeded: true, QuotaCooldown: time.Until(until), QuotaScope: tt.scope}
+					_, err = r.pool.RunOn(r.ctx, lease, tt.model, run.Request{Profile: "openai_codex"})
+				} else {
+					r.run.oneShot["k1"] = &run.OneShotResult{ErrorKind: run.ErrorKindQuota, RetryAfter: until, QuotaScope: tt.scope}
+					_, err = r.pool.OneShotOn(r.ctx, lease, tt.model, run.OneShotRequest{Profile: codexProfile})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				a := r.account("a")
+				same := func(got map[string]time.Time, want map[string]bool) bool {
+					for name := range got {
+						if !want[name] {
+							return false
+						}
+					}
+					return len(got) == len(want)
+				}
+				if !same(a.GroupCooldowns, tt.groups) || !same(a.ModelCooldowns, tt.models) || a.CooldownUntil.IsZero() == tt.login {
+					t.Errorf("agentic %t: groups %v, models %v, login %v", agentic, a.GroupCooldowns, a.ModelCooldowns, a.CooldownUntil)
+				}
+				delete(r.run.oneShot, "k1")
+				r.pool.Targets = []account.Target{{Profile: codexProfile, Model: "shared-2"}}
+				if res, err := r.oneShot(); err != nil || res.Success != tt.again {
+					t.Errorf("agentic %t: a neighbour ran: %t, %v; want %t", agentic, res.Success, err, tt.again)
+				}
+			}
+		})
 	}
 }

@@ -68,6 +68,11 @@
           "pending": true,
           "restricted": true,
           "routable": false
+        },
+        {
+          "id": "dear-1",
+          "onlyNamed": true,
+          "routable": false
         }
       ]
     }

@@ -58,6 +58,21 @@ type line struct {
 	Usage             *usage          `json:"usage"`
 	PermissionDenials []denial        `json:"permission_denials"`
 	StartupFailure    string          `json:"startup_failure_reason"`
+	RateLimitInfo     json.RawMessage `json:"rate_limit_info"`
+}
+
+type rateLimitInfo struct {
+	Status         string                     `json:"status"`
+	RateLimitType  string                     `json:"rateLimitType"`
+	Utilization    *float64                   `json:"utilization"`
+	ResetsAt       int64                      `json:"resetsAt"`
+	UnifiedWindows map[string]rateLimitWindow `json:"unifiedWindows"`
+}
+
+type rateLimitWindow struct {
+	Status      string   `json:"status"`
+	Utilization *float64 `json:"utilization"`
+	ResetsAt    int64    `json:"resetsAt"`
 }
 
 type message struct {
@@ -105,8 +120,35 @@ func (d *Decoder) Decode(raw []byte) ([]stream.Event, error) {
 		return d.blocks(l)
 	case "result":
 		return d.result(l), nil
+	case "rate_limit_event":
+		// The state is advisory, so an unknown form of it is left out: an error here would fail the run.
+		var info *rateLimitInfo
+		if err := json.Unmarshal(l.RateLimitInfo, &info); err != nil || info == nil {
+			return nil, nil
+		}
+		return []stream.Event{{Kind: stream.KindRateLimit, SessionID: l.SessionID, RateLimit: convertRateLimit(info)}}, nil
 	}
 	return nil, nil
+}
+
+func convertRateLimit(in *rateLimitInfo) *stream.RateLimit {
+	out := &stream.RateLimit{
+		Status:      in.Status,
+		Type:        in.RateLimitType,
+		Utilization: in.Utilization,
+		ResetsAt:    in.ResetsAt,
+	}
+	if len(in.UnifiedWindows) > 0 {
+		out.Windows = make(map[string]stream.RateLimitWindow, len(in.UnifiedWindows))
+		for k, w := range in.UnifiedWindows {
+			out.Windows[k] = stream.RateLimitWindow{
+				Status:      w.Status,
+				Utilization: w.Utilization,
+				ResetsAt:    w.ResetsAt,
+			}
+		}
+	}
+	return out
 }
 
 func (d *Decoder) blocks(l line) ([]stream.Event, error) {

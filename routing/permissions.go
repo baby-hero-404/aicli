@@ -10,7 +10,8 @@ import (
 type ProviderPermission struct {
 	// Name is the CLI's name.
 	Name string
-	// Models are the raw IDs that may run; nil means every reviewed model that is not hidden.
+	// Models are the raw IDs that may run; nil means every reviewed model that is not hidden, and every
+	// one that runs only when named.
 	Models []string
 	// Hidden are raw IDs of hidden models that a raw selection may name.
 	Hidden []string

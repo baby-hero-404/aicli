@@ -418,6 +418,163 @@ func TestRawEffortAndHiddenModels(t *testing.T) {
 	}
 }
 
+// termsCLI has terms of its own: some models run only when named, and some share a limit.
+type termsCLI struct {
+	describingCLI
+	onlyNamed, group []string
+}
+
+func (c termsCLI) ModelPolicy(id string) cli.ModelPolicy {
+	p := cli.ModelPolicy{OnlyNamed: slices.Contains(c.onlyNamed, id)}
+	if slices.Contains(c.group, id) {
+		p.QuotaGroup = "g"
+	}
+	return p
+}
+
+// Such a model needs no rule of the host. It can be seen and chosen, and nothing else starts it.
+func TestModelsThatRunOnlyWhenNamed(t *testing.T) {
+	yes := true
+	f := newFixture(t, func(c *Config, _ *fixture) {
+		c.Settings = routing.Settings{ModelFallback: &yes, TierFallback: &yes}
+	})
+	f.runner.adapter = termsCLI{onlyNamed: []string{"reed", "unheard-of"}}
+	f.perms.Providers = f.perms.Providers[:1] // codex
+	f.runner.models["x"] = []model.Entry{entry("brook", "low"), entry("atlas", "low"), entry("reed", "low"), entry("unheard-of", allEfforts...)}
+	f.refresh()
+
+	cat, err := f.client.Catalog(t.Context(), routing.OpAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := f.client.ChoiceList(t.Context(), routing.OpAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]string{}
+	for i, m := range list.Providers[0].Models {
+		want := m.RawID == "reed" || m.RawID == "unheard-of"
+		if m.OnlyNamed != want || cat.Providers[0].Models[i].OnlyNamed != want || cat.Providers[0].Models[i].Hidden {
+			t.Errorf("model = %+v, %+v; want only named: %t", m, cat.Providers[0].Models[i], want)
+		}
+		keys[m.RawID] = m.Key
+	}
+	// reed is the only model of low quality, and nothing of that quality can be had without its name.
+	names := func(list []Choice) (out []string) {
+		for _, c := range list {
+			out = append(out, c.Name)
+		}
+		return out
+	}
+	if got := names(list.Tiers); !slices.Equal(got, []string{"medium", "high"}) {
+		t.Errorf("tiers = %v", got)
+	}
+	if got := names(list.Efforts); !slices.Equal(got, []string{"low", "medium", "high"}) {
+		t.Errorf("efforts = %v, want those of a named model too", got)
+	}
+	if got := names(list.Models); !slices.Equal(got, []string{"atlas", "brook", "reed"}) || keys["unheard-of"] == "" {
+		t.Errorf("models = %v, keys = %v", got, keys)
+	}
+
+	for name, opts := range map[string][]Option{
+		"reed": {WithModel("reed")}, "unheard-of": {WithRawModel("codex", "unheard-of")}, "unheard-of ": {WithChoices(keys["unheard-of"])},
+	} {
+		if res, err := f.ask(opts...); err != nil || res.Route.RawModel != strings.TrimSpace(name) {
+			t.Errorf("%s: %+v, %v", name, res.Route, err)
+		}
+	}
+
+	f.runner.asked = nil
+	f.runner.answer = func(string) *run.OneShotResult { return &run.OneShotResult{ErrorKind: run.ErrorKindQuota} }
+	_, err = f.ask()
+	kind(t, err, routing.KindQuotaExhausted)
+	for _, r := range f.runner.asked {
+		if r.Model == "reed" || r.Model == "unheard-of" {
+			t.Errorf("%s ran without being named", r.Model)
+		}
+	}
+	if len(f.runner.asked) != 2 {
+		t.Errorf("asked %d models, want brook and atlas", len(f.runner.asked))
+	}
+}
+
+// That a model runs only when named replaces the reviewed rule and nothing else: a hidden one still needs
+// its permission, and what the host or the account does not allow stays out.
+func TestOnlyNamedGrantsNothing(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		hidden  bool
+		perm    routing.ProviderPermission
+		account []string // the models it is restricted to
+		want    routing.Kind
+	}{
+		{"nothing against it", false, routing.ProviderPermission{}, nil, ""},
+		{"hidden", true, routing.ProviderPermission{}, nil, routing.KindNoEligibleRoute},
+		{"hidden, listed as a normal model", true, routing.ProviderPermission{Models: []string{"dear"}}, nil, routing.KindNoEligibleRoute},
+		{"hidden and permitted", true, routing.ProviderPermission{Hidden: []string{"dear"}}, nil, ""},
+		{"not among the host's models", false, routing.ProviderPermission{Models: []string{"brook"}}, nil, routing.KindNoEligibleRoute},
+		{"not among the account's models", false, routing.ProviderPermission{}, []string{"brook"}, routing.KindNoEligibleRoute},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, nil)
+			f.runner.adapter = termsCLI{onlyNamed: []string{"dear"}}
+			tt.perm.Name = "codex"
+			f.perms.Providers = []routing.ProviderPermission{tt.perm}
+			dear := entry("dear")
+			dear.Hidden = tt.hidden
+			f.runner.models["x"] = append(f.runner.models["x"], dear)
+			f.refresh()
+			a, _, err := f.store.Get(t.Context(), "x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Models = tt.account
+			if _, err := f.store.Put(t.Context(), a, nil, account.PutUpdate); err != nil {
+				t.Fatal(err)
+			}
+			cat, err := f.client.Catalog(t.Context(), routing.OpAsk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			listed := slices.ContainsFunc(cat.Providers[0].Models, func(m CatalogModel) bool { return m.RawID == "dear" })
+			if listed != (tt.want == "") {
+				t.Errorf("listed = %t", listed)
+			}
+			_, err = f.ask(WithRawModel("codex", "dear"))
+			kind(t, err, tt.want)
+			if started := len(f.runner.asked) > 0; started != (tt.want == "") {
+				t.Errorf("started = %t", started)
+			}
+		})
+	}
+}
+
+// Like a hidden model's, its permission is looked at again right before the CLI starts.
+func TestOnlyNamedModelWithdrawnAfterPlanning(t *testing.T) {
+	armed, calls := false, 0
+	f := newFixture(t, func(c *Config, f *fixture) {
+		f.runner.adapter = termsCLI{onlyNamed: []string{"dear"}}
+		c.Permissions = func(context.Context, account.Subject) (routing.Permissions, error) {
+			p := routing.ProviderPermission{Name: "codex", Models: []string{"brook", "dear"}}
+			if calls++; armed && calls > 1 {
+				p.Models = p.Models[:1]
+			}
+			return routing.Permissions{Providers: []routing.ProviderPermission{p}}, nil
+		}
+	})
+	f.runner.models["x"] = []model.Entry{entry("brook"), entry("dear")}
+	f.refresh()
+	if _, err := f.ask(WithRawModel("codex", "dear")); err != nil {
+		t.Fatal(err)
+	}
+	armed, calls = true, 0
+	_, err := f.ask(WithRawModel("codex", "dear"))
+	kind(t, err, routing.KindForbidden)
+	if len(f.runner.asked) != 1 {
+		t.Error("the prompt was sent")
+	}
+}
+
 // A hidden model stays out of the catalog of a caller who may not use it, whatever may stand in for it.
 func TestHiddenModelsAndFallback(t *testing.T) {
 	yes := true

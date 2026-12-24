@@ -35,7 +35,8 @@ type Routing struct {
 	// can do so (cli.Evidence.ResumeOtherLogin).
 	MoveLogins bool
 	// Replace names, by provider and raw ID, the model that takes over from one that is no longer
-	// offered. It needs a record that the CLI version can resume with another model.
+	// offered. It needs a record that the CLI version can resume with another model. One that runs only
+	// when named (cli.ModelPolicy.OnlyNamed) does not take over.
 	Replace map[string]map[string]string
 	// Transfer lets conversations go on with another provider; nil forbids it.
 	Transfer *Transfer

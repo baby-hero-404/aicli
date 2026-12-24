@@ -18,7 +18,8 @@ import (
 // revision they acquired. A Release with a stale revision still frees its lease and records
 // cooldowns; it only skips the quarantine, so a failure seen with an old login cannot disable
 // one that has since been refreshed. A Release of a lease on a login that was replaced meanwhile
-// (another Generation) only frees the lease.
+// (another Generation) only frees the lease. Release alone writes Account.Quota: windows that its
+// report does not name keep their last state, PutUpdate keeps all of it and a new login clears it.
 //
 // A lease on an API key simply stops counting when it expires. A lease on login files that expires
 // without a Release makes the account Uncertain and it is not leased again: the CLI may still be

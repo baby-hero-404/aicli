@@ -38,6 +38,18 @@ func fixture() Input {
 	}
 }
 
+// onlyNamed marks a model of the first login, which gets it as a pending one if it does not have it.
+func onlyNamed(id string) func(*Input) {
+	return func(in *Input) {
+		l := &in.Logins[0]
+		i := slices.IndexFunc(l.Models, func(m Model) bool { return m.ID == id })
+		if i < 0 {
+			i, l.Models = len(l.Models), append(l.Models, Model{ID: id})
+		}
+		l.Models[i].OnlyNamed = true
+	}
+}
+
 func route(c Candidate) string {
 	s := c.Provider + "/" + c.Name()
 	if c.CLIEffort != "" {
@@ -124,6 +136,31 @@ func TestPlan(t *testing.T) {
 			in.Logins[0].Models = append(in.Logins[0].Models, Model{ID: "h", Hidden: true})
 			in.Permissions.Providers[0].Hidden = []string{"h"}
 		}, "codex/h", ""},
+
+		{"only named, automatic", Selection{Provider: "codex"}, onlyNamed("brook"), "codex/atlas codex/reed", ""},
+		{"only named, by quality", Selection{Provider: "codex", Tier: model.Medium}, onlyNamed("brook"), "", KindNoEligibleRoute},
+		{"only named, by name", Selection{Model: "brook"}, onlyNamed("brook"), "codex/brook", ""},
+		{"only named, by raw name", Selection{RawProvider: "codex", RawModel: "brook"}, onlyNamed("brook"), "codex/brook", ""},
+		{"only named, as a preference", Selection{Provider: "codex"}, func(in *Input) {
+			onlyNamed("brook")(in)
+			in.Settings = host(Settings{Model: ptr("brook")})
+		}, "codex/atlas codex/reed", ""},
+		{"only named, as a fallback", Selection{Provider: "codex", Model: "atlas", ModelFallback: yes}, onlyNamed("brook"), "codex/atlas codex/reed", ""},
+		{"only named, with a fallback of its own", Selection{Provider: "codex", Model: "brook", ModelFallback: yes}, onlyNamed("brook"), "codex/brook codex/atlas codex/reed", ""},
+		{"only named and pending", Selection{RawProvider: "codex", RawModel: "new"}, onlyNamed("new"), "codex/new", ""},
+		{"only named and pending, automatic", Selection{Provider: "codex", Tier: model.Low}, onlyNamed("new"), "codex/reed", ""},
+		{"only named and not permitted", Selection{RawProvider: "codex", RawModel: "new"}, func(in *Input) {
+			onlyNamed("new")(in)
+			in.Permissions.Providers[0].Models = []string{"brook"}
+		}, "", KindNoEligibleRoute},
+		{"only named and not the account's", Selection{RawProvider: "codex", RawModel: "new"}, func(in *Input) {
+			onlyNamed("new")(in)
+			in.Logins[0].Models[3].Restricted = true
+		}, "", KindNoEligibleRoute},
+		{"only named and hidden", Selection{RawProvider: "codex", RawModel: "new"}, func(in *Input) {
+			onlyNamed("new")(in)
+			in.Logins[0].Models[3].Hidden = true
+		}, "", KindNoEligibleRoute},
 
 		{"priority", Selection{Tier: model.Medium, Provider: "codex"}, func(in *Input) {
 			in.Logins[0].Models = append(in.Logins[0].Models, offer("alder", "alder", model.Medium))
@@ -369,5 +406,19 @@ func TestRotation(t *testing.T) {
 	in.Permissions.Providers = in.Permissions.Providers[:1]
 	if got := first(in, 2); got != "codex codex" {
 		t.Errorf("disabled provider: %s", got)
+	}
+}
+
+func TestCandidateQuotaGroup(t *testing.T) {
+	in := fixture()
+	in.Logins[0].Models[0].QuotaGroup = "g"
+	p, err := New(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range p.Candidates {
+		if want := map[bool]string{true: "g"}[c.Model == "brook"]; c.QuotaGroup != want {
+			t.Errorf("%s: group = %q, want %q", route(c), c.QuotaGroup, want)
+		}
 	}
 }

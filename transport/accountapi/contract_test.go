@@ -18,6 +18,7 @@ func TestAnswersMatchTheExamples(t *testing.T) {
 	full := account.Account{
 		ID: "codex-1", Label: "Team login", Provider: "cli:codex", Profile: "codex", Scope: account.ScopeGroup, Groups: []string{"team"}, Priority: 10,
 		Owner: "alice", Models: []string{"big-2"}, ActiveLeases: 1, CooldownUntil: at.Add(time.Hour), ModelCooldowns: map[string]time.Time{"big-2": at.Add(time.Hour)},
+		GroupCooldowns: map[string]time.Time{"big models": at.Add(time.Hour), "over": at},
 	}
 	accounts := []accountView{view(full, owner, at, "files")}
 	for _, a := range []account.Account{
@@ -37,6 +38,7 @@ func TestAnswersMatchTheExamples(t *testing.T) {
 		Models: []discovery.CatalogModel{
 			{Entry: entry, Class: &model.Class{Canonical: "vendor/big", Tier: "high"}, Efforts: map[model.Effort]string{model.EffortHigh: "xhigh"}, MovedAliases: []string{"big"}},
 			{Entry: small, Restricted: true},
+			{Entry: model.Entry{ID: "dear-1"}, OnlyNamed: true},
 		},
 		Weak: &discovery.Observation{At: at, Listing: model.Listing{Source: model.SourceBundled, Models: []model.Entry{entry}}},
 	}

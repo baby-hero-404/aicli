@@ -178,7 +178,8 @@ func (s *Service) obstacle(a account.Account, b Binding, model string) *obstacle
 	case a.AuthInvalid:
 		return &obstacle{err: down("the login of this conversation must sign in again"), kind: routing.KindAuthFailed, moves: true}
 	}
-	if until := cooldown(a, model); now.Before(until) {
+	group := cli.PolicyOf(s.routing.Dispatch.Adapter(b.Provider), model).QuotaGroup
+	if until := a.RestsUntil(model, group); now.Before(until) {
 		return exhausted(until)
 	}
 	return nil
@@ -195,7 +196,7 @@ func exhausted(until time.Time) *obstacle {
 func (s *Service) limited(a account.Account, plan routing.Plan) *obstacle {
 	var first time.Time
 	for _, c := range plan.Candidates {
-		until := cooldown(a, c.Model)
+		until := a.RestsUntil(c.Model, c.QuotaGroup)
 		if !s.cfg.Now().Before(until) {
 			return nil
 		}
@@ -204,13 +205,6 @@ func (s *Service) limited(a account.Account, plan routing.Plan) *obstacle {
 		}
 	}
 	return exhausted(first)
-}
-
-func cooldown(a account.Account, model string) time.Time {
-	if m := a.ModelCooldowns[model]; m.After(a.CooldownUntil) {
-		return m
-	}
-	return a.CooldownUntil
 }
 
 // keep returns plan with only the logins that ok accepts.
@@ -259,6 +253,9 @@ func (s *Service) replaceModel(ctx context.Context, r *RouteState, q Query, to s
 		return step{}, err
 	}
 	c := plan.Candidates[0]
+	if c.OnlyNamed {
+		return step{}, routing.Fail(routing.KindModelUnavailable, "the model that takes over runs only when a message names it")
+	}
 	r.Binding.Model, r.Binding.RawModel, r.Binding.Tier = c.Canonical, c.Model, c.Tier
 	return step{kind: stay, plan: plan}, nil
 }
@@ -285,7 +282,7 @@ func (s *Service) decideMove(ctx context.Context, r RouteState, q Query, sel rou
 	plan = keep(plan, func(c routing.Candidate, l routing.LoginRef) bool {
 		// Without a confirmed session there is nothing to take along.
 		known := b.SessionID == "" || (keeper != nil && s.routing.Dispatch.Evidence(c.Provider, l.Version).ResumeOtherLogin)
-		return known && ready(l, c.Model)
+		return known && ready(l, c)
 	})
 	return step{kind: move, plan: plan}, len(plan.Candidates) > 0, nil
 }
@@ -299,20 +296,20 @@ func ignore(err error) error {
 	return nil
 }
 
-// ready returns a check whether a login could take a run on a model but for being in use.
-func (s *Service) ready(ctx context.Context) (func(routing.LoginRef, string) bool, error) {
+// ready returns a check whether a login could take a run of a candidate but for being in use.
+func (s *Service) ready(ctx context.Context) (func(routing.LoginRef, routing.Candidate) bool, error) {
 	accounts, err := s.routing.Accounts.List(ctx, account.Filter{})
 	if err != nil {
 		return nil, &routing.Error{Kind: routing.KindInternal, Detail: "the logins cannot be read", Err: err}
 	}
 	now := s.cfg.Now()
-	return func(l routing.LoginRef, model string) bool {
+	return func(l routing.LoginRef, c routing.Candidate) bool {
 		i := slices.IndexFunc(accounts, func(a account.Account) bool { return a.ID == l.AccountID && a.Generation == l.Generation })
 		if i < 0 {
 			return false
 		}
 		a := accounts[i]
-		return !a.Disabled && !a.AuthInvalid && !a.Uncertain && !now.Before(cooldown(a, model))
+		return !a.Disabled && !a.AuthInvalid && !a.Uncertain && !now.Before(a.RestsUntil(c.Model, c.QuotaGroup))
 	}, nil
 }
 
@@ -337,7 +334,7 @@ func (s *Service) decideAutomatic(ctx context.Context, p Principal, c Conversati
 		return step{}, false, err
 	}
 	free := func(plan routing.Plan) routing.Plan {
-		return keep(plan, func(c routing.Candidate, l routing.LoginRef) bool { return ready(l, c.Model) })
+		return keep(plan, func(c routing.Candidate, l routing.LoginRef) bool { return ready(l, c) })
 	}
 	// A login that only strict binding keeps the conversation from is still a reason to stay.
 	q.Except = append([]account.Login{b.Login}, r.Refused...)

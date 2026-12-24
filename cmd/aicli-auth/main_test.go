@@ -351,6 +351,26 @@ func TestEnableDisableClearCooldownRemove(t *testing.T) {
 	if a, _ := r.get("a"); !a.CooldownUntil.IsZero() {
 		t.Errorf("cooldown = %v", a.CooldownUntil)
 	}
+	// A limit that models share is shown, survives a new key like the other cooldowns, and is cleared.
+	l, err := r.store.Acquire(context.Background(), account.AcquireRequest{Provider: "cli:claude", Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.store.Release(context.Background(), "a", l.ID, l.Account.Revision, "m", account.Outcome{QuotaExceeded: true, QuotaGroup: "g"})
+	r.stdin = apiKey
+	if code := r.run("add-key", "--profile", "claude_code", "--id", "a", "--replace"); code != exitOK {
+		t.Fatal(r.errOut.String())
+	}
+	r.out.Reset()
+	if code := r.run("list"); code != exitOK || !strings.Contains(r.out.String(), "ok (g models cooling until ") {
+		t.Errorf("list exit = %d:\n%s", code, r.out.String())
+	}
+	if code := r.run("clear-cooldown", "--id", "a"); code != exitOK {
+		t.Fatal(r.errOut.String())
+	}
+	if a, _ := r.get("a"); len(a.ModelCooldowns)+len(a.GroupCooldowns) != 0 {
+		t.Errorf("cooldowns = %v, %v", a.ModelCooldowns, a.GroupCooldowns)
+	}
 	for _, cmd := range []string{"enable", "disable", "clear-cooldown", "remove"} {
 		if code := r.run(cmd, "--id", "missing"); code != exitUsageErr {
 			t.Errorf("%s of an unknown account exit = %d", cmd, code)

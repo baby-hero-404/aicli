@@ -711,3 +711,123 @@ func TestOverrideWhileAModelRests(t *testing.T) {
 		t.Errorf("route = %+v", turn.Route)
 	}
 }
+
+// The same for a limit that brook and atlas share: neither runs, on whatever login it is used up, and
+// reed goes on where the conversation is.
+func TestConversationWhileAGroupRests(t *testing.T) {
+	t.Parallel()
+	c := newChat(t, func(cfg *Config, c *chat) {
+		cfg.AllowUnverifiedJobs, cfg.Conversations.Routing.MoveLogins = true, true
+		c.runner.adapter = termsCLI{group: []string{"brook", "atlas"}}
+	})
+	c.second()
+	h := c.open(WithModel("brook"))
+	c.ok(h, "one")
+	until := c.clock().Add(time.Hour)
+	for _, id := range []string{"x", "y"} {
+		l, err := c.accounts().Acquire(t.Context(), account.AcquireRequest{AccountID: id, Provider: "cli:codex", Inspect: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := account.Outcome{QuotaExceeded: true, CooldownUntil: until, QuotaGroup: "g", FilesStored: true}
+		if err := c.accounts().Release(t.Context(), id, l.ID, l.Account.Revision, "some-other-model", o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, opts := range map[string][]Option{"no name": nil, "its neighbour": {WithModel("atlas")}} {
+		_, _, err := h.Send(t.Context(), "two", "m2", opts...)
+		kind(t, err, routing.KindQuotaExhausted)
+		var e *routing.Error
+		if !errors.As(err, &e) || !e.RetryAfter.Equal(until) {
+			t.Errorf("%s: %+v, want the reset time", name, err)
+		}
+	}
+	turn := c.ok(h, "three", WithModel("reed"))
+	if turn.Route.RawModel != "reed" || c.route(h).Binding.Login.AccountID != "x" {
+		t.Errorf("route = %+v", turn.Route)
+	}
+}
+
+// Naming a model when a conversation is created names it for all its messages. In one message it holds
+// for that message, and what nobody named is not started.
+func TestConversationWithAModelThatRunsOnlyWhenNamed(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T, change func(*Config)) *chat {
+		return newChat(t, func(cfg *Config, c *chat) {
+			cfg.AllowUnverifiedJobs = true
+			c.runner.adapter = termsCLI{onlyNamed: []string{"reed", "dear"}}
+			c.runner.models["x"] = append(slices.Clone(c.runner.models["x"]), entry("dear"))
+			if change != nil {
+				change(cfg)
+			}
+		})
+	}
+	ran := func(t *testing.T, turn conversation.Turn, want string) {
+		t.Helper()
+		if turn.Route.RawModel != want {
+			t.Errorf("%s ran, want %s", turn.Route.RawModel, want)
+		}
+	}
+	for name, opt := range map[string]Option{"reed": WithModel("reed"), "dear": WithRawModel("codex", "dear")} {
+		t.Run("named at creation: "+name, func(t *testing.T) {
+			t.Parallel()
+			c := setup(t, nil)
+			h := c.open(opt)
+			ran(t, c.ok(h, "one"), name)
+			ran(t, c.ok(h, "two"), name)
+			cfg := c.client.cfg
+			if err := c.client.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if c.client, err = NewClient(cfg); err != nil {
+				t.Fatal(err)
+			}
+			if h, err = c.client.OpenConversation(t.Context(), h.ID()); err != nil {
+				t.Fatal(err)
+			}
+			ran(t, c.ok(h, "after a restart"), name)
+
+			// It is not kept when it may no longer be used.
+			c.perms.Providers[0].Models = []string{"brook"}
+			jobs := len(c.runner.jobs)
+			_, _, err = h.Send(t.Context(), "withdrawn", "m9")
+			kind(t, err, routing.KindModelUnavailable)
+			if len(c.runner.jobs) != jobs {
+				t.Error("a CLI was started")
+			}
+		})
+	}
+	t.Run("named in one message", func(t *testing.T) {
+		t.Parallel()
+		c := setup(t, nil)
+		h := c.open()
+		ran(t, c.ok(h, "one"), "brook")
+		ran(t, c.ok(h, "two", WithModel("reed")), "reed")
+		ran(t, c.ok(h, "three"), "brook")
+	})
+	t.Run("only preferred", func(t *testing.T) {
+		t.Parallel()
+		c := setup(t, nil)
+		if _, err := c.client.UpdatePreferences(t.Context(), routing.Patch{Set: routing.Settings{Model: ptr("reed")}}, 0); err != nil {
+			t.Fatal(err)
+		}
+		ran(t, c.ok(c.open(), "one"), "brook")
+	})
+	t.Run("the successor of a model that is gone", func(t *testing.T) {
+		t.Parallel()
+		c := setup(t, func(cfg *Config) {
+			cfg.Conversations.Routing.Replace = map[string]map[string]string{"codex": {"brook": "reed"}}
+		})
+		h := c.open()
+		ran(t, c.ok(h, "one"), "brook")
+		c.runner.models["x"] = c.runner.models["x"][1:]
+		c.refresh()
+		_, _, err := h.Send(t.Context(), "two", "m2")
+		kind(t, err, routing.KindModelUnavailable)
+		if got := c.route(h).Binding.RawModel; got != "brook" {
+			t.Errorf("bound to %s", got)
+		}
+		ran(t, c.ok(h, "three", WithModel("reed")), "reed")
+	})
+}

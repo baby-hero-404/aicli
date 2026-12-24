@@ -27,6 +27,11 @@ func state(a account.Account, now time.Time) string {
 	case now.Before(a.CooldownUntil):
 		return "cooldown until " + a.CooldownUntil.UTC().Format(time.RFC3339)
 	}
+	for group, until := range a.GroupCooldowns {
+		if now.Before(until) {
+			return "ok (" + group + " models cooling until " + until.UTC().Format(time.RFC3339) + ")"
+		}
+	}
 	for model, until := range a.ModelCooldowns {
 		if now.Before(until) {
 			return "ok (" + model + " cooling until " + until.UTC().Format(time.RFC3339) + ")"
@@ -187,7 +192,9 @@ func (c *cmdEnv) clearCooldown(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.update(id, func(a *account.Account) { a.CooldownUntil, a.ModelCooldowns = time.Time{}, nil }); err != nil {
+	if err := c.update(id, func(a *account.Account) {
+		a.CooldownUntil, a.ModelCooldowns, a.GroupCooldowns = time.Time{}, nil, nil
+	}); err != nil {
 		return err
 	}
 	fmt.Fprintf(c.out, "cleared the cooldowns of %s\n", id)

@@ -23,8 +23,8 @@ const ChoiceTTL = 15 * time.Minute
 type ChoiceList struct {
 	Revision  string    `json:"revision"`
 	ExpiresAt time.Time `json:"expiresAt"`
-	// Tiers and Efforts are the ones that some model below has, lowest first. Models are the canonical
-	// models, on whatever provider has them.
+	// Tiers and Efforts are the ones that some model below has, lowest first; a model that runs only when
+	// named adds no tier. Models are the canonical models, on whatever provider has them.
 	Tiers     []Choice         `json:"tiers"`
 	Efforts   []Choice         `json:"efforts"`
 	Models    []Choice         `json:"models"`
@@ -64,6 +64,8 @@ type ModelChoice struct {
 	RawID  string     `json:"rawId"`
 	Tier   model.Tier `json:"tier,omitempty"`
 	Hidden bool       `json:"hidden,omitempty"`
+	// OnlyNamed models answer only when they are chosen, never for a tier or an effort alone.
+	OnlyNamed bool `json:"onlyNamed,omitempty"`
 	// Efforts are canonical levels. RawEfforts are the CLI's own; their keys go with this model's.
 	Efforts    []model.Effort `json:"efforts"`
 	RawEfforts []Choice       `json:"rawEfforts,omitempty"`
@@ -131,14 +133,18 @@ func (c *Client) ChoiceList(ctx context.Context, op routing.Operation) (ChoiceLi
 			}
 			mc := ModelChoice{
 				Choice: Choice{Key: seal(choice{Kind: "raw model", Provider: p.Name, Model: m.RawID}), Name: name},
-				ID:     m.ID, RawID: m.RawID, Tier: m.Tier, Hidden: m.Hidden, Efforts: m.Efforts,
+				ID:     m.ID, RawID: m.RawID, Tier: m.Tier, Hidden: m.Hidden, OnlyNamed: m.OnlyNamed, Efforts: m.Efforts,
 			}
 			for _, raw := range m.RawEfforts {
 				mc.RawEfforts = append(mc.RawEfforts, Choice{Key: seal(choice{Kind: "raw effort", Provider: p.Name, Model: m.RawID, Value: raw}), Name: raw})
 			}
 			pc.Models = append(pc.Models, mc)
-			if !m.Hidden {
-				tiers, efforts, ids = append(tiers, m.Tier), append(efforts, m.Efforts...), append(ids, m.ID)
+			if m.Hidden {
+				continue
+			}
+			efforts, ids = append(efforts, m.Efforts...), append(ids, m.ID)
+			if !m.OnlyNamed {
+				tiers = append(tiers, m.Tier) // a tier never leads to the others
 			}
 		}
 		out.Providers = append(out.Providers, pc)

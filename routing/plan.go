@@ -93,6 +93,10 @@ type Model struct {
 	// Class is nil while no reviewed rule names the model.
 	Class              *model.Class
 	Hidden, Restricted bool
+	// OnlyNamed models are left to calls that name them; they need no reviewed rule. QuotaGroup is the
+	// limit that the model shares with others of its login.
+	OnlyNamed  bool
+	QuotaGroup string
 	// Efforts maps the canonical levels the model supports to the CLI's spelling; RawEfforts are all
 	// levels of the CLI.
 	Efforts    map[model.Effort]string
@@ -115,11 +119,15 @@ func (r Relaxed) Any() bool { return r != Relaxed{} }
 type Candidate struct {
 	Provider string
 	// Model is the raw ID, which quota is counted on, and Alias the name to pass instead when the CLI
-	// takes only aliases. Canonical and Tier are empty for a hidden model without a reviewed rule.
+	// takes only aliases. Canonical and Tier are empty for a model without a reviewed rule.
 	Model, Alias, Canonical string
 	Tier                    model.Tier
 	// Hidden models have a permission of their own.
 	Hidden bool
+	// OnlyNamed is Model.OnlyNamed; the call names this one.
+	OnlyNamed bool
+	// QuotaGroup is the limit that Model shares with others of a login, or empty.
+	QuotaGroup string
 	// CLIEffort is what the CLI is told; empty means nothing. Effort is its canonical level, empty for a
 	// raw effort. EffortFrom says who chose it.
 	CLIEffort  string
@@ -279,11 +287,14 @@ func (p *planner) collect() {
 			continue
 		}
 		for _, m := range l.Models {
-			if m.Restricted || !perm.allows(m) || (m.Class == nil && !m.Hidden) {
+			if m.Restricted || !perm.allows(m) || (m.Class == nil && !m.Hidden && !m.OnlyNamed) {
 				continue
 			}
 			if m.Hidden && !(p.Selection.RawModel != "" && p.named(l.Provider, m)) {
 				continue // only a raw selection reaches a hidden model
+			}
+			if m.OnlyNamed && !((p.Selection.Model != "" || p.Selection.RawModel != "") && p.named(l.Provider, m)) {
+				continue // a preference or a fallback is not a call that names it
 			}
 			if !p.named(l.Provider, m) && !p.allow.model {
 				continue
@@ -478,7 +489,7 @@ func (p *planner) group(provider string, tier model.Tier, effort model.Effort, r
 
 // candidate settles the effort of an option.
 func (p *planner) candidate(provider string, o option, effort model.Effort, relaxed Relaxed) (Candidate, bool) {
-	c := Candidate{Provider: provider, Model: o.model.ID, Alias: o.alias, Hidden: o.model.Hidden, Relaxed: relaxed}
+	c := Candidate{Provider: provider, Model: o.model.ID, Alias: o.alias, Hidden: o.model.Hidden, OnlyNamed: o.model.OnlyNamed, QuotaGroup: o.model.QuotaGroup, Relaxed: relaxed}
 	if o.model.Class != nil {
 		c.Canonical, c.Tier = o.model.Class.Canonical, o.model.Class.Tier
 	}

@@ -2,6 +2,7 @@ package accountapi
 
 import (
 	"cmp"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -59,6 +60,7 @@ type accountView struct {
 	Owner          string               `json:"owner,omitempty"`          // manage
 	Models         []string             `json:"models,omitempty"`         // manage
 	ModelCooldowns map[string]time.Time `json:"modelCooldowns,omitempty"` // manage, future ones
+	GroupCooldowns map[string]time.Time `json:"groupCooldowns,omitempty"` // manage, future ones
 	ActiveLeases   int                  `json:"activeLeases,omitempty"`   // manage
 	CredentialKind string               `json:"credentialKind,omitempty"` // manage: "files" or "apiKey"
 }
@@ -78,16 +80,16 @@ func view(a account.Account, s account.Subject, now time.Time, kind string) acco
 	}
 	if v.CanManage {
 		v.Owner, v.Models, v.ActiveLeases, v.CredentialKind = a.Owner, slices.Clone(a.Models), a.ActiveLeases, kind
-		for m, until := range a.ModelCooldowns {
-			if now.Before(until) {
-				if v.ModelCooldowns == nil {
-					v.ModelCooldowns = map[string]time.Time{}
-				}
-				v.ModelCooldowns[m] = until
-			}
-		}
+		v.ModelCooldowns, v.GroupCooldowns = future(a.ModelCooldowns, now), future(a.GroupCooldowns, now)
 	}
 	return v
+}
+
+// future returns the cooldowns that are not over.
+func future(cooldowns map[string]time.Time, now time.Time) map[string]time.Time {
+	out := maps.Clone(cooldowns)
+	maps.DeleteFunc(out, func(_ string, until time.Time) bool { return !now.Before(until) })
+	return out
 }
 
 func credentialKind(c account.Credentials) string {

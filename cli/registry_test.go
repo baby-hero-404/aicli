@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -666,6 +667,76 @@ func TestRecordedLoginQuestions(t *testing.T) {
 		}
 		if safe, verified := l.ModelEvidence(tt.version).Safe, q.QuotaVerified(tt.version); safe != tt.models || verified != tt.quota {
 			t.Errorf("%s %s: models %v, quota %v; want %v, %v", tt.ref, tt.version, safe, verified, tt.models, tt.quota)
+		}
+	}
+}
+
+func TestPolicyOf(t *testing.T) {
+	reg := registry(t)
+	named := cli.ModelPolicy{OnlyNamed: true}
+	thirdParty, gemini := cli.ModelPolicy{QuotaGroup: "third-party"}, cli.ModelPolicy{QuotaGroup: "gemini"}
+	for _, tt := range []struct {
+		ref, id string
+		want    cli.ModelPolicy
+	}{
+		{"claude_code", "claude-fable-5-2", named},
+		{"claude_code_notools", "claude-fable-9", named},
+		{"claude_code", "claude-opus-5-6", cli.ModelPolicy{}},
+		{"claude_code", "fable", cli.ModelPolicy{}}, // not an ID that the CLI lists
+		{"claude_code", "", cli.ModelPolicy{}},
+		{"antigravity", "gemini-helium-low", gemini},
+		{"antigravity", "gemini-4-hydrogen-high", gemini},
+		{"antigravity", "gemini-pro-orchestrator", gemini},
+		{"antigravity", "claude-opus-5-5-low", thirdParty},
+		{"antigravity", "claude-fable-5-2", thirdParty}, // each provider has its own terms
+		{"antigravity", "gpt-oss-120b", thirdParty},
+		{"antigravity", "new-model", cli.ModelPolicy{}},
+		{"antigravity", "", cli.ModelPolicy{}},
+		{"openai_codex", "gpt-6", cli.ModelPolicy{}},
+		{"unknown", "claude-fable-5-2", cli.ModelPolicy{}},
+	} {
+		_, a, _ := reg.Lookup(tt.ref)
+		if got := cli.PolicyOf(a, tt.id); got != tt.want {
+			t.Errorf("%s %q = %+v, want %+v", tt.ref, tt.id, got, tt.want)
+		}
+	}
+}
+
+func TestRegistry_QuotaScope(t *testing.T) {
+	reg := registry(t)
+	recorded := func(name string) string {
+		b, err := os.ReadFile("agy/agystream/testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for name, want := range map[string]time.Duration{
+		"agy-1.6.3-quota":        23*time.Hour + 53*time.Minute + 46*time.Second,
+		"agy-1.6.3-quota-gemini": 22*time.Hour + 11*time.Minute + 47*time.Second,
+	} {
+		for _, ext := range []string{".jsonl", ".stderr"} {
+			if quota, wait := reg.DetectQuotaExceeded("antigravity", recorded(name+ext), 3); !quota || wait != want {
+				t.Errorf("%s: quota %t for %v", name+ext, quota, wait)
+			}
+		}
+	}
+	for _, tt := range []struct {
+		name, ref, out string
+		want           cli.QuotaScope
+	}{
+		{"recorded result", "antigravity", recorded("agy-1.6.3-quota.jsonl"), cli.QuotaScopeGroup},
+		{"recorded stderr", "antigravity", recorded("agy-1.6.3-quota.stderr"), cli.QuotaScopeGroup},
+		{"recorded result of a Gemini model", "antigravity", recorded("agy-1.6.3-quota-gemini.jsonl"), cli.QuotaScopeGroup},
+		{"recorded stderr of a Gemini model", "antigravity", recorded("agy-1.6.3-quota-gemini.stderr"), cli.QuotaScopeGroup},
+		{"too many requests", "antigravity", "error: Too many requests", cli.QuotaScopeUnknown},
+		{"bare status", "antigravity", `AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429}`, cli.QuotaScopeUnknown},
+		{"another wording", "antigravity", "error: Quota exceeded", cli.QuotaScopeUnknown},
+		{"another limit", "antigravity", "error: Quota reached. Resets in 1h0m0s.", cli.QuotaScopeUnknown},
+		{"a CLI that says nothing", "claude_code", "Claude usage limit reached", cli.QuotaScopeUnknown},
+	} {
+		if got := reg.QuotaScope(tt.ref, tt.out); got != tt.want {
+			t.Errorf("%s: scope = %q, want %q", tt.name, got, tt.want)
 		}
 	}
 }

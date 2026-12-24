@@ -86,6 +86,8 @@ type OneShotResult struct {
 	RetryAfter time.Time
 	// QuotaScope is what that quota covers, when the CLI said it.
 	QuotaScope cli.QuotaScope
+	// RateLimit holds the last rate-limit state emitted during the call, when the CLI reports one.
+	RateLimit *stream.RateLimit
 	// TooLarge refines ErrorKind "error": the CLI wrote more than MaxOutputBytes.
 	TooLarge bool
 	// ReportedModel is the model the CLI said it ran, if it did.
@@ -198,7 +200,7 @@ func (r *Runner) OneShot(ctx context.Context, req OneShotRequest) (*OneShotResul
 	}
 	out.ExitCode, out.FinalMessage, out.SchemaApplied, out.TurnCompleted = res.ExitCode, res.FinalMessage, res.SchemaApplied, res.TurnCompleted
 	out.Telemetry, out.ToolVersions, out.UpdatedCredentialFiles = res.Telemetry, res.ToolVersions, res.UpdatedCredentialFiles
-	out.QuotaScope, out.TooLarge, out.ReportedModel = res.QuotaScope, res.OutputLimitExceeded, res.ReportedModel
+	out.QuotaScope, out.TooLarge, out.ReportedModel, out.RateLimit = res.QuotaScope, res.OutputLimitExceeded, res.ReportedModel, res.RateLimit
 	switch {
 	case toolEvents:
 		out.ErrorKind, out.SafeError = ErrorKindError, "the CLI used a tool in a no-tools run"

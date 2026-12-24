@@ -138,7 +138,7 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, hide = []
     return () => ac.abort();
   }, [client, refreshKey, version, showCatalog]);
 
-  const cooling = list?.items.some((a) => a.cooldownUntil) ?? false;
+  const cooling = list?.items.some((a) => a.cooldownUntil || a.modelCooldowns || a.groupCooldowns) ?? false;
   useEffect(() => {
     if (!cooling) return;
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -314,6 +314,11 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, hide = []
                             {m} cooling · {formatRemaining(Date.parse(t) - now)}
                           </span>
                         ))}
+                        {Object.entries(a.groupCooldowns ?? {}).map(([g, t]) => (
+                          <span key={g} className="aicli-badge" data-state="cooldown">
+                            {g} models cooling · {formatRemaining(Date.parse(t) - now)}
+                          </span>
+                        ))}
                       </div>
                       {a.canManage && a.state !== "corrupt" && (
                         <div className="aicli-account-actions" role="group" aria-label={`Actions for ${name}`}>
@@ -338,7 +343,7 @@ export function AccountManager({ client, onStartLogin, refreshKey = 0, hide = []
                               Re-login
                             </button>
                           )}
-                          {(a.cooldownUntil || a.modelCooldowns) && (
+                          {(a.cooldownUntil || a.modelCooldowns || a.groupCooldowns) && (
                             <button type="button" disabled={disabled} onClick={() => void act(a.id, "Clear cooldown", () => client.clearCooldown(a.id))}>
                               Clear cooldown
                             </button>

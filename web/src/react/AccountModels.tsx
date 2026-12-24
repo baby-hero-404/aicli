@@ -107,6 +107,7 @@ export function AccountModels({
                 {m.tier && <span className="aicli-badge">{m.tier}</span>}
                 {m.pending && <span className="aicli-badge">pending</span>}
                 {m.restricted && <span className="aicli-badge" data-available="false">restricted</span>}
+                {m.onlyNamed && <span className="aicli-badge">only when chosen</span>}
                 {m.rawEfforts && m.rawEfforts.length > 0 && (
                   <span className="aicli-models-meta">efforts: {m.rawEfforts.join(", ")}</span>
                 )}

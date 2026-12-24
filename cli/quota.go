@@ -36,8 +36,10 @@ type QuotaScope string
 const (
 	QuotaScopeUnknown QuotaScope = "unknown"
 	// QuotaScopeLogin: every model of the login. QuotaScopeModel: the one in QuotaLimit.Model.
+	// QuotaScopeGroup: the models that share a limit with the one that ran (ModelPolicy.QuotaGroup).
 	QuotaScopeLogin QuotaScope = "login"
 	QuotaScopeModel QuotaScope = "model"
+	QuotaScopeGroup QuotaScope = "group"
 )
 
 // QuotaLimit is one limit as the CLI reports it.

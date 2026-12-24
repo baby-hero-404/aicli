@@ -322,7 +322,7 @@ func (s *state) lease(ctx context.Context, c routing.Candidate) (*account.Lease,
 		return nil, &account.NoAccountError{}
 	}
 	return s.Pool.Lease(ctx, account.AcquireRequest{
-		Provider: s.call.Domain(c.Provider), Model: c.Model, Among: logins, Subject: s.call.Subject, Prefer: s.call.Prefer,
+		Provider: s.call.Domain(c.Provider), Model: c.Model, QuotaGroup: c.QuotaGroup, Among: logins, Subject: s.call.Subject, Prefer: s.call.Prefer,
 	})
 }
 
@@ -421,7 +421,7 @@ func (s *state) untried(ctx context.Context) bool {
 				accounts[l.AccountID] = a
 			}
 			if a != nil && a.Generation == l.Generation && !a.Disabled && !a.AuthInvalid && !a.Uncertain &&
-				!now.Before(a.CooldownUntil) && !now.Before(a.ModelCooldowns[c.Model]) && (len(a.Models) == 0 || slices.Contains(a.Models, c.Model)) {
+				!now.Before(a.RestsUntil(c.Model, c.QuotaGroup)) && (len(a.Models) == 0 || slices.Contains(a.Models, c.Model)) {
 				return true
 			}
 		}

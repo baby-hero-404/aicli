@@ -179,6 +179,16 @@ describe("<AccountManager>", () => {
     expect(results.violations.map((v) => `${v.id}: ${v.help}`)).toEqual([]);
   });
 
+  it("shows a limit that models share and can clear it", async () => {
+    const user = userEvent.setup();
+    const until = new Date(Date.now() + 90_000).toISOString();
+    const { client, calls } = fakeApi({ items: [mk({ id: "a1", label: "Work", groupCooldowns: { "third-party": until } })] });
+    render(<AccountManager client={client} />);
+    expect(await screen.findByText(/third-party models cooling · 1 min \d+ s/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Clear cooldown" }));
+    await waitFor(() => expect(calls.some((c) => c.path === "/accounts/a1/clear-cooldown")).toBe(true));
+  });
+
   it("reorders with the arrows, checks, and deletes after a confirmation", async () => {
     const user = userEvent.setup();
     const { client, calls } = fakeApi();

@@ -41,6 +41,7 @@ type catalogModelView struct {
 	Tier          string            `json:"tier,omitempty"`
 	Pending       bool              `json:"pending,omitempty"`
 	Restricted    bool              `json:"restricted,omitempty"`
+	OnlyNamed     bool              `json:"onlyNamed,omitempty"`
 	Routable      bool              `json:"routable"`
 	MovedAliases  []string          `json:"movedAliases,omitempty"`
 }
@@ -99,6 +100,7 @@ func toCatalogView(c discovery.Catalog, simulated bool) catalogView {
 			Name:         m.Name,
 			Aliases:      slices.Clone(m.Aliases),
 			Restricted:   m.Restricted,
+			OnlyNamed:    m.OnlyNamed,
 			Routable:     m.Routable(),
 			MovedAliases: slices.Clone(m.MovedAliases),
 		}
@@ -120,10 +122,10 @@ func toCatalogView(c discovery.Catalog, simulated bool) catalogView {
 		if m.InputTypes.Known() {
 			mv.InputTypes = slices.Clone(m.InputTypes.Value)
 		}
-		if m.Class == nil {
-			mv.Pending = true
-		} else {
+		if m.Class != nil {
 			mv.Tier = string(m.Class.Tier)
+		} else {
+			mv.Pending = !m.OnlyNamed // such a model runs without a review
 		}
 		v.Models = append(v.Models, mv)
 	}

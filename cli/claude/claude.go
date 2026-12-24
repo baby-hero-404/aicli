@@ -35,6 +35,7 @@ var (
 	_ cli.SchemaDeliverer = Adapter{}
 	_ cli.Evidencer       = Adapter{}
 	_ cli.ModelLister     = Adapter{}
+	_ cli.ModelPolicer    = Adapter{}
 )
 
 // Name implements cli.Adapter.
@@ -150,6 +151,12 @@ func (Adapter) DetectQuota(combined string, _ int) (bool, time.Duration) {
 		return false, 0
 	}
 	return true, rules.ResetAtDuration(combined, time.Now())
+}
+
+// ModelPolicy implements cli.ModelPolicer. The Fable models need usage credits that a login may not
+// have, so nothing but a call that names one runs it.
+func (Adapter) ModelPolicy(id string) cli.ModelPolicy {
+	return cli.ModelPolicy{OnlyNamed: strings.HasPrefix(id, "claude-fable-")}
 }
 
 var authPatterns = []*regexp.Regexp{

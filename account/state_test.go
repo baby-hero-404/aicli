@@ -55,7 +55,7 @@ func brief(recs []map[string]any) string {
 	var out []string
 	for _, r := range recs {
 		s := fmt.Sprintf("%v %v", r["level"], r["state"])
-		for _, k := range []string{"scope", "model", "reason"} {
+		for _, k := range []string{"scope", "model", "group", "reason"} {
 			if v, ok := r[k]; ok {
 				s += fmt.Sprintf(" %v", v)
 			}
@@ -84,6 +84,10 @@ func TestARunTellsWhatItDidToTheLogin(t *testing.T) {
 		"a limit of the model": {
 			res:   &run.OneShotResult{ErrorKind: run.ErrorKindQuota, RetryAfter: until},
 			model: "gpt-x", want: "WARN cooldown model gpt-x",
+		},
+		"a limit that models share": {
+			res:   &run.OneShotResult{ErrorKind: run.ErrorKindQuota, RetryAfter: until, QuotaScope: cli.QuotaScopeGroup},
+			model: "shared-1", want: "WARN cooldown group shared-1 shared",
 		},
 		"a limit of the login": {
 			res:   &run.OneShotResult{ErrorKind: run.ErrorKindQuota, RetryAfter: until, QuotaScope: cli.QuotaScopeLogin},
@@ -153,6 +157,8 @@ func TestARunTellsWhatItDidToTheLogin(t *testing.T) {
 		})
 	}
 }
+
+func (endingRunner) Adapter(string) cli.Adapter { return sharingCLI{} }
 
 // endingRunner ends every one-shot call the same way.
 type endingRunner struct {

@@ -44,6 +44,12 @@ type Account struct {
 	AuthInvalid    bool
 	CooldownUntil  time.Time
 	ModelCooldowns map[string]time.Time
+	// GroupCooldowns are those of limits that several models share, by cli.ModelPolicy.QuotaGroup.
+	GroupCooldowns map[string]time.Time `json:",omitempty"`
+	// Quota holds the latest passive rate-limit snapshot reported by the CLI (for example Claude
+	// Code's rate_limit_event 5h/7d windows). nil when never observed for this login. Release
+	// records it; Put ignores the value.
+	Quota *QuotaSnapshot
 	// LastSelectedAt is set by Acquire.
 	LastSelectedAt time.Time
 
@@ -71,6 +77,18 @@ type Account struct {
 	Corrupt      bool
 	Uncertain    bool
 	FileLogin    bool
+}
+
+// RestsUntil is when the account may next run a model that shares the limit group; either may be empty. A
+// time that is not in the future means now.
+func (a Account) RestsUntil(model, group string) time.Time {
+	until := a.CooldownUntil
+	for _, t := range []time.Time{a.ModelCooldowns[model], a.GroupCooldowns[group]} {
+		if t.After(until) {
+			until = t
+		}
+	}
+	return until
 }
 
 // Credentials is a login: files the CLI reads from its HOME and/or API-key variables.
@@ -132,6 +150,9 @@ type AcquireRequest struct {
 	// Model is the model the run names, or empty. With a model, an account must allow it and not
 	// be cooling down for it.
 	Model string
+	// QuotaGroup is the limit that Model shares with other models (cli.ModelPolicy.QuotaGroup), or
+	// empty; the account must not be cooling down for it either.
+	QuotaGroup string
 	// AccountID pins one account (an explicit choice or the owner of a session to resume).
 	AccountID string
 	LeaseTTL  time.Duration
@@ -176,6 +197,31 @@ type Outcome struct {
 	// FilesStored says of an Uncertain outcome that the process is gone and the login files it
 	// left are the stored ones, so a recovery only has to check them.
 	FilesStored bool
+	// QuotaGroup says of a QuotaExceeded outcome that the limit is shared: the group rests with the model.
+	QuotaGroup string
+	// Quota carries a passive rate-limit snapshot observed during the run, when reported.
+	Quota *QuotaSnapshot
+}
+
+// QuotaSnapshot is the latest passive quota state reported by a provider CLI during a run. Everything
+// but Windows is what the last report said. A report may name only some windows, so each has its own
+// ObservedAt.
+type QuotaSnapshot struct {
+	ObservedAt  time.Time              `json:"observed_at,omitzero"`
+	Status      string                 `json:"status,omitempty"`
+	Type        string                 `json:"type,omitempty"`
+	Utilization *float64               `json:"utilization,omitempty"`
+	ResetsAt    time.Time              `json:"resets_at,omitzero"`
+	Windows     map[string]QuotaWindow `json:"windows,omitempty"`
+}
+
+// QuotaWindow is one rolling quota window (for example "five_hour" or "seven_day").
+type QuotaWindow struct {
+	// ObservedAt is when a run last reported this window.
+	ObservedAt  time.Time `json:"observed_at,omitzero"`
+	Status      string    `json:"status,omitempty"`
+	Utilization *float64  `json:"utilization,omitempty"`
+	ResetsAt    time.Time `json:"resets_at,omitzero"`
 }
 
 // Recovery is the exclusive right to recover an Uncertain account, given by Store.ClaimRecovery.

@@ -53,7 +53,7 @@ func TestAnswersMatchTheExamples(t *testing.T) {
 			Tiers: []aicli.Choice{choice("high")}, Efforts: []aicli.Choice{choice("high")}, Models: []aicli.Choice{choice("vendor/big")},
 			Providers: []aicli.ProviderChoice{
 				{Choice: choice("codex"), Stale: true, Static: true, LiveAt: at, Models: []aicli.ModelChoice{{
-					Choice: choice("Big 2"), ID: "vendor/big", RawID: "big-2", Tier: "high", Hidden: true,
+					Choice: choice("Big 2"), ID: "vendor/big", RawID: "big-2", Tier: "high", Hidden: true, OnlyNamed: true,
 					Efforts: []model.Effort{model.EffortHigh}, RawEfforts: []aicli.Choice{choice("xhigh")},
 				}}},
 				{Choice: choice("claude"), Unavailable: routing.KindCatalogUnavailable, Models: []aicli.ModelChoice{}},

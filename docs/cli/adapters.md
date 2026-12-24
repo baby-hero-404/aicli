@@ -36,7 +36,8 @@ Every adapter has `Name` (the key a `profile.Profile.CLI` refers to), `OutputFor
 | `ModelLister` | How to ask the CLI for its models, and what is recorded about that for one exact version (`cli/<cli>/<cli>models`). Set `ModelEvidence.Safe` or a live signal only from a recording of that version with a real login. |
 | `Evidencer` | What is recorded about a profile on one exact version: tool-free text, jobs, streaming, schema, resume, and resume with another login, model, or effort. Without a record the client does not use the feature. Add one only from a recorded run of that version. A record is of login files unless `APIKey` is set, does not count while the profile is pinned to another version, and `Schema` also needs the profile's `OutputSchemaFlag`. |
 | `QuotaReader` | How to ask for a login's quota without running a model, and for which versions that is recorded. |
-| `QuotaScoper` | Whether a quota message covers one model or the whole login. |
+| `QuotaScoper` | Whether a quota message covers one model, a group of models that share the limit, or the whole login. |
+| `ModelPolicer` | The provider's own terms for a model ID: whether it runs only when a call names it (`OnlyNamed`), and which limit it shares with others (`QuotaGroup`). The only place for a model family's name. |
 | `SessionKeeper` | Which files hold one session, and their text, so that it can go on under another login. |
 | `SecretDescriber` | The formats of the login's secrets, so that they can be removed from a conversation after the login is gone. |
 | `Installer` | How `toolchain` installs the CLI, as data: an npm package, or a `toolchain.Manifest` with the address of the release manifest, the only address downloads may come from, and the file in the archive. An adapter never passes a script. |

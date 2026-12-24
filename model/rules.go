@@ -15,6 +15,9 @@ type Class struct {
 	Tier      Tier   `json:"tier"`
 	// Priority orders the models of one tier on one CLI, lower first.
 	Priority int `json:"priority,omitempty"`
+	// OnlyNamed keeps the model for calls that name it. It cannot lift what the provider says
+	// (cli.ModelPolicy.OnlyNamed).
+	OnlyNamed bool `json:"only_named,omitempty"`
 }
 
 // Rule classifies one model of one CLI by its exact ID. A name is never interpreted.

@@ -197,7 +197,7 @@ func modelsOf(cat discovery.Catalog) []routing.Model {
 	for _, m := range cat.Models {
 		aliases := slices.DeleteFunc(slices.Clone(m.Aliases), func(a string) bool { return slices.Contains(m.MovedAliases, a) })
 		out = append(out, routing.Model{
-			ID: m.ID, Class: m.Class, Hidden: m.Hidden, Restricted: m.Restricted,
+			ID: m.ID, Class: m.Class, Hidden: m.Hidden, Restricted: m.Restricted, OnlyNamed: m.OnlyNamed, QuotaGroup: m.QuotaGroup,
 			Efforts: m.Efforts, RawEfforts: m.Entry.Efforts.Value, Aliases: aliases,
 		})
 	}

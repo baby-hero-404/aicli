@@ -135,6 +135,8 @@ func Run(t *testing.T, newStore Factory) {
 		{"revision stays put for API-key leases", revisionStable},
 		{"SaveCredentials checks lease and revision", saveCredentials},
 		{"release records quota cooldowns", releaseQuota},
+		{"models that share a limit rest together", groupQuota},
+		{"release records the quota state, and only a new login clears it", quotaState},
 		{"a request among logins gets no other", among},
 		{"a lease to inspect leaves the selection alone", inspect},
 		{"release quarantines only a confirmed failure of the current revision", releaseQuarantine},
@@ -680,6 +682,149 @@ func releaseQuota(t *testing.T, f *fixture) {
 	}
 	if f.get("a").Revision != 1 {
 		t.Error("a cooldown changed the revision")
+	}
+}
+
+func groupQuota(t *testing.T, f *fixture) {
+	f.put("a", nil, keyCreds("k"))
+	f.put("b", func(a *account.Account) { a.Disabled = true }, keyCreds("k"))
+	ask := func(model, group string) account.AcquireRequest {
+		return account.AcquireRequest{Model: model, QuotaGroup: group}
+	}
+	release := func(l *account.Lease, model string, out account.Outcome) {
+		t.Helper()
+		if err := f.s.Release(f.ctx, "a", l.ID, l.Account.Revision, model, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rests := func(when string, req account.AcquireRequest, until time.Time) {
+		t.Helper()
+		if na := f.noAccount(req); na.Kind != account.KindQuota || !na.RetryAfter.Equal(until) {
+			t.Errorf("%s: %+v, want quota until %v", when, na, until)
+		}
+	}
+	runs := func(when string, req account.AcquireRequest) {
+		t.Helper()
+		if l, err := f.acquire(req); err != nil {
+			t.Errorf("%s: %v", when, err)
+		} else {
+			release(l, req.Model, account.Outcome{Success: true})
+		}
+	}
+	if g := f.get("a").GroupCooldowns; g != nil {
+		t.Errorf("a new account has group cooldowns: %v", g)
+	}
+
+	until := f.clock.Now().Add(time.Hour)
+	used := account.Outcome{QuotaExceeded: true, CooldownUntil: until, QuotaGroup: "g"}
+	other := f.mustAcquire(ask("n1", "h"))
+	release(f.mustAcquire(ask("m1", "g")), "m1", used)
+	rests("the model that ran", ask("m1", "g"), until)
+	rests("the same model without its group", ask("m1", ""), until)
+	rests("another model of the group", ask("m2", "g"), until)
+	runs("a model of no group", ask("m3", ""))
+	runs("a model of another group", ask("n1", "h"))
+	runs("no model", ask("", ""))
+	if a := f.get("a"); !a.CooldownUntil.IsZero() || !a.GroupCooldowns["g"].Equal(until) || a.Revision != 1 {
+		t.Errorf("account = %+v, want only the group and the model resting", a)
+	}
+
+	// An earlier end does not shorten the rest.
+	release(other, "m9", account.Outcome{QuotaExceeded: true, CooldownUntil: until.Add(-time.Minute), QuotaGroup: "g"})
+	rests("after an earlier end", ask("m2", "g"), until)
+
+	// A returned account is a copy.
+	f.get("a").GroupCooldowns["g"] = time.Time{}
+	rests("after a change to a copy", ask("m2", "g"), until)
+
+	// Limits overlap: the last one to end decides, for each model.
+	long, whole := until.Add(time.Hour), until.Add(2*time.Hour)
+	release(f.mustAcquire(ask("n2", "h")), "m3", account.Outcome{QuotaExceeded: true, CooldownUntil: long})
+	rests("a model that rests longer than its group", ask("m3", "g"), long)
+	f.clock.Advance(time.Hour)
+	runs("the group's rest is over", ask("m2", "g"))
+	rests("but not the model's own", ask("m3", "g"), long)
+	release(f.mustAcquire(ask("", "")), "", account.Outcome{QuotaExceeded: true, CooldownUntil: whole})
+	rests("the login's rest covers every group", ask("n1", "h"), whole)
+	rests("and outlasts the model's", ask("m3", "g"), whole)
+	f.clock.Advance(2 * time.Hour)
+	runs("everything is over", ask("m3", "g"))
+
+	// Clearing it ends it for the whole group.
+	until = f.clock.Now().Add(time.Hour)
+	used.CooldownUntil = until
+	release(f.mustAcquire(ask("m1", "g")), "m1", used)
+	a := f.get("a")
+	a.ModelCooldowns, a.GroupCooldowns = nil, nil
+	if _, err := f.s.Put(f.ctx, a, nil, account.PutUpdate); err != nil {
+		t.Fatal(err)
+	}
+	runs("cleared", ask("m1", "g"))
+
+	// A run on the old login says nothing about the new one.
+	l := f.mustAcquire(ask("m1", "g"))
+	if _, err := f.s.Put(f.ctx, account.Account{ID: "a", Provider: l.Account.Provider, Profile: l.Account.Profile}, keyCreds("k2"), account.PutReplace); err != nil {
+		t.Fatal(err)
+	}
+	release(l, "m1", used)
+	runs("a new login", ask("m1", "g"))
+}
+
+func quotaState(t *testing.T, f *fixture) {
+	f.put("a", func(a *account.Account) { a.Quota = &account.QuotaSnapshot{Status: "made up"} }, keyCreds("k"))
+	if q := f.get("a").Quota; q != nil {
+		t.Errorf("Put stored a quota state that no run reported: %+v", q)
+	}
+	reset := f.clock.Now().Add(time.Hour)
+	window := func(used float64) account.QuotaWindow {
+		return account.QuotaWindow{Status: "allowed", Utilization: &used, ResetsAt: reset}
+	}
+	release := func(q *account.QuotaSnapshot) {
+		t.Helper()
+		l := f.mustAcquire(account.AcquireRequest{})
+		if err := f.s.Release(f.ctx, "a", l.ID, l.Account.Revision, "", account.Outcome{Success: true, Quota: q}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(when, status string, used map[string]float64) {
+		t.Helper()
+		q := f.get("a").Quota
+		if q == nil || q.Status != status || len(q.Windows) != len(used) {
+			t.Fatalf("%s: quota = %+v, want status %q and windows %v", when, q, status, used)
+		}
+		for name, u := range used {
+			if w := q.Windows[name]; w.Utilization == nil || *w.Utilization != u || !w.ResetsAt.Equal(reset) {
+				t.Errorf("%s: %s = %+v, want %v used", when, name, w, u)
+			}
+		}
+	}
+
+	release(&account.QuotaSnapshot{Status: "allowed_warning", Windows: map[string]account.QuotaWindow{"five_hour": window(0.8), "seven_day": window(0.3)}})
+	want("first report", "allowed_warning", map[string]float64{"five_hour": 0.8, "seven_day": 0.3})
+	release(nil)
+	want("no report", "allowed_warning", map[string]float64{"five_hour": 0.8, "seven_day": 0.3})
+	release(&account.QuotaSnapshot{Status: "allowed"})
+	want("a report without windows", "allowed", map[string]float64{"five_hour": 0.8, "seven_day": 0.3})
+	release(&account.QuotaSnapshot{Status: "allowed", Windows: map[string]account.QuotaWindow{"five_hour": window(0.9)}})
+	want("a report of one window", "allowed", map[string]float64{"five_hour": 0.9, "seven_day": 0.3})
+
+	got := f.get("a")
+	got.Quota.Status = "changed"
+	*got.Quota.Windows["five_hour"].Utilization = 0
+	delete(got.Quota.Windows, "seven_day")
+	want("a change to a returned value", "allowed", map[string]float64{"five_hour": 0.9, "seven_day": 0.3})
+
+	// A run may end between the read and the write of a metadata change.
+	got.Label = "renamed"
+	if _, err := f.s.Put(f.ctx, got, nil, account.PutUpdate); err != nil {
+		t.Fatal(err)
+	}
+	want("PutUpdate", "allowed", map[string]float64{"five_hour": 0.9, "seven_day": 0.3})
+	if _, err := f.s.Put(f.ctx, f.get("a"), keyCreds("k2"), account.PutReplace); err != nil {
+		t.Fatal(err)
+	}
+	if q := f.get("a").Quota; q != nil {
+		t.Errorf("a new login kept the quota state of the old one: %+v", q)
 	}
 }
 

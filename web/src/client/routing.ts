@@ -16,6 +16,8 @@ export interface ModelChoice extends Choice {
   rawId: string;
   tier?: string;
   hidden?: boolean;
+  /** Answers only when it is chosen, never for a quality or an effort alone. */
+  onlyNamed?: boolean;
   efforts: string[] | null;
   /** The provider's own effort levels, where the host allows them. */
   rawEfforts?: Choice[];

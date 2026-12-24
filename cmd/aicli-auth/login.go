@@ -119,7 +119,7 @@ func (c *cmdEnv) put(s account.Store, acc account.Account, creds account.Credent
 	if af.replace {
 		mode = account.PutReplace
 		if cur, _, err := s.Get(c.ctx, acc.ID); err == nil {
-			acc.CooldownUntil, acc.ModelCooldowns, acc.Disabled = cur.CooldownUntil, cur.ModelCooldowns, cur.Disabled
+			acc.CooldownUntil, acc.ModelCooldowns, acc.GroupCooldowns, acc.Disabled = cur.CooldownUntil, cur.ModelCooldowns, cur.GroupCooldowns, cur.Disabled
 			// A setting the command line did not name keeps its stored value.
 			if !af.explicit["priority"] {
 				acc.Priority = cur.Priority

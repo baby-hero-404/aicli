@@ -41,7 +41,7 @@ Codex 0.180.0 and `agy` 1.6.3 list the models of their login themselves. Claude 
 
 The sample file [routing.example.json](../go-server/routing.example.json) contains:
 
-- `claude` **2.1.357**: IDs that this version lists.
+- `claude` **2.1.357**: IDs that this version lists. Fable runs only when a call names it: choose the provider `claude`, then **Fable (only when chosen)**. Auto, a quality or a fallback never picks it. This holds for every `claude-fable-*`, so a new one only needs its entry in `static_models`.
 - `codex` **0.180.0**: IDs built into this version, the same as in `cli/codex/codexmodels/testdata/signedout-0.177.3.jsonl`.
 - `agy` **1.6.3**: rules only; the models come from `agy models`. Effort is part of its model names, such as `-low` and `-high`.
 

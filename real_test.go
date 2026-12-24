@@ -2,13 +2,22 @@ package aicli
 
 import (
 	"context"
+	"io"
+	"log/slog"
+	"maps"
+	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/discovery"
+	"github.com/baby-hero-404/aicli/discovery/memstore"
 	"github.com/baby-hero-404/aicli/internal/pintest"
+	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/routing"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
@@ -189,5 +198,111 @@ func TestSchemaNeedsAFlag(t *testing.T) {
 				t.Errorf("%s, unverified allowed %v: %+v", ref, allow, got)
 			}
 		}
+	}
+}
+
+// agyRuntime answers as agy 1.6.3 does: with the recorded refusal for every Claude model, and for the
+// others with an answer until geminiUsedUp, then with theirs.
+type agyRuntime struct {
+	sandboxmock.Runtime
+	t            *testing.T
+	started      []string
+	geminiUsedUp bool
+}
+
+func (r *agyRuntime) Run(_ context.Context, req sandbox.CommandRequest) (*sandbox.CommandResult, error) {
+	_, rest, ok := strings.Cut(strings.Join(req.Command, " "), "'--model' '") // a shell runs the CLI
+	name, _, _ := strings.Cut(rest, "'")
+	if !ok {
+		return &sandbox.CommandResult{Stdout: "1.6.3"}, nil
+	}
+	recorded := func(name string) string {
+		b, err := os.ReadFile("cli/agy/agystream/testdata/agy-1.6.3-" + name)
+		if err != nil {
+			r.t.Error(err)
+		}
+		return string(b)
+	}
+	r.started = append(r.started, name)
+	out := &sandbox.CommandResult{Stdout: recorded("basic.jsonl")}
+	switch {
+	case strings.HasPrefix(name, "claude-"):
+		out = &sandbox.CommandResult{ExitCode: 3, Stdout: recorded("quota.jsonl"), Stderr: recorded("quota.stderr")}
+	case r.geminiUsedUp:
+		out = &sandbox.CommandResult{ExitCode: 3, Stdout: recorded("quota-gemini.jsonl"), Stderr: recorded("quota-gemini.stderr")}
+	}
+	if req.Output != nil {
+		if _, err := io.WriteString(req.Output, out.Stdout); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// Nobody names a model here: automatic selection picks Opus, agy refuses it for its group, and the login
+// goes on with Gemini. A model of the group that is listed only later rests with it. The Gemini models are
+// a group of their own, with their own reset.
+func TestAgyGroupQuotaOnTheRealRunner(t *testing.T) {
+	const opus, sonnet, later, gemini = "claude-opus-5-5-medium", "claude-sonnet-5-5-medium", "claude-next-1", "gemini-helium-medium"
+	const hydrogen = "gemini-4-hydrogen-medium"
+	rt := &agyRuntime{t: t}
+	var lists *fakeRunner
+	f := newFixture(t, func(cfg *Config, f *fixture) {
+		lists = &fakeRunner{models: f.runner.models}
+		runner := realRunner{&run.Runner{Runtime: rt}, lists, "1.6.3"}
+		var rules []model.Rule
+		for i, id := range []string{opus, sonnet, later, gemini, hydrogen} {
+			rules = append(rules, model.Rule{CLI: "agy", ID: id, Class: model.Class{Canonical: id, Tier: model.Medium, Priority: i}})
+		}
+		set, err := model.NewRules(rules...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc, err := discovery.New(discovery.Config{Accounts: f.store, Cache: memstore.New(), Runner: runner, Rules: set, Now: f.clock, Logger: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Runner, cfg.Models, f.models, cfg.AllowUnverifiedJobs = runner, svc, svc, true
+		cfg.Providers = []Provider{{Name: "agy", Agent: "antigravity"}}
+		f.perms.Providers = []routing.ProviderPermission{{Name: "agy"}}
+	})
+	lists.models["g"] = []model.Entry{entry(opus), entry(sonnet), entry(gemini), entry(hydrogen)}
+	f.signIn("g", "cli:antigravity", "antigravity", nil)
+	f.refresh()
+	job := func(opts ...Option) (Result, error) {
+		return f.client.Run(t.Context(), Task{Prompt: "ping", Workspace: t.TempDir()}, opts...)
+	}
+
+	_, err := job()
+	kind(t, err, routing.KindQuotaExhausted)
+	a, _, err := f.store.Get(t.Context(), "g")
+	if want := f.now.Add(23*time.Hour + 53*time.Minute + 46*time.Second); err != nil || !a.GroupCooldowns["third-party"].Equal(want) || !a.CooldownUntil.IsZero() {
+		t.Errorf("account = %+v, %v; want the group resting until %v", a, err, want)
+	}
+	res, err := job()
+	if err != nil || res.Route.RawModel != gemini {
+		t.Errorf("the next job: %+v, %v", res.Route, err)
+	}
+
+	lists.models["g"] = append(lists.models["g"], entry(later))
+	f.refresh()
+	_, err = job(WithRawModel("agy", later))
+	kind(t, err, routing.KindQuotaExhausted)
+
+	rt.geminiUsedUp = true
+	for _, id := range []string{gemini, hydrogen} {
+		_, err = job(WithRawModel("agy", id))
+		kind(t, err, routing.KindQuotaExhausted)
+	}
+	a, _, err = f.store.Get(t.Context(), "g")
+	want := map[string]time.Time{
+		"third-party": f.now.Add(23*time.Hour + 53*time.Minute + 46*time.Second),
+		"gemini":      f.now.Add(22*time.Hour + 11*time.Minute + 47*time.Second),
+	}
+	if err != nil || !maps.EqualFunc(a.GroupCooldowns, want, time.Time.Equal) || !a.CooldownUntil.IsZero() {
+		t.Errorf("account = %+v, %v; want the groups resting until %v", a, err, want)
+	}
+	if want := []string{opus, gemini, gemini}; !slices.Equal(rt.started, want) {
+		t.Errorf("started %v, want %v", rt.started, want)
 	}
 }

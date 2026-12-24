@@ -401,14 +401,30 @@ func TestRemoveCheckClearCooldown(t *testing.T) {
 		t.Errorf("delete while leased = %d %s", r.status, r.body)
 	}
 	_ = e.store.Release(ctx, id, l.ID, l.Account.Revision, "", account.Outcome{QuotaExceeded: true, CooldownUntil: time.Now().Add(time.Hour)})
-	var v struct {
-		State         string
-		CooldownUntil *time.Time
+	type view struct {
+		State          string
+		CooldownUntil  *time.Time
+		GroupCooldowns map[string]time.Time
 	}
+	var v view
 	r := e.do(alice, "POST", "/accounts/"+id+"/clear-cooldown", "")
 	r.decode(t, &v)
 	if r.status != http.StatusOK || v.State != "ok" || v.CooldownUntil != nil {
 		t.Errorf("clear-cooldown = %d %s", r.status, r.body)
+	}
+	if l, err = e.store.Acquire(ctx, account.AcquireRequest{Provider: "cli:claude"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.store.Release(ctx, id, l.ID, l.Account.Revision, "m", account.Outcome{QuotaExceeded: true, CooldownUntil: time.Now().Add(time.Hour), QuotaGroup: "g"})
+	var list struct{ Items []view }
+	e.do(alice, "GET", "/accounts", "").decode(t, &list)
+	if len(list.Items) != 1 || list.Items[0].State != "ok" || list.Items[0].GroupCooldowns["g"].IsZero() {
+		t.Errorf("a resting group: %+v", list)
+	}
+	v = view{}
+	e.do(alice, "POST", "/accounts/"+id+"/clear-cooldown", "").decode(t, &v)
+	if a, _, _ := e.store.Get(ctx, id); len(v.GroupCooldowns)+len(a.GroupCooldowns)+len(a.ModelCooldowns) != 0 {
+		t.Errorf("after clear-cooldown: %+v, stored %+v", v, a)
 	}
 
 	checked := newEnv(t, func(c *accountapi.Config) {

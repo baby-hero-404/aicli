@@ -135,6 +135,22 @@ func TestTerminalCommands(t *testing.T) {
 	h.want(exitUsageErr, "", "unknown command", "sing")
 }
 
+func TestTerminalMarksModelsThatRunOnlyWhenNamed(t *testing.T) {
+	h := newHost(t, "true")
+	b, err := os.ReadFile(h.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := `"id": "brook", "canonical": "brook", "tier": "medium"`
+	if err := os.WriteFile(h.config, []byte(strings.Replace(string(b), rule, rule+`, "only_named": true`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.want(exitOK, "", "", "models", "refresh", "x")
+	h.want(exitOK, "only when named", "", "models", "list")
+	h.want(exitOK, "re: hi", "codex atlas", "ask", "hi")
+	h.want(exitOK, "re: hi", "codex brook", "ask", "--model", "brook", "hi")
+}
+
 func TestTerminalListsTheAttemptsOfAFailedCall(t *testing.T) {
 	h := newHost(t, "true")
 	h.run("models", "refresh", "x")

@@ -2,6 +2,7 @@ package run
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/baby-hero-404/aicli/run/stream"
@@ -42,9 +43,10 @@ type eventSink struct {
 	// final is the assistant text since the last tool event: the closing message of the turn.
 	final strings.Builder
 	// denied counts tool calls the CLI refused.
-	denied   int
-	toolSeen bool
-	failure  string
+	denied    int
+	toolSeen  bool
+	failure   string
+	rateLimit *stream.RateLimit
 
 	// expected is the session the run was asked to resume ("" for a new one). If the CLI
 	// reports a different one, mismatch is set, onMismatch is called once, and every later
@@ -104,6 +106,9 @@ func (s *eventSink) push(ev stream.Event) {
 	}
 	ev.SessionID, ev.Model = "", ""
 	switch ev.Kind {
+	case stream.KindRateLimit:
+		s.keepRateLimit(ev.RateLimit)
+		return
 	case stream.KindTurnCompleted:
 		s.completed = true
 	case stream.KindTurnFailed:
@@ -144,6 +149,20 @@ func (s *eventSink) push(ev stream.Event) {
 		ev.Meta[k] = s.redactor.redact(v)
 	}
 	s.onEvent(ev)
+}
+
+// keepRateLimit makes rl the state to report. An event may name only some windows, or none: the ones
+// reported before it in the turn still stand.
+func (s *eventSink) keepRateLimit(rl *stream.RateLimit) {
+	if rl == nil {
+		return
+	}
+	next := *rl
+	if s.rateLimit != nil && len(s.rateLimit.Windows) > 0 {
+		next.Windows = maps.Clone(s.rateLimit.Windows)
+		maps.Copy(next.Windows, rl.Windows)
+	}
+	s.rateLimit = &next
 }
 
 // sendCompleteLines sends every complete line held so far and keeps the unfinished tail.

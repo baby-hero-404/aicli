@@ -124,9 +124,10 @@ An answer that is the same in all three cases says nothing about the account.
 | **Plan**: free, plus, pro, max, team or enterprise. Which command, which field, which values? | [not in aicli yet](#the-plan-is-not-in-aicli-yet) | the plan is unknown |
 | **Models** that this account may use: command, IDs, names, hidden ones (watch for built-in fallback lists returned with exit `0` when signed out or offline) | `ModelLister` | a static list by hand |
 | Does the list differ between plans? Are there models that need extra credits? | `ModelEvidence`, model rules | a listed model can still fail |
+| Is there a model family that should never run unless someone asks for it, for example because it costs extra? | `ModelPolicer` (`OnlyNamed`) | automatic selection picks it as soon as a rule names it |
 | Efforts, context window and input types per model | `ModelLister` | not shown |
 | **Quota**: value unit (`remaining_fraction` `0..1` vs `usedPercent` `0..100`), period (5 hours, week), reset format (RFC3339 vs Unix timestamp) | `QuotaReader` | known only once it runs out |
-| Does a limit cover one model, a group of models or the whole login? | `QuotaLimit.Scope`, `QuotaScoper` | the whole login rests |
+| Does a limit cover one model, a group of models or the whole login? Does a used-up limit read differently from "too many requests"? | `QuotaLimit.Scope`, `QuotaScoper`, `ModelPolicer` (`QuotaGroup`) | only the model that ran rests, and its neighbours are started in vain |
 | The exact message and exit code when quota runs out, and whether it names a reset time | `QuotaClassifier` | no switch to another login |
 | May two runs use the login at the same time? | `MaxConcurrent` | always one at a time for login files |
 

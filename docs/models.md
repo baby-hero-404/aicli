@@ -53,7 +53,8 @@ checked that the probe leaves the login usable. The answer is never `live`.
 
 ## Reading a catalog
 
-`CatalogModel.Class` is nil for a pending model. `Hidden` marks a model the CLI does not mean to offer.
+`CatalogModel.Class` is nil for a pending model. `Hidden` marks a model the CLI does not mean to offer: it runs only when a
+call names it with `WithRawModel` and `ProviderPermission.Hidden` permits it.
 `Routable` is what automatic selection may consider. `Efforts` maps the shared scale (low, medium,
 high, xhigh, max) to the CLI's own words; levels that nobody verified, such as codex's `ultra`, only
 appear in `Entry.Efforts`. Every fact says whether the CLI reported it, a verified record supplied it,
@@ -63,6 +64,23 @@ For claude the ID is the concrete model and `opus` is only a label. `CheckAlias`
 for a CLI version that would accept nothing but aliases.
 
 Names and labels come from the CLI: treat them as text, not markup.
+
+## Models that run only when named
+
+A provider can have models that nothing but a call that names them should start. `CatalogModel.OnlyNamed` marks them;
+today these are claude's `claude-fable-*`, which need usage credits that a login may not have. Automatic selection,
+a tier, a fallback, a saved preference and `conversation.Routing.Replace` never lead to such a model.
+
+- Such a model needs no rule: `WithRawModel("claude", "claude-fable-5-2")` runs it, also in a version that is newer than
+  your configuration. A rule gives it a canonical ID and a tier to show. No rule lifts the restriction.
+- It must still be on the login's list, and it needs every other permission. To forbid it, list the permitted models in
+  `ProviderPermission.Models`, or restrict the account to some models. If the CLI also hides it, a call needs
+  `ProviderPermission.Hidden`.
+- A conversation created with its name keeps it for all messages, also after a restart. Named in one message, it answers
+  that message only.
+- `"only_named": true` in a model rule says the same of any other model.
+
+The family names are in the adapter ([`cli.ModelPolicer`](cli/adapters.md)), not in your configuration.
 
 ## A static list
 

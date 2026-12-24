@@ -47,13 +47,32 @@ func (r Record) Clone() Record {
 	out.Leases = slices.Clone(r.Leases)
 	out.Account.Models = slices.Clone(r.Account.Models)
 	out.Account.Groups = slices.Clone(r.Account.Groups)
-	if r.Account.ModelCooldowns != nil {
-		out.Account.ModelCooldowns = make(map[string]time.Time, len(r.Account.ModelCooldowns))
-		for k, v := range r.Account.ModelCooldowns {
-			out.Account.ModelCooldowns[k] = v
-		}
-	}
+	out.Account.ModelCooldowns = maps.Clone(r.Account.ModelCooldowns)
+	out.Account.GroupCooldowns = maps.Clone(r.Account.GroupCooldowns)
+	out.Account.Quota = cloneQuota(r.Account.Quota)
 	return out
+}
+
+func cloneQuota(q *account.QuotaSnapshot) *account.QuotaSnapshot {
+	if q == nil {
+		return nil
+	}
+	out := *q
+	out.Utilization = clonePtr(q.Utilization)
+	out.Windows = maps.Clone(q.Windows)
+	for name, w := range out.Windows {
+		w.Utilization = clonePtr(w.Utilization)
+		out.Windows[name] = w
+	}
+	return &out
+}
+
+func clonePtr(p *float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // Active returns the number of unexpired leases.
@@ -120,7 +139,7 @@ func (r *Record) healthy(req account.AcquireRequest, now time.Time) bool {
 	if a.Disabled || a.AuthInvalid || r.Uncertain(now) {
 		return false
 	}
-	return req.Inspect || !now.Before(a.CooldownUntil) && (req.Model == "" || !now.Before(a.ModelCooldowns[req.Model]))
+	return req.Inspect || !now.Before(a.RestsUntil(req.Model, req.QuotaGroup))
 }
 
 func (r *Record) free(now time.Time) bool {
@@ -175,10 +194,7 @@ func Classify(recs []*Record, req account.AcquireRequest, now time.Time) *accoun
 			continue
 		}
 		cooling = true
-		end := r.Account.CooldownUntil
-		if req.Model != "" && r.Account.ModelCooldowns[req.Model].After(end) {
-			end = r.Account.ModelCooldowns[req.Model]
-		}
+		end := r.Account.RestsUntil(req.Model, req.QuotaGroup)
 		if retry.IsZero() || end.Before(retry) {
 			retry = end
 		}
@@ -280,21 +296,39 @@ func (r *Record) Release(leaseID string, expectedRev uint64, model string, out a
 			until = now.Add(account.DefaultCooldown)
 		}
 		if model != "" {
-			if r.Account.ModelCooldowns == nil {
-				r.Account.ModelCooldowns = map[string]time.Time{}
-			}
-			if until.After(r.Account.ModelCooldowns[model]) {
-				r.Account.ModelCooldowns[model] = until
+			rest(&r.Account.ModelCooldowns, model, until)
+			if out.QuotaGroup != "" {
+				rest(&r.Account.GroupCooldowns, out.QuotaGroup, until)
 			}
 		} else if until.After(r.Account.CooldownUntil) {
 			r.Account.CooldownUntil = until
 		}
+	}
+	if out.Quota != nil {
+		q := cloneQuota(out.Quota)
+		// A report may name only some windows, or none: what is known of the others still stands.
+		if old := r.Account.Quota; old != nil && len(old.Windows) > 0 {
+			windows := maps.Clone(old.Windows)
+			maps.Copy(windows, q.Windows)
+			q.Windows = windows
+		}
+		r.Account.Quota = q
 	}
 	if out.AuthInvalidConfirmed && r.Account.Revision == expectedRev && !r.Account.AuthInvalid {
 		r.Account.AuthInvalid = true
 		r.Account.Revision++
 	}
 	return nil
+}
+
+// rest notes that name rests until the given time, unless it already rests longer.
+func rest(cooldowns *map[string]time.Time, name string, until time.Time) {
+	if *cooldowns == nil {
+		*cooldowns = map[string]time.Time{}
+	}
+	if until.After((*cooldowns)[name]) {
+		(*cooldowns)[name] = until
+	}
 }
 
 // unreclaimed reports whether a run on the current login files, other than except's, is not
@@ -358,17 +392,17 @@ func (r *Record) SaveRecovered(leaseID string, expectedRev uint64, creds *accoun
 }
 
 // Apply writes acc's metadata into r for a Put of mode and bumps the revision. The record's
-// lease bookkeeping, LastSelectedAt and (for Update) credentials and generation are kept; any
-// other mode stores a new login and so starts a new generation.
+// lease bookkeeping, LastSelectedAt and (for Update) credentials, generation and quota state are
+// kept; any other mode stores a new login and so starts a new generation, with nothing known of its quota.
 func (r *Record) Apply(acc account.Account, creds *account.Credentials, mode account.PutMode) {
 	keep := r.Account
 	r.Account = acc
 	r.Account.LastSelectedAt = keep.LastSelectedAt
 	r.Account.Revision = keep.Revision + 1
 	r.Account.ActiveLeases, r.Account.Corrupt, r.Account.Uncertain, r.Account.FileLogin = 0, false, false, false
-	r.Account.Generation = keep.Generation
+	r.Account.Generation, r.Account.Quota = keep.Generation, keep.Quota
 	if mode != account.PutUpdate {
-		r.Account.Generation = NewID()
+		r.Account.Generation, r.Account.Quota = NewID(), nil
 	}
 	if mode == account.PutReplace {
 		r.Account.AuthInvalid = false
