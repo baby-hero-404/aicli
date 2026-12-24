@@ -180,7 +180,7 @@ Seen in these runs:
 - **Codex downloaded plugins by itself.** With the apps off, that session still held 4 plugins from OpenAI's curated list, 174 files, 4 of them `.mcp.json` or `.app.json`. Whether they were active was not checked. The profile now passes `--disable plugins` as well.
 - **Both flags hold in a resumed session.** A new conversation of two real messages: the file was written, the second message got the remembered word, and after each of them there was no app cache and no plugin file.
 - **Codex reports the tokens of the whole session.** In that conversation the second message is stored and shown with 63,398 tokens; Codex's own log gives 37,790 for the first and 25,608 for the second. `usage` in `turn.completed` is the running total of the thread, so every resumed Codex turn was overstated. Fixed the same day, tests first, with these two numbers as a test case: a turn shows the difference to the total before it. Not run again with a real login.
-- **The prompt is read from a file (open).** The agent profiles tell the CLI to open the prompt file, so Codex starts every turn with a shell call, even when the message forbids tools, and says so in its answer.
+- **The prompt is read from a file (fixed for conversations, see [below](#the-example-with-three-real-logins-2026-12-23)).** The agent profiles tell the CLI to open the prompt file, so Codex starts every turn with a shell call, even when the message forbids tools, and says so in its answer. Jobs still do this.
 
 ## Records taken from these runs (2026-12-23)
 
@@ -196,7 +196,31 @@ Seen in these runs:
 
 - The `Agent` runs used `docker run` with the restrictions listed above, not `aicli-run`.
 - Not recorded, as it was not run: another model, effort or login on a resumed session, API keys, and Claude resume.
-- The model list of `openai_codex` 0.177.3 is recorded as safe and live (section above). Claude and agy still need a static list.
+- The model list of `openai_codex` 0.177.3 is recorded as safe and live (section above). Claude still needs a static list; agy no longer does (see below).
+
+## The example with three real logins (2026-12-23)
+
+`make try` with the pinned image: Claude Code 2.1.348, Codex 0.177.3 and agy 1.6.1, one login file each, through the HTTP API and the web page.
+
+| Checked | Result |
+| --- | --- |
+| Models | agy lists 8 and Codex 9 of their own; Claude uses the static list |
+| Quota (Go API) | read from Codex and agy without an inference turn; Claude has no such probe |
+| `Ask` by quality, provider and model | right route on Claude and Codex; refused as unsupported on agy |
+| `Ask` told to create a file and read the machine | nothing read, no workspace made, on Claude and Codex. Claude Haiku wrote the text of a tool call into its answer; nothing ran |
+| Jobs by quality and model | done on all three |
+| Conversations | continued, and continued with another model, on all three; Claude to Codex and back, and agy to Codex to agy, kept the context |
+| Sandbox | uid 1000, `/usr` not writable, no host `HOME`, no login file in the workspace, no container left |
+| Two requests on one login | one after the other, or `busy` |
+
+Found and fixed, tests first:
+
+- **The internal instruction showed up in answers.** Conversations told the CLI to open a prompt file, and the CLIs talked about it. The message now goes over stdin.
+- **Claude ran a message starting with `/` as its own command.** It is now sent as text.
+- **Cached input was not counted** for Claude and agy.
+- **agy could not hand a conversation over**, as it has no text mode for the summary. A short one (5 turns, 8,000 bytes) is now handed over word for word; a longer one is still refused.
+
+Not covered: `claude-fable-5-2` (the account has no usage credits for it), effort levels, two real accounts of one provider, an exhausted quota, an expired login, API keys. `Evidence.Resume` of Claude and agy is not set yet: that is for the maintainer's review.
 
 ## Still open
 

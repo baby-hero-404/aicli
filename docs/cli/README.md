@@ -41,7 +41,8 @@ container, mounted read-only and outside the workspace, so `git status` stays
 clean) and instruct the agent to read that file (passing a bare filename as a
 positional prompt does **not** load the file). With `PromptViaStdin: true` and
 no setup, cleanup or capture, the CLI is started directly and the prompt is
-handed over in memory: no shell and no prompt file.
+handed over in memory: no shell and no prompt file. Conversations always do this,
+so the model sees the user's message and not an instruction to open a file.
 
 ### Model and reasoning effort
 

@@ -316,15 +316,14 @@ func TestTransferWithoutASummary(t *testing.T) {
 		t.Parallel()
 		for name, change := range map[string]func(*conversation.Transfer){
 			"turns": func(tr *conversation.Transfer) { tr.MaxTurns = 2 },
-			"bytes": func(tr *conversation.Transfer) { tr.MaxBytes = 700 },
+			"bytes": func(tr *conversation.Transfer) { tr.MaxBytes = 330 },
 		} {
 			c := newChat(t, func(cfg *Config, c *chat) {
 				noText(cfg, c)
 				change(cfg.Conversations.Routing.Transfer)
 			})
 			h := c.open()
-			c.talk(h, 1, 2)
-			c.ok(h, "message 3"+strings.Repeat(" long", 100))
+			c.talk(h, 1, 4)
 			c.switchTo(h, WithProvider("claude"))
 			if err := TurnError(c.send(h, "next")); routing.KindOf(err) != routing.KindSummaryUnavailable {
 				t.Errorf("%s: err = %v", name, err)

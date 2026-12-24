@@ -107,6 +107,9 @@ a failed resume — and must never switch accounts across turns of one session.
   the pinned `agy` binary prove zero tool/MCP exposure, [aicli v0.4.0](../openspecs/aicli-v0.4/proposal.md)
   marks `antigravity_notools` `NoTools: false` by default for unconfined one-shot
   calls.
+- Models and quota: on `1.6.1` aicli reads `agy models` and `agy usage --json`
+  (recorded in [`agymodels`](../../cli/agy/agymodels/)). Neither spends an
+  inference turn, and both fail without a network.
 - Both profiles list `.gemini/antigravity-cli/antigravity-oauth-token` in
   `CredentialFiles`. A login of agy 1.6.1 (recorded 2026-12-23) writes
   `antigravity-oauth-token-unified` instead: aicli reads that name when it exists

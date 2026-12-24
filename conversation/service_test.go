@@ -489,9 +489,9 @@ func TestSendRunsATurnAndRecordsHistory(t *testing.T) {
 
 	// Nothing the resolver (or a client) set may change how the CLI is run.
 	req := h.rt.(*sandboxmock.Runtime).Requests()[0]
-	script := req.Command[2]
-	if strings.Contains(script, "injected") || strings.Contains(script, "'rm'") || !strings.Contains(script, "'agy'") || !strings.Contains(script, "'-p' 'Read and follow") {
-		t.Errorf("script was influenced by the resolver:\n%s", script)
+	argv := []string{"agy", "--dangerously-skip-permissions", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json", "-p", ""}
+	if !slices.Equal(req.Command, argv) || strings.Contains(string(req.Stdin), "ignored") {
+		t.Errorf("the run was influenced by the resolver: %q, stdin %q", req.Command, req.Stdin)
 	}
 }
 
@@ -543,11 +543,11 @@ func TestSecondTurnResumesTheCLISession(t *testing.T) {
 	if len(reqs) != 2 {
 		t.Fatalf("runs = %d", len(reqs))
 	}
-	if strings.Contains(reqs[0].Command[2], "--conversation") {
+	if slices.Contains(reqs[0].Command, "--conversation") {
 		t.Error("the first turn must not resume anything")
 	}
-	if !strings.Contains(reqs[1].Command[2], "'--conversation' '11111111-1111-4111-8111-111111111111'") {
-		t.Errorf("second turn does not resume:\n%s", reqs[1].Command[2])
+	if i := slices.Index(reqs[1].Command, "--conversation"); i < 0 || !slices.Equal(reqs[1].Command[i+1:], []string{"11111111-1111-4111-8111-111111111111"}) {
+		t.Errorf("second turn does not resume: %q", reqs[1].Command)
 	}
 	if !got.Resumable || got.SessionID != "11111111-1111-4111-8111-111111111111" {
 		t.Errorf("conversation = %+v", got)

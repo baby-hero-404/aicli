@@ -35,21 +35,22 @@ Logins, model caches, routing settings, conversations and routed CLI sessions st
 
 Options: `PORT=N`, `IMAGE=NAME`, `ROUTING=FILE` (default `examples/go-server/routing.example.json`), and `ACCOUNT_STORE=DIR` to use an existing store such as `~/.aicli/v2/accounts`.
 
-### Static model list and current CLI limits
+### Model lists and current CLI limits
 
-No built-in CLI currently has a recorded way to prove its live model list, so the server needs a static list and classification rules via `-routing FILE` (JSON with `static_models` and `model_rules`, same shape as `cmd/aicli-run`). Without them every call returns `catalog_unavailable`.
+Codex 0.177.3 and `agy` 1.6.1 list the models of their login themselves. Claude Code needs a static list, and every CLI needs classification rules, both via `-routing FILE` (JSON with `static_models` and `model_rules`, same shape as `cmd/aicli-run`). Without them calls return `catalog_unavailable`.
 
 The sample file [routing.example.json](../go-server/routing.example.json) contains:
 
 - `claude` **2.1.348**: IDs taken from `cli/claude/claudemodels/testdata/signedout-2.1.348.jsonl`.
 - `codex` **0.177.3**: IDs taken from `cli/codex/codexmodels/testdata/signedout-0.177.3.jsonl`.
-- `agy` **1.6.1**: intentionally omitted (no recorded model list exists yet).
+- `agy` **1.6.1**: rules only; the models come from `agy models`. Effort is part of its model names, such as `-low` and `-high`.
 
 **The model list, canonical names, tiers and priorities in `routing.example.json` belong to this example only** — review and supply your own for a real deployment.
 
 With the current pinned image:
 
-- **Conversations** work on providers that have a model list in `ROUTING` (`claude` and `codex`).
+- **Conversations** and **jobs** work on `claude`, `codex` and `agy`.
+- **Effort** offers only **Auto**: no effort level of a real CLI has been measured yet. The demo offers all of them.
 - **Ask** (no-tools) works on **Claude** and **Codex**; `agy` 1.6.1 has no tool-free mode, and errors are returned as-is.
 
 ## The demo in detail

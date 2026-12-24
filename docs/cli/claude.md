@@ -102,6 +102,9 @@ on stateless one-shot runs.
   first turn's bytes arrive on `stdin`. Before running `claude_code_notools`
   without container isolation, verify on the exact pinned binary in a decoy
   workspace that project `.claude/` hooks, skills and `.mcp.json` cannot load.
+- A prompt that starts with `/` gets a line break in front when it goes over `stdin`:
+  `claude` 2.1.348 otherwise runs it as its own command, even with
+  `--disable-slash-commands`.
 - Both profiles read the subscription login file `.claude/.credentials.json` (recorded live on
   2.1.353). aicli does not support or verify API-key login for Claude in v0.4.
 

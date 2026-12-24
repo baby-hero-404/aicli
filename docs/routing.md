@@ -17,12 +17,14 @@ is behind the Go calls, the [terminal commands](#terminal), the [HTTP API](#http
 >   and effort it started with. Everything else needs `AllowUnverifiedJobs`. Moving one to
 >   another login is refused for lack of a record; moving it to another provider works, except after its
 >   login changed.
-> - Model lists: Codex 0.177.3 with a login file lists its own models. For every other CLI, version and API
+> - Model lists: Codex 0.177.3 and agy 1.6.1 with a login file list their own models. For every other CLI, version and API
 >   keys a host must supply [a static list](models.md#a-static-list). The rules that classify the models
 >   always come from the host. Without a list, or without rules, a call fails with `catalog_unavailable`.
 >
-> With a real login this client was run on Codex 0.177.3 only (2026-12-23): one `Ask`, one job and one
-> conversation of two messages.
+> With real logins this client was run on Claude Code 2.1.348, Codex 0.177.3 and agy 1.6.1 (2026-12-23):
+> prompts (not on agy), jobs, and conversations that were continued, given another model and moved to
+> another provider. Continuing one on Claude Code and agy worked, but is not yet in the records above. See
+> [the evidence](openspecs/aicli-v0.4/evidence.md#the-example-with-three-real-logins-2026-12-23).
 
 ## Set-up
 
