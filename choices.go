@@ -71,14 +71,14 @@ type ModelChoice struct {
 
 // choice is what a key says once it is opened.
 type choice struct {
-	User     string    `json:"u"`
-	Revision string    `json:"r"`
-	Until    time.Time `json:"t"`
-	Jobs     bool      `json:"j,omitempty"`
-	Kind     string    `json:"k"`
-	Provider string    `json:"p,omitempty"`
-	Model    string    `json:"m,omitempty"`
-	Value    string    `json:"v,omitempty"`
+	User     string            `json:"u"`
+	Revision string            `json:"r"`
+	Until    time.Time         `json:"t"`
+	Op       routing.Operation `json:"o"`
+	Kind     string            `json:"k"`
+	Provider string            `json:"p,omitempty"`
+	Model    string            `json:"m,omitempty"`
+	Value    string            `json:"v,omitempty"`
 }
 
 func choiceCipher(key []byte) (cipher.AEAD, error) {
@@ -98,21 +98,22 @@ func choiceCipher(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(block)
 }
 
-// ChoiceList returns the choices for a prompt (jobs false) or for jobs and conversations.
-func (c *Client) ChoiceList(ctx context.Context, jobs bool) (ChoiceList, error) {
-	who, err := c.caller(ctx)
+// ChoiceList returns the choices for one kind of call.
+func (c *Client) ChoiceList(ctx context.Context, op routing.Operation) (ChoiceList, error) {
+	v, err := c.view(ctx, nil)
+	if err != nil {
+		return ChoiceList{}, planError(ctx, err)
+	}
+	cat, err := c.catalog(v, op)
 	if err != nil {
 		return ChoiceList{}, err
 	}
-	cat, err := c.Catalog(ctx, jobs)
-	if err != nil {
-		return ChoiceList{}, err
-	}
+	who := v.who
 	until := c.cfg.Now().Add(ChoiceTTL)
 	out := ChoiceList{Revision: cat.Revision, ExpiresAt: until, Tiers: []Choice{}, Efforts: []Choice{}, Models: []Choice{}, Providers: []ProviderChoice{}, Fallbacks: []FallbackChoice{}}
 	seal := func(x choice) string {
-		x.User, x.Revision, x.Until, x.Jobs = who.subject.UserID, cat.Revision, until, jobs
-		b, _ := json.Marshal(x) // strings, a time and a bool always marshal
+		x.User, x.Revision, x.Until, x.Op = who.subject.UserID, cat.Revision, until, op
+		b, _ := json.Marshal(x) // strings and a time always marshal
 		return base64.RawURLEncoding.EncodeToString(c.keys.Seal(nil, nil, b, nil))
 	}
 	var tiers []model.Tier
@@ -179,9 +180,9 @@ func (c *Client) ChoiceList(ctx context.Context, jobs bool) (ChoiceList, error) 
 // forged, foreign, old, or made from lists that have changed.
 func (c *Client) openChoices(ctx context.Context, ch *choices) error {
 	expired := routing.Fail(routing.KindChoiceExpired, "the choices have changed; fetch them again")
-	who, err := c.caller(ctx)
+	v, err := c.view(ctx, nil)
 	if err != nil {
-		return err
+		return planError(ctx, err)
 	}
 	var opened []choice
 	for _, key := range ch.keys {
@@ -191,23 +192,21 @@ func (c *Client) openChoices(ctx context.Context, ch *choices) error {
 		}
 		plain, err := c.keys.Open(nil, nil, raw, nil)
 		var x choice
-		if err != nil || json.Unmarshal(plain, &x) != nil || x.User != who.subject.UserID || !c.cfg.Now().Before(x.Until) {
+		if err != nil || json.Unmarshal(plain, &x) != nil || x.User != v.who.subject.UserID || !c.cfg.Now().Before(x.Until) {
 			return expired
 		}
 		opened = append(opened, x)
 	}
 	for _, x := range opened {
-		if x.Jobs != opened[0].Jobs || x.Revision != opened[0].Revision {
+		if x.Op != opened[0].Op || x.Revision != opened[0].Revision {
 			return expired
 		}
 	}
-	cat, err := c.Catalog(ctx, opened[0].Jobs)
-	if err != nil {
-		return err
-	}
-	if cat.Revision != opened[0].Revision {
+	cat, err := c.catalog(v, opened[0].Op)
+	if err != nil || cat.Revision != opened[0].Revision {
 		return expired
 	}
+	ch.view = v
 	for _, x := range opened {
 		if err := x.apply(ch); err != nil {
 			return err

@@ -154,7 +154,7 @@ new accounts and the per-profile `Models` (the same map as `conversation.Config.
 
 | Route | Does |
 |---|---|
-| `GET /providers` | providers with their profiles, login methods, models and efforts |
+| `GET /providers` | providers with their display name, profiles, login methods, models and efforts; with `PTYLogin` also the hosts of the sign-in page (`signInHosts`), the only ones a page may link to from the terminal's output |
 | `GET /accounts` | accounts the caller may use or manage, the subject and the policy |
 | `POST /accounts` | create from imported files or an API key (`id` optional: `<vendor>-<8 hex>`) |
 | `PATCH /accounts/{id}` | label, priority, models, enabled, scope, groups, owner (admin) |
@@ -173,8 +173,12 @@ new accounts and the per-profile `Models` (the same map as `conversation.Config.
   request bodies (`MaxBodyBytes`, 1 MiB). Its answers and log records have
   [request IDs](conversation.md#request-ids) in the same way.
 - A browser login is two pieces: `POST /login/ticket` here, and a `capture/wsgorilla.Handler` the
-  host mounts with `OnComplete: api.CompleteLogin`, `Banner: api.LoginBanner` and the scope
-  `accountapi.TicketScope`. `examples/go-server` mounts both under `/api/pool/`.
+  host mounts with `Options: api.LoginSession`, `OnComplete: api.CompleteLogin`, `Banner: api.LoginBanner`
+  and the scope `accountapi.TicketScope`. `examples/go-server` mounts both under `/api/pool/`.
+- The server runs the login command, with the environment of the ticket's profile, and the terminal closes when
+  the login is saved. The page sends only what the user types: a one-time code, say. If the command ends without
+  a login, the terminal prints `accountapi.LoginFailed` and starts it again at the next line. Without `Options`
+  the terminal is a shell in which the user runs the command.
 - Give the terminal handler a `Logger` too. A login that fails gives one record, `login: failed`, with the
   `request_id`, the cause and the `stage`: `ticket` (its store), `seed`, `collect` (the shell), `validate` (no
   login in it, or no longer allowed), `store` or `acknowledge` (saved, but the client could not be told). A
@@ -259,7 +263,7 @@ on Linux with agy 1.6.1, claude 2.1.353 and codex 0.179.0 — mode `0600`, reada
 | --- | --- |
 | Codex CLI | The OS keyring if the CLI is set to use it; in file mode `auth.json` is plaintext. aicli reads the file. |
 | Claude Code | macOS: Keychain (encrypted). Linux, and macOS fallback: `.credentials.json`, mode `0600`. Windows: the user directory's access rights. aicli reads the file, so on macOS a keychain-only login has no file to import. |
-| Antigravity CLI | A login held in the OS store (for example Linux Secret Service) is protected by it. Where the keyring is unreachable (a container, a confined snap) agy falls back to the file `antigravity-oauth-token` (`antigravity-oauth-token-unified` for a login of agy 1.6.1), which aicli imports. |
+| Antigravity CLI | A login held in the OS store (for example Linux Secret Service) is protected by it. Where the keyring is unreachable (a container, a confined snap) agy falls back to the file `antigravity-oauth-token` (`antigravity-oauth-token-unified` for a login since agy 1.6.1), which aicli imports. |
 | aicli account store | The same as a login file: permissions only. Importing a login moves it out of a keyring and into this store, which lowers its protection. |
 
 Every copy of a login is another place to protect. Keep the store on an encrypted disk, keep

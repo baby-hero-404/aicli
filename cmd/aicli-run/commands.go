@@ -50,7 +50,7 @@ func commands() map[string]command {
 		"conversation create": {"--task KEY [--title TEXT] [choices]", createCommand},
 		"conversation send":   {"[choices] ID [PROMPT]", sendCommand},
 		"conversation switch": {"--provider NAME [choices] ID", switchCommand},
-		"models list":         {"[--jobs]", modelsCommand},
+		"models list":         {"[--for ask|jobs|chat]", modelsCommand},
 		"models refresh":      {"ACCOUNT", refreshCommand},
 		"policy show":         {"", showCommand((*aicli.Client).Policy)},
 		"policy set":          {"[--reset FIELD] [FIELD=VALUE ...]", setCommand((*aicli.Client).Policy, (*aicli.Client).UpdatePolicy)},
@@ -475,12 +475,12 @@ func (t *terminal) follow(ctx context.Context, h *aicli.Conversation, turnID str
 }
 
 func modelsCommand(fs *flag.FlagSet) func(context.Context, *terminal) error {
-	jobs := fs.Bool("jobs", false, "what jobs and conversations can use, instead of ask")
+	op := fs.String("for", string(routing.OpAsk), "the kind of call: ask, jobs or chat")
 	return func(ctx context.Context, t *terminal) error {
 		if err := t.only(0, "unexpected argument"); err != nil {
 			return err
 		}
-		cat, err := t.client.Catalog(ctx, *jobs)
+		cat, err := t.client.Catalog(ctx, routing.Operation(*op))
 		if err != nil {
 			return err
 		}

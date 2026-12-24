@@ -100,7 +100,8 @@ write-only: no response contains a file content or key.
 
 - S7.1 `GET /providers` → per provider: profiles, label, `methods {pty, import, apiKey}`
   (pty: `Config.PTYLogin` and the profile has credential files; import: has credential files;
-  apiKey: has credential env), credential file paths, models (from `Config.Models`), efforts.
+  apiKey: has credential env), credential file paths, models (from `Config.Models`), efforts, and
+  with pty `signInHosts` (from the profile; empty without pty).
 - S7.2 `GET /accounts` → `{items, subject:{userId,isAdmin,groups}, policy:{allowUserPublish}}`.
   Items: every account the subject manages (full view) plus those it can use (summary: no owner,
   no models, no revision). Corrupt records only for admins. `state` is one of

@@ -19,6 +19,7 @@ import (
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/discovery"
 	cachemem "github.com/baby-hero-404/aicli/discovery/memstore"
+	"github.com/baby-hero-404/aicli/internal/pintest"
 	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -32,9 +33,10 @@ const (
 	markOutput  = "MARKOUTPUT"
 	markSession = "deadbeef-0000-4000-8000-000000000001"
 
-	claudeVersion = "2.1.348" // the version that claude_code_notools is pinned to
-	claudeLogin   = ".claude/.credentials.json"
+	claudeLogin = ".claude/.credentials.json"
 )
+
+var claudeVersion = pintest.Version("claude_code_notools")
 
 // realRunner is the runner of a host; only the sandbox, the model list and the records are made up.
 type realRunner struct {

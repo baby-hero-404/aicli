@@ -157,3 +157,20 @@ See the [spec set](openspecs/prompt-routing/proposal.md).
   include it. `@aicli/ui` has `ApiError.attempts` and `TurnView.requestId`.
 - **Tokens of a resumed Codex turn** in a conversation are those of the turn, not of the whole session. A conversation
   that was started before the upgrade has no count for its next Codex turn. Stored events are not changed.
+- **`toolchain.ToolSpec.Manifest`** is a `toolchain.Manifest` instead of a bool: `URL` (with `{arch}`),
+  `DownloadPrefix` and `File`. Only a `ToolSpec` of your own with `Manifest: true` must change. The constant
+  `toolchain.DefaultManifestBase` and the field `Installer.ManifestBase` are gone; the address is in the spec.
+- **`aicli.BuiltinProviders()`** is new: every CLI that aicli ships, for `aicli.Config.Providers`.
+- **`GET /providers`** of `accountapi` returns the CLI's display name as `label` (`Claude Code`, not `claude`), and adds
+  `signInHosts`. In `@aicli/ui`, `readLoginOutput` takes those hosts as its second argument, and
+  `onStartLogin` of `AccountManager` also gets the `provider`.
+- **The server runs the login command.** Set `Options: api.LoginSession` on the `wsgorilla.Handler`: the ticket's profile
+  then decides the command and its environment, and the terminal closes when the login is saved. A page that typed the
+  command itself must stop doing so. When the command fails the terminal prints `accountapi.LoginFailed` and waits for
+  a line (`RETRY_LOGIN` in `@aicli/ui`). Without `Options` it is a shell, as before. `capture.RunOptions` has `Profile`
+  and `Command` for it, and the text of `LoginBanner` changed.
+- **`profile.Profile.Role`** is new: `profile.RoleAgent` or `profile.RoleText`. The name of a profile no longer says
+  what it is for. All built-in profiles have a role.
+- **`routing.Operation`** is new: `OpAsk`, `OpJob` and `OpChat`, with what each needs from a CLI.
+  `Client.ChoiceList` takes one, `GET /models` also accepts `for=chat`, and `aicli-run models list` has `--for`. Ask for
+  the choices of a conversation with `chat`: some models can do a job and not continue a session.

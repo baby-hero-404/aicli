@@ -1,0 +1,42 @@
+: ok
+
+id: 1
+event: user.message
+data: {"seq":1,"turnId":"turn-1","time":"2026-01-02T03:04:05Z","kind":"user.message","text":"Run the tests","meta":{"request_id":"req-1"}}
+
+id: 2
+event: turn.started
+data: {"seq":2,"turnId":"turn-1","time":"2026-01-02T03:04:06Z","kind":"turn.started"}
+
+id: 3
+event: assistant.text
+data: {"seq":3,"turnId":"turn-1","time":"2026-01-02T03:04:07Z","kind":"assistant.text","text":"I will run them.\nOne moment — đợi chút."}
+
+id: 4
+event: tool.use
+data: {"seq":4,"turnId":"turn-1","time":"2026-01-02T03:04:08Z","kind":"tool.use","tool":{"name":"Bash","summary":"go test ./..."}}
+
+id: 5
+event: tool.result
+data: {"seq":5,"turnId":"turn-1","time":"2026-01-02T03:04:09Z","kind":"tool.result","tool":{"name":"Bash","summary":"exit 1","isError":true,"denied":true}}
+
+id: 6
+event: turn.completed
+data: {"seq":6,"turnId":"turn-1","time":"2026-01-02T03:04:10Z","kind":"turn.completed","meta":{"effort":"xhigh","input_tokens":"100","model":"vendor/big","output_tokens":"20","provider":"codex","raw_model":"big-2","reported_model":"big-2-0101","tier":"high","total_tokens":"120"}}
+
+id: 7
+event: user.message
+data: {"seq":7,"turnId":"turn-2","time":"2026-01-02T03:04:11Z","kind":"user.message","text":"Again"}
+
+id: 8
+event: turn.failed
+data: {"seq":8,"turnId":"turn-2","time":"2026-01-02T03:04:12Z","kind":"turn.failed","meta":{"failure":"quota_exhausted","reason":"the quota is used up","retry_after_seconds":"90"}}
+
+id: 9
+event: user.message
+data: {"seq":9,"turnId":"turn-3","time":"2026-01-02T03:04:13Z","kind":"user.message","text":"Stop"}
+
+id: 10
+event: turn.cancelled
+data: {"seq":10,"turnId":"turn-3","time":"2026-01-02T03:04:14Z","kind":"turn.cancelled"}
+

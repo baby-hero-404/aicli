@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,11 +15,13 @@ import (
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/account/accountmock"
 	"github.com/baby-hero-404/aicli/cli"
+	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/conversation"
 	convmem "github.com/baby-hero-404/aicli/conversation/memstore"
 	"github.com/baby-hero-404/aicli/discovery"
 	cachemem "github.com/baby-hero-404/aicli/discovery/memstore"
 	"github.com/baby-hero-404/aicli/model"
+	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/routing"
 	policymem "github.com/baby-hero-404/aicli/routing/memstore"
 	"github.com/baby-hero-404/aicli/run"
@@ -80,7 +81,7 @@ func (r *Runner) ListModels(_ context.Context, req run.ModelsRequest) (*run.Mode
 
 // Evidence implements aicli.Runner: everything is recorded, except that sessions go to other logins.
 func (*Runner) Evidence(ref, _ string) cli.Evidence {
-	if strings.HasSuffix(ref, "_notools") {
+	if p, _ := profileset.Lookup(ref); p.Role == profile.RoleText {
 		return cli.Evidence{Text: true, Schema: true}
 	}
 	return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true, ResumeEffort: true}

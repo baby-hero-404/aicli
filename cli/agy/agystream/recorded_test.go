@@ -16,6 +16,7 @@ func TestRecordedRuns(t *testing.T) {
 	}{
 		{"agy-1.6.1-success.jsonl", stream.KindTurnCompleted},
 		{"agy-1.6.1-auth.jsonl", stream.KindTurnFailed},
+		{"agy-1.6.3-resumed.jsonl", stream.KindTurnCompleted},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {

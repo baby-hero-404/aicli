@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"55555555-5555-4555-8555-000000000180"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll run the command and report its output.","phase":"commentary"}}
+{"type":"item.started","item":{"id":"item_1","type":"tool_call","tool":"exec"}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/bash -lc 'echo 7'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/bash -lc 'echo 7'","aggregated_output":"7\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"exec"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"{\"number\":7}","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":21516,"cached_input_tokens":10717,"cache_write_input_tokens":0,"output_tokens":66,"reasoning_output_tokens":0}}

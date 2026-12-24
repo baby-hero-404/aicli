@@ -31,41 +31,57 @@ type Use struct {
 // when the lease could not be released. Either way the account becomes Uncertain, unless its login
 // was replaced meanwhile (ErrLeaseLost).
 func UseLease(ctx context.Context, s Store, runner any, lease *Lease, log *slog.Logger, fn func(ctx context.Context) Use) (err error) {
-	id, rev := lease.Account.ID, lease.Account.Revision
 	use := Use{Outcome: Outcome{Uncertain: true}} // if fn panics
 	defer func() {
-		bg, stop := context.WithTimeout(context.WithoutCancel(ctx), bookkeepingTimeout)
-		defer stop()
-		saveErr := err
-		rerr := s.Release(bg, id, lease.ID, rev, "", use.Outcome)
-		if rerr != nil {
-			err = errors.Join(err, fmt.Errorf("account: release lease: %w", rerr))
-		}
-		logState(ctx, log, ending{lease: lease, outcome: use.Outcome, updated: len(use.UpdatedFiles) > 0, saveErr: saveErr, relErr: rerr})
-		if len(use.UpdatedFiles) > 0 && !use.Outcome.Uncertain {
-			discard(bg, s, runner, lease, log, err == nil)
-		}
+		saveErr, relErr := finish(ctx, s, runner, log, ending{lease: lease, outcome: use.Outcome, files: use.UpdatedFiles, running: use.Outcome.Uncertain})
+		err = errors.Join(saveErr, relErr)
 	}()
 	use = fn(ctx)
-	if len(use.UpdatedFiles) == 0 {
-		return nil
-	}
-	creds := lease.Creds.Clone()
-	if creds.Files == nil {
-		creds.Files = map[string][]byte{}
-	}
-	for name, content := range use.UpdatedFiles {
-		creds.Files[name] = []byte(content)
-	}
-	bg, stop := context.WithTimeout(context.WithoutCancel(ctx), bookkeepingTimeout)
-	defer stop()
-	next, err := s.SaveCredentials(bg, id, lease.ID, rev, creds)
-	if err != nil {
-		use.Outcome.Success, use.Outcome.CredentialWriteBackFailed = false, true
-		return fmt.Errorf("%w: %w", ErrCredentialWriteBack, err)
-	}
-	rev = next
 	return nil
+}
+
+// finish ends a lease after its CLI ran: it stores the login files that the CLI rewrote, releases the
+// lease with the outcome, tells the log, and lets the runtime delete what it kept. It does so even when ctx
+// has ended, because the token that a rewritten file replaces may be spent. saveErr wraps
+// ErrCredentialWriteBack.
+func finish(ctx context.Context, s Store, runner any, log *slog.Logger, e ending) (saveErr, relErr error) {
+	// Each step has its own time, so a slow store cannot use up that of the release.
+	step := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), bookkeepingTimeout)
+	}
+	id, rev := e.lease.Account.ID, e.lease.Account.Revision
+	// After a lost lease the store still decides: it takes the files only if nobody else can have
+	// been given the login since, and they are what a recovery needs.
+	if len(e.files) > 0 && (!e.lost || len(e.lease.Creds.Files) > 0) {
+		creds := e.lease.Creds.Clone()
+		if creds.Files == nil {
+			creds.Files = map[string][]byte{}
+		}
+		for name, content := range e.files {
+			creds.Files[name] = []byte(content)
+		}
+		bg, stop := step()
+		next, err := s.SaveCredentials(bg, id, e.lease.ID, rev, creds)
+		stop()
+		if err != nil {
+			e.outcome.Success, e.outcome.CredentialWriteBackFailed = false, true
+			saveErr = fmt.Errorf("%w: %w", ErrCredentialWriteBack, err)
+		} else {
+			rev = next
+		}
+	}
+	e.outcome.FilesStored = saveErr == nil && !e.running
+	bg, stop := step()
+	defer stop()
+	if err := s.Release(bg, id, e.lease.ID, rev, e.model, e.outcome); err != nil {
+		relErr = fmt.Errorf("account: release lease: %w", err)
+	}
+	e.saveErr, e.relErr = saveErr, relErr
+	logState(ctx, log, e)
+	if len(e.files) > 0 && !e.running {
+		discard(bg, s, runner, e.lease, log, saveErr == nil && relErr == nil)
+	}
+	return saveErr, relErr
 }
 
 // discard deletes the login files that the runtime kept for a lease whose process has ended. settled

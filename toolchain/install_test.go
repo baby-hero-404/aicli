@@ -2,7 +2,10 @@ package toolchain
 
 import (
 	"context"
+	"crypto/sha512"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -132,16 +135,84 @@ func TestInstallFailures(t *testing.T) {
 	}
 }
 
-func TestInstallAgyUsesManifestScript(t *testing.T) {
+func TestInstallFromAManifestUsesTheSpec(t *testing.T) {
 	f := &fakeContainer{writeBinary: true, versionOut: "1.4.10"}
 	in, _ := installer(t, f)
-	in.ManifestBase = "https://example.invalid/manifests"
 	if _, err := in.Install(context.Background(), "agy", "1.4.10"); err != nil {
 		t.Fatal(err)
 	}
-	inst := f.reqs[0]
-	if inst.Env["MANIFEST_BASE"] != "https://example.invalid/manifests" || !strings.Contains(inst.Command[2], "sha512sum -c") || !strings.Contains(inst.Command[2], "$DOWNLOAD_PREFIX") {
-		t.Errorf("agy install = %v\n%s", inst.Env, inst.Command[2])
+	env := f.reqs[0].Env
+	if env["MANIFEST_URL"] != testManifest.URL || env["DOWNLOAD_PREFIX"] != testManifest.DownloadPrefix || env["ARCHIVE_FILE"] != testManifest.File || env["BINARY"] != "agy" {
+		t.Errorf("env = %v", env)
+	}
+}
+
+// The script itself, with a curl that serves files and notes what it was asked for.
+func TestManifestScript(t *testing.T) {
+	for _, tool := range []string{"bash", "node", "sha512sum", "tar"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	const prefix = "https://files.example/mycli/"
+	tests := []struct {
+		name, url, version string
+		badSum             bool
+		want               string // in the error output; empty: installed
+	}{
+		{"installs", prefix + "1.2.3/mycli.tgz", "1.2.3", false, ""},
+		{"another place", "https://evil.example/mycli.tgz", "1.2.3", false, "unexpected download location"},
+		{"out of the place", prefix + "../other/mycli.tgz", "1.2.3", false, "unexpected download location"},
+		{"out of the place, encoded", prefix + "%2E%2e/other/mycli.tgz", "1.2.3", false, "unexpected download location"},
+		{"wrong checksum", prefix + "1.2.3/mycli.tgz", "1.2.3", true, "did NOT match"},
+		{"not the newest version", prefix + "1.2.3/mycli.tgz", "1.2.2", false, "offers 1.2.3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, dest := t.TempDir(), t.TempDir()
+			write := func(name, text string, mode os.FileMode) {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("mycli-bin", "#!/bin/sh\necho 1.2.3\n", 0o644)
+			if out, err := exec.Command("tar", "-czf", filepath.Join(dir, "archive"), "-C", dir, "mycli-bin").CombinedOutput(); err != nil {
+				t.Fatalf("tar: %v %s", err, out)
+			}
+			archive, err := os.ReadFile(filepath.Join(dir, "archive"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.badSum {
+				archive = append(archive, 'x')
+			}
+			write("manifest", fmt.Sprintf(`{"version":"1.2.3","url":%q,"sha512":"%x"}`, tt.url, sha512.Sum512(archive)), 0o600)
+			write("curl", `#!/bin/sh
+out=; for a; do [ "$prev" = -o ] && out=$a; prev=$a; done
+echo "$a" >> "$FAKE/asked"
+case "$a" in https://releases.example/linux_amd64.json|https://releases.example/linux_arm64.json) cat "$FAKE/manifest" ;; *) cp "$FAKE/archive" "$out" ;; esac
+`, 0o755)
+			cmd := exec.Command("bash", "-c", manifestScript)
+			cmd.Env = []string{
+				"PATH=" + dir + ":" + os.Getenv("PATH"), "FAKE=" + dir, "TMPDIR=" + t.TempDir(), "MODE=install", "VERSION=" + tt.version, "DEST=" + dest,
+				"BINARY=mycli", "MANIFEST_URL=https://releases.example/linux_{arch}.json", "DOWNLOAD_PREFIX=" + prefix, "ARCHIVE_FILE=mycli-bin",
+			}
+			out, err := cmd.CombinedOutput()
+			_, statErr := os.Stat(filepath.Join(dest, "bin", "mycli"))
+			if tt.want == "" {
+				if err != nil || statErr != nil {
+					t.Fatalf("%v, %v\n%s", err, statErr, out)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(string(out), tt.want) || statErr == nil {
+				t.Errorf("err = %v, installed = %v, output:\n%s", err, statErr == nil, out)
+			}
+			asked, _ := os.ReadFile(filepath.Join(dir, "asked"))
+			if n := strings.Count(string(asked), "\n"); !tt.badSum && n != 1 {
+				t.Errorf("asked for %d addresses, want the manifest alone:\n%s", n, asked)
+			}
+		})
 	}
 }
 

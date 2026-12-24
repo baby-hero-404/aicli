@@ -1,4 +1,4 @@
-import { plainTerminalText, readLoginOutput } from "@aicli/ui/client";
+import { plainTerminalText, readLoginOutput, RETRY_LOGIN, type Provider } from "@aicli/ui/client";
 import { useEffect, useRef, useState } from "react";
 
 interface LoginModalProps {
@@ -8,23 +8,12 @@ interface LoginModalProps {
    * A ticket the account API already issued (AccountManager's onStartLogin): the session then
    * runs for that profile and stores the login in the account store.
    */
-  preset: { ticket: string; profile: string; accountId: string };
+  preset: { ticket: string; accountId: string; provider: Provider };
 }
 
 type SessionState = "connecting" | "open" | "done" | "error";
 
-const CLIS: Record<string, { name: string; command: string }> = {
-  openai_codex: { name: "Codex", command: "codex login --device-auth" },
-  claude_code: { name: "Claude Code", command: "claude auth login" },
-  antigravity: { name: "Antigravity", command: "agy login --no-browser" },
-};
-
-const FAILED = "[login failed]";
 const MAX_OUTPUT = 64_000;
-
-// Leaving the shell saves the login, so it happens only when the command succeeded. The marker is written
-// in two parts: the terminal echoes this line, and the echo must not look like a failure.
-const run = (command: string) => `${command} && exit || printf '\\n[login %s]\\n' failed\r`;
 
 /** Counts down the life of a one-time code. Give it the code as key, so that a new one starts over. */
 function TimeLeft({ minutes }: { minutes: number }) {
@@ -43,8 +32,7 @@ function TimeLeft({ minutes }: { minutes: number }) {
 }
 
 export function LoginModal({ onClose, onSaved, preset }: LoginModalProps) {
-  const { profile, ticket } = preset;
-  const cli = CLIS[profile];
+  const { ticket, provider } = preset;
   const dialog = useRef<HTMLDialogElement>(null);
   const [status, setStatus] = useState<SessionState>("connecting");
   const [output, setOutput] = useState("");
@@ -89,7 +77,6 @@ export function LoginModal({ onClose, onSaved, preset }: LoginModalProps) {
       ws.onopen = () => {
         setStatus("open");
         ws?.send("\x00RESIZE:100:28");
-        if (cli) ws?.send(run(cli.command));
       };
       ws.onmessage = (evt) => {
         let frame: { type: string; data?: string; message?: string; requestId?: string };
@@ -119,29 +106,29 @@ export function LoginModal({ onClose, onSaved, preset }: LoginModalProps) {
       ws?.close();
       wsRef.current = null;
     };
-  }, [ticket, cli]);
+  }, [ticket]);
 
   function sendRaw(data: string) {
     if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(data);
   }
 
   const text = plainTerminalText(output);
-  const prompt = readLoginOutput(output);
-  const failed = status === "open" && text.includes(FAILED);
+  const prompt = readLoginOutput(output, provider.signInHosts);
+  const failed = status === "open" && !!prompt.failed;
 
   function retry() {
     setOutput("");
     setCode("");
     setCodeSent(false);
     setCopied(false);
-    if (cli) sendRaw(run(cli.command));
+    sendRaw(RETRY_LOGIN);
   }
 
   return (
     <dialog ref={dialog} className="login-modal" aria-labelledby="login-title" onCancel={onClose}>
       <div className="login-header">
         <div>
-          <h2 id="login-title">Sign in{cli ? ` to ${cli.name}` : ""}</h2>
+          <h2 id="login-title">Sign in to {provider.label}</h2>
           <p>Account {preset.accountId}</p>
         </div>
         <button type="button" className="login-close" onClick={onClose} aria-label="Close">
@@ -165,7 +152,7 @@ export function LoginModal({ onClose, onSaved, preset }: LoginModalProps) {
           Login saved. <button type="button" onClick={onClose}>Close</button>
         </p>
       )}
-      {(status === "connecting" || (status === "open" && !failed && cli && !prompt.url)) && <p role="status">Preparing the sign-in link…</p>}
+      {(status === "connecting" || (status === "open" && !failed && !prompt.url)) && <p role="status">Preparing the sign-in link…</p>}
 
       {status === "open" && !failed && prompt.url && (
         <ol className="login-steps">
@@ -185,7 +172,7 @@ export function LoginModal({ onClose, onSaved, preset }: LoginModalProps) {
             <a className="login-link" href={prompt.url} target="_blank" rel="noopener noreferrer">
               Open the sign-in page
             </a>
-            {prompt.code && <p>Sign in there and enter the code. If the page refuses it, allow device code sign-in in the security settings of your ChatGPT account.</p>}
+            {prompt.code && <p>Sign in there and enter the code. If the page refuses it, allow device code sign-in in the security settings of your account.</p>}
           </li>
           {prompt.wantsCode ? (
             <li>
@@ -212,7 +199,7 @@ export function LoginModal({ onClose, onSaved, preset }: LoginModalProps) {
         </ol>
       )}
 
-      <details className="login-shell" open={!cli || undefined}>
+      <details className="login-shell">
         <summary>Terminal</summary>
         <pre ref={outputRef} aria-label="Login terminal" className="login-terminal" tabIndex={0}>
           {text}
@@ -238,9 +225,6 @@ export function LoginModal({ onClose, onSaved, preset }: LoginModalProps) {
           </button>
           <button type="button" disabled={status !== "open"} onClick={() => sendRaw("\x03")}>
             Ctrl+C
-          </button>
-          <button type="button" disabled={status !== "open"} onClick={() => sendRaw("exit\r")}>
-            Save &amp; exit
           </button>
         </form>
       </details>

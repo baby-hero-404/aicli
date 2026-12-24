@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
 )
@@ -66,7 +67,7 @@ func Verify(ctx context.Context, opts Options) (*Report, error) {
 	if !ok {
 		return nil, fmt.Errorf("notoolstest: unknown profile %q", opts.Profile)
 	}
-	if !strings.HasSuffix(opts.Profile, "_notools") {
+	if p.Role != profile.RoleText {
 		return nil, fmt.Errorf("notoolstest: %q is not a *_notools profile", opts.Profile)
 	}
 	if opts.Runner == nil {

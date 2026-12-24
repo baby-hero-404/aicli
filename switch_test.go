@@ -805,7 +805,7 @@ func TestChoices(t *testing.T) {
 	c := newChat(t, func(cfg *Config, _ *chat) { cfg.AllowUnverifiedJobs = true })
 	c.perms.Providers[0].RawEfforts = map[string][]string{"brook": {"ultra"}}
 	c.perms.ForbidTierFallback = true
-	list, err := c.client.ChoiceList(t.Context(), false)
+	list, err := c.client.ChoiceList(t.Context(), routing.OpAsk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -867,13 +867,13 @@ func TestChoices(t *testing.T) {
 	}
 	c.now = c.now.Add(time.Second)
 	expired("too old")
-	list, _ = c.client.ChoiceList(t.Context(), false)
+	list, _ = c.client.ChoiceList(t.Context(), routing.OpAsk)
 	atlas = find(list.Models, "atlas")
 	if _, err := c.client.UpdatePreferences(t.Context(), routing.Patch{Set: routing.Settings{Provider: ptr("claude")}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	expired("a changed preference")
-	list, _ = c.client.ChoiceList(t.Context(), false)
+	list, _ = c.client.ChoiceList(t.Context(), routing.OpAsk)
 	atlas = find(list.Models, "atlas")
 	c.runner.models["x"] = c.runner.models["x"][:2]
 	c.refresh()
@@ -1035,7 +1035,7 @@ func TestProfileExcludesFallback(t *testing.T) {
 func TestChoiceKeysFollowAccountRestrictions(t *testing.T) {
 	t.Parallel()
 	c := newChat(t, nil)
-	before, err := c.client.Catalog(t.Context(), false)
+	before, err := c.client.Catalog(t.Context(), routing.OpAsk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1047,7 +1047,7 @@ func TestChoiceKeysFollowAccountRestrictions(t *testing.T) {
 	if _, err := c.accounts().Put(t.Context(), a, nil, account.PutUpdate); err != nil {
 		t.Fatal(err)
 	}
-	after, err := c.client.Catalog(t.Context(), false)
+	after, err := c.client.Catalog(t.Context(), routing.OpAsk)
 	if err != nil || after.Revision == before.Revision {
 		t.Errorf("revision %q stayed, %v", after.Revision, err)
 	}

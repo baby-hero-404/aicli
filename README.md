@@ -141,6 +141,8 @@ aicli does not decide what toolchains your agents need. `docker/base/Dockerfile`
 
 `make verify` runs everything: gofmt, `go vet`, the Go tests with `-race`, and the `web/` checks (typecheck, eslint, vitest, build, publint, attw). `web/` uses pnpm with a committed lockfile, exact versions, a 7-day minimum release age and no dependency build scripts; see `web/pnpm-workspace.yaml`.
 
+The JSON between server and page is checked on both sides with the files in `transport/testdata/contract`. After an intended change run `AICLI_UPDATE_CONTRACT=1 go test ./transport/...`, then `make web-verify`: it names every field that the TypeScript types lack.
+
 ## Docker integration tests
 
 ```bash

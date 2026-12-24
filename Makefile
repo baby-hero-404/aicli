@@ -67,7 +67,7 @@ example-build: tools web-example ## Build the Go server, UI and all three CLI co
 #              return to Chat. It uses your logins and spends their quota. Everything is kept in
 #              $(TRY_DIR), so the logins are still there next time; `make try-clean` deletes it.
 #              With the current pinned image: conversations run on providers listed in ROUTING
-#              (claude 2.1.348, codex 0.177.3; agy 1.6.1 has no recorded list yet); Ask supports
+#              (claude 2.1.357, codex 0.180.0, agy 1.6.3); Ask supports
 #              Claude and Codex (agy has no tool-free mode).
 # Options: PORT=N; for `make try` also IMAGE=NAME (default: built from docker/base on first use),
 # ACCOUNT_STORE=DIR (for example ~/.aicli/v2/accounts, the accounts of aicli-auth) and
@@ -89,7 +89,7 @@ try: try-image example-build ## Example UI with real CLIs via aicli.Client (need
 	@install -d -m 700 $(TRY_DIR)
 	@echo "Open http://127.0.0.1:$(PORT)  (logins: $(ACCOUNT_STORE), routing: $(ROUTING))"
 	./bin/aicli-example -web -addr 127.0.0.1:$(PORT) -data $(TRY_DIR)/data -account-store $(ACCOUNT_STORE) \
-		-image '$(IMAGE)' -routing '$(ROUTING)' -profiles claude_code,openai_codex,antigravity
+		-image '$(IMAGE)' -routing '$(ROUTING)'
 
 try-image: ## Build the image `make try` uses, unless it is there
 	@docker info >/dev/null 2>&1 || { echo "Docker is not running, or you may not use it."; exit 1; }

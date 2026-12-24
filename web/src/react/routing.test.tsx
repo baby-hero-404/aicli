@@ -371,6 +371,7 @@ describe("routed conversations", () => {
     await waitFor(() => expect(onSelect).toHaveBeenCalledWith("c-new"));
     expect(server.calls.find((c) => c.method === "POST")?.body).toEqual({ task: "repo", selection: { tier: "1:high" } });
     expect(server.callsTo("/profiles")).toHaveLength(0);
+    expect(server.callsTo("/models")[0]?.url).toBe("/api/models?for=chat"); // not every model that does a job can continue
     expect(screen.getAllByText("My project").length).toBeGreaterThan(0);
   });
 
@@ -387,6 +388,7 @@ describe("routed conversations", () => {
     await user.click(button("Send"));
     await waitFor(() => expect(server.callsTo("/messages")).toHaveLength(1));
     expect(server.callsTo("/messages")[0]?.body).toMatchObject({ message: "go", selection: { provider: "1:codex", model: "1:atlas" } });
+    expect(server.callsTo("/models")[0]?.url).toBe("/api/models?for=chat"); // not every model that does a job can continue
     // The choice was for that message: the next one is on Auto again.
     await waitFor(() => expect(select("Model").value).toBe(""));
   });

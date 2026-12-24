@@ -158,8 +158,7 @@ var authPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)invalid api key`),
 	regexp.MustCompile(`(?i)failed to authenticate`),
 	regexp.MustCompile(`(?i)(oauth )?(access )?token (has been |was )?revoked`),
-	// "claude auth status" exits 0 regardless of login state and reports it via this JSON
-	// field instead — verified against the real binary.
+	// "claude auth status" reports the login in this JSON field (recorded on 2.1.348 and 2.1.357).
 	regexp.MustCompile(`(?i)"loggedIn"\s*:\s*false`),
 }
 
@@ -183,15 +182,17 @@ func (Adapter) Tool() toolchain.ToolSpec {
 	}
 }
 
-// Evidence implements cli.Evidencer: the runs of 2026-12-19, 2026-12-20 and 2026-12-23 (docs/agents.md,
+// Evidence implements cli.Evidencer: the runs of 2026-12-19 to 2026-12-24 (docs/agents.md,
 // docs/openspecs/aicli-v0.4/tasks.md and evidence.md), all with a file login. The text profile runs on the version it is
 // pinned to alone, whatever else is recorded here.
 func (Adapter) Evidence(profileRef, version string) cli.Evidence {
 	switch {
-	case profileRef == "claude_code_notools" && (version == "2.1.348" || version == "2.1.353"):
+	case profileRef == "claude_code_notools" && (version == "2.1.348" || version == "2.1.353" || version == "2.1.357"):
 		return cli.Evidence{Text: true}
 	case profileRef == "claude_code" && (version == "2.1.348" || version == "2.1.353"):
 		return cli.Evidence{Agent: true, Stream: true, Schema: true}
+	case profileRef == "claude_code" && version == "2.1.357":
+		return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}
 	}
 	return cli.Evidence{}
 }

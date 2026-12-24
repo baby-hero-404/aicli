@@ -58,18 +58,20 @@ func TestReadCredentials(t *testing.T) {
 func TestClone_IsIndependent(t *testing.T) {
 	p := Profile{
 		Args: []string{"a"}, StreamArgs: []string{"a"}, SessionArgs: []string{"a"}, StateDirs: []string{"a"},
-		CredentialFiles: []string{"a"}, CredentialEnv: []string{"a"}, LoginCommand: []string{"a"}, RemoteLoginCommand: []string{"a"},
-		StateEnv: map[string]string{"K": "a"}, CredentialAliases: map[string]string{"K": "a"},
+		CredentialFiles: []string{"a"}, CredentialEnv: []string{"a"}, LoginCommand: []string{"a"}, RemoteLoginCommand: []string{"a"}, SignInHosts: []string{"a"},
+		StateEnv: map[string]string{"K": "a"}, CredentialAliases: map[string]string{"K": "a"}, CredentialMarkers: map[string]string{"K": "a"},
 	}
 	c := p.Clone()
-	for _, s := range [][]string{c.Args, c.StreamArgs, c.SessionArgs, c.StateDirs, c.CredentialFiles, c.CredentialEnv, c.LoginCommand, c.RemoteLoginCommand} {
+	for _, s := range [][]string{c.Args, c.StreamArgs, c.SessionArgs, c.StateDirs, c.CredentialFiles, c.CredentialEnv, c.LoginCommand, c.RemoteLoginCommand, c.SignInHosts} {
 		s[0] = "changed"
 	}
 	c.StateEnv["K"] = "changed"
 	c.CredentialAliases["K"] = "changed"
+	c.CredentialMarkers["K"] = "changed"
 	for name, s := range map[string][]string{
 		"Args": p.Args, "StreamArgs": p.StreamArgs, "SessionArgs": p.SessionArgs, "StateDirs": p.StateDirs,
 		"CredentialFiles": p.CredentialFiles, "CredentialEnv": p.CredentialEnv, "LoginCommand": p.LoginCommand, "RemoteLoginCommand": p.RemoteLoginCommand,
+		"SignInHosts": p.SignInHosts,
 	} {
 		if s[0] != "a" {
 			t.Errorf("%s is shared with the clone", name)
@@ -80,5 +82,8 @@ func TestClone_IsIndependent(t *testing.T) {
 	}
 	if p.CredentialAliases["K"] != "a" {
 		t.Error("CredentialAliases is shared with the clone")
+	}
+	if p.CredentialMarkers["K"] != "a" {
+		t.Error("CredentialMarkers is shared with the clone")
 	}
 }

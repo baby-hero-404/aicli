@@ -19,6 +19,7 @@ import (
 	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/discovery"
 	modelstore "github.com/baby-hero-404/aicli/discovery/filestore"
+	"github.com/baby-hero-404/aicli/internal/pintest"
 	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
@@ -159,13 +160,13 @@ func TestRoutingExampleJSONValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discovery.New: %v", err)
 	}
-	// Ensure exact versions match docker/base/Dockerfile. agy lists the models of its login itself.
+	// A static list is for one exact version: that of the image, which the profiles are pinned to. agy lists the models of its login itself.
 	versions := map[string]string{}
 	for _, s := range rf.StaticModels {
 		versions[s.CLI] = s.Version
 	}
-	if _, agy := versions["agy"]; agy || versions["claude"] != "2.1.348" || versions["codex"] != "0.177.3" {
-		t.Errorf("static versions = %v, want claude=2.1.348 codex=0.177.3 and no agy", versions)
+	if _, agy := versions["agy"]; agy || versions["claude"] != pintest.Version("claude_code_notools") || versions["codex"] != pintest.Version("openai_codex_notools") {
+		t.Errorf("static versions = %v, want those the text profiles are pinned to and no agy", versions)
 	}
 	// The effort is part of the names that agy lists, so it decides the tier.
 	for _, family := range []string{"gemini-helium", "gemini-4-hydrogen"} {
@@ -176,7 +177,7 @@ func TestRoutingExampleJSONValid(t *testing.T) {
 		}
 	}
 	// "high" takes the first one, and Fable needs usage credits that a login may not have.
-	opus, _ := rules.Classify("claude", "claude-opus-5-5")
+	opus, _ := rules.Classify("claude", "claude-opus-5-6")
 	if fable, _ := rules.Classify("claude", "claude-fable-5-2"); opus.Priority >= fable.Priority {
 		t.Errorf("opus has priority %d and fable %d, want opus first", opus.Priority, fable.Priority)
 	}
@@ -653,11 +654,11 @@ func TestClientPersistsConversationsAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Fake runtime answering --version for claude 2.1.348 so discovery serves static_models from filestore.
+	// Fake runtime answering --version for the pinned claude so discovery serves static_models from filestore.
 	rt := &sandboxmock.Runtime{
 		Results: []*sandbox.CommandResult{
-			{Stdout: "2.1.348 (Claude Code)\n"},
-			{Stdout: "2.1.348 (Claude Code)\n"},
+			{Stdout: pintest.Version("claude_code_notools") + " (Claude Code)\n"},
+			{Stdout: pintest.Version("claude_code_notools") + " (Claude Code)\n"},
 		},
 	}
 	start := func() (*httptest.Server, apiHelper, func()) {

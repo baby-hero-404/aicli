@@ -38,14 +38,14 @@ environment variables, CLI arguments, session paths or shell snippets from clien
 | `claude_code_notools` | Text on stdin with `-p` and no file prompt; JSON result. |
 | `antigravity_notools` | Not host-eligible: `NoTools` is `false` because no probe proves it tool-free, so `AllowTools: false` refuses it. It is a regular Docker-sandbox profile. |
 
-The Codex profile requires **codex-cli 0.177.3** and uses `gpt-6.2-astra` in a private
+The Codex profile requires **codex-cli 0.180.0** and uses `gpt-6.2-astra` in a private
 text-only model catalog. `--sandbox read-only` alone still exposes tools. The runner rejects
 missing stdin mode and persistent sessions. Its working directory is the run's private state directory, never the workspace, so a `.aicli` directory in the workspace is irrelevant. Supply the login
 as `.codex/auth.json` in `CredentialFiles`, not a shared home. A version mismatch stops the
 run before sending the prompt. The regular `openai_codex` profile is unchanged.
 
 With `AllowTools: false` the host runtime also requires the profile to carry a `PinnedVersion`
-(`openai_codex_notools` pins codex 0.177.3 and `claude_code_notools` pins claude 2.1.348) and runs `<command> --version` itself against the
+(`openai_codex_notools` pins codex 0.180.0 and `claude_code_notools` pins claude 2.1.357) and runs `<command> --version` itself against the
 binary it will execute, cached by the binary's path, size and modification time. A mismatch, an
 unparsable version or a profile without a pin returns `ErrToolsNotAllowed`. A new CLI release is
 refused until the pin is raised to it. `verify-notools` enforces the pin too, so to prove a new

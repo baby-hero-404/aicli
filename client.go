@@ -47,6 +47,14 @@ type Provider struct {
 	Text, Agent string
 }
 
+// profile returns the profile that serves op.
+func (p Provider) profile(op routing.Operation) string {
+	if op == routing.OpAsk {
+		return p.Text
+	}
+	return p.Agent
+}
+
 // Config configures a Client. Runner, Accounts, Models, Providers and Identity are required.
 type Config struct {
 	Runner   Runner
@@ -307,7 +315,7 @@ func (c *Client) Ask(ctx context.Context, prompt string, opts ...Option) (Result
 	started, ctx := c.cfg.Now(), withRunID(ctx)
 	ch, err := c.collect(ctx, opts)
 	if err == nil {
-		err = c.constrain(&ch, true)
+		err = c.constrain(&ch, routing.OpAsk)
 	}
 	if err != nil {
 		return Result{}, err
@@ -320,7 +328,7 @@ func (c *Client) Ask(ctx context.Context, prompt string, opts ...Option) (Result
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.Text.Timeout)
 	defer cancel()
-	call, plan, err := c.plan(ctx, planRequest{sel: ch.sel, need: routing.Features{Text: true, Schema: len(ch.schema) > 0}})
+	call, plan, err := c.plan(ctx, planRequest{op: routing.OpAsk, sel: ch.sel, schema: len(ch.schema) > 0, view: ch.view})
 	if err != nil {
 		return Result{}, planError(ctx, err)
 	}
@@ -361,7 +369,7 @@ func (c *Client) Run(ctx context.Context, task Task, opts ...Option) (Result, er
 	started, ctx := c.cfg.Now(), withRunID(ctx)
 	ch, err := c.collect(ctx, opts)
 	if err == nil {
-		err = c.constrain(&ch, false)
+		err = c.constrain(&ch, routing.OpJob)
 	}
 	if err != nil {
 		return Result{}, err
@@ -392,7 +400,7 @@ func (c *Client) Run(ctx context.Context, task Task, opts ...Option) (Result, er
 		req.Workspace, req.ReadOnlyMounts = scratch, map[string]string{SourceDir: task.Workspace}
 		req.Prompt = "The files are in " + SourceDir + " and cannot be changed.\n\n" + task.Prompt
 	}
-	call, plan, err := c.plan(ctx, planRequest{sel: ch.sel, need: routing.Features{Agent: true, Stream: true, Schema: len(ch.schema) > 0}})
+	call, plan, err := c.plan(ctx, planRequest{op: routing.OpJob, sel: ch.sel, schema: len(ch.schema) > 0, view: ch.view})
 	if err != nil {
 		return Result{}, planError(ctx, err)
 	}

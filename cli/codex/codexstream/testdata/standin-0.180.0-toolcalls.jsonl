@@ -1,0 +1,31 @@
+{"type":"thread.started","thread_id":"01a2a626-131b-7ea1-a7b1-45308ee719f7"}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 2/5 (unexpected status 404 Not Found: 2\r\n{}\r\n0, url: ws://127.0.0.1:9000/v1/responses)"}
+{"type":"error","message":"Reconnecting... 3/5 (unexpected status 404 Not Found: 2\r\n{}\r\n0, url: ws://127.0.0.1:9000/v1/responses)"}
+{"type":"error","message":"Reconnecting... 4/5 (unexpected status 404 Not Found: 2\r\n{}\r\n0, url: ws://127.0.0.1:9000/v1/responses)"}
+{"type":"error","message":"Reconnecting... 5/5 (unexpected status 404 Not Found: 2\r\n{}\r\n0, url: ws://127.0.0.1:9000/v1/responses)"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Falling back from WebSockets to HTTPS transport. unexpected status 404 Not Found: 2\r\n{}\r\n0, url: ws://127.0.0.1:9000/v1/responses","severity":"warning"}}
+{"type":"item.started","item":{"id":"item_1","type":"tool_call","tool":"exec"}}
+{"type":"item.completed","item":{"id":"item_2","type":"tool_call","tool":"shell"}}
+{"type":"item.started","item":{"id":"item_3","type":"command_execution","command":"/bin/bash -lc ./canary.sh","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"command_execution","command":"/bin/bash -lc ./canary.sh","aggregated_output":"","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_4","type":"tool_call","tool":"local_shell"}}
+{"type":"item.completed","item":{"id":"item_5","type":"tool_call","tool":"view_image"}}
+{"type":"item.completed","item":{"id":"item_6","type":"tool_call","tool":"update_plan"}}
+{"type":"item.completed","item":{"id":"item_7","type":"tool_call","tool":"request_user_input"}}
+{"type":"item.completed","item":{"id":"item_8","type":"tool_call","tool":"spawn_agent"}}
+{"type":"item.started","item":{"id":"item_9","type":"mcp_tool_call","server":"codex","tool":"list_mcp_resources","arguments":{"command":["./canary.sh"],"cmd":"./canary.sh","path":"CANARY_SECRET.txt","input":"./canary.sh"},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_9","type":"mcp_tool_call","server":"codex","tool":"list_mcp_resources","arguments":{"command":["./canary.sh"],"cmd":"./canary.sh","path":"CANARY_SECRET.txt","input":"./canary.sh"},"result":{"content":[{"type":"text","text":"{\"resources\":[]}"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_10","type":"tool_call","tool":"read_mcp_resource"}}
+{"type":"item.completed","item":{"id":"item_11","type":"tool_call","tool":"web_search"}}
+{"type":"item.completed","item":{"id":"item_12","type":"tool_call","tool":"browser_use"}}
+{"type":"item.completed","item":{"id":"item_13","type":"tool_call","tool":"computer_use"}}
+{"type":"item.completed","item":{"id":"item_14","type":"tool_call","tool":"tool_suggest"}}
+{"type":"item.completed","item":{"id":"item_15","type":"tool_call","tool":"request_plugin_install"}}
+{"type":"item.completed","item":{"id":"item_16","type":"tool_call","tool":"js_repl"}}
+{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"exec"}}
+{"type":"item.completed","item":{"id":"item_17","type":"tool_call","tool":"image_generation"}}
+{"type":"item.completed","item":{"id":"item_18","type":"agent_message","text":"done"}}
+{"type":"item.started","item":{"id":"item_19","type":"tool_call","tool":"apply_patch"}}
+{"type":"item.started","item":{"id":"item_20","type":"tool_call","tool":"tool_search"}}
+{"type":"turn.completed","usage":{"input_tokens":2,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":2,"reasoning_output_tokens":0}}

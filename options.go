@@ -20,6 +20,8 @@ type choices struct {
 	// profile is one more constraint on the provider.
 	profile string
 	given   map[string]bool
+	// view is what the keys were checked against, for the plan of the same call.
+	view *view
 }
 
 // collect applies the options for whoever calls.
@@ -31,8 +33,8 @@ func (c *Client) collect(ctx context.Context, opts []Option) (choices, error) {
 	return ch, err
 }
 
-// constrain applies the named profile, for a prompt without tools (text) or a job.
-func (c *Client) constrain(ch *choices, text bool) error {
+// constrain applies the named profile, which must be the one that serves op.
+func (c *Client) constrain(ch *choices, op routing.Operation) error {
 	if ch.profile == "" {
 		return nil
 	}
@@ -46,7 +48,7 @@ func (c *Client) constrain(ch *choices, text bool) error {
 			return routing.Fail(routing.KindSelectionConflict, "the profile belongs to another provider")
 		}
 	}
-	if (text && ch.profile != p.Text) || (!text && ch.profile != p.Agent) {
+	if ch.profile != p.profile(op) {
 		return routing.Fail(routing.KindUnsupportedCapability, "the profile is not for this kind of call")
 	}
 	if f := ch.sel.ProviderFallback; f != nil && *f {

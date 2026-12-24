@@ -14,11 +14,28 @@ import (
 	"slices"
 )
 
+// Role says what a profile is for.
+type Role string
+
+// The roles of a profile.
+const (
+	// RoleAgent is for jobs with tools in a sandbox, and for conversations.
+	RoleAgent Role = "agent"
+	// RoleText is for prompts that are answered with text only. Such a profile keeps no session. Whether it
+	// really runs no tool is what NoTools says: one without that proof is not used for prompts.
+	RoleText Role = "text"
+)
+
 // Profile is a built-in description of how to invoke one AI coding CLI headlessly.
 type Profile struct {
 	// CLI names the cli.Adapter that owns this profile's vendor-specific behavior ("codex",
 	// "claude", "agy"). Everything else here is declarative data.
-	CLI              string   `json:"cli"`
+	CLI string `json:"cli"`
+	// DisplayName is what a page calls the CLI, for example "Some CLI". Empty means it has no name but
+	// CredentialProvider.
+	DisplayName string `json:"display_name,omitempty"`
+	// Role is what the profile is for. Every registered profile has one.
+	Role             Role     `json:"role"`
 	Command          string   `json:"command"`
 	Args             []string `json:"args"`
 	AuthCheckCommand string   `json:"auth_check_command,omitempty"`
@@ -42,6 +59,10 @@ type Profile struct {
 	// writes the same login under. A caller reading a login takes the alias when it exists and
 	// still passes it on under the CredentialFiles name, which the CLI also reads.
 	CredentialAliases map[string]string `json:"credential_aliases,omitempty"`
+	// CredentialMarkers maps an entry of CredentialFiles to a file the CLI leaves in its state to say
+	// that the login is now under its alias. It is removed from a session directory before a run that
+	// stages the login under the CredentialFiles name, which the CLI would otherwise not read.
+	CredentialMarkers map[string]string `json:"credential_markers,omitempty"`
 	// StateEnv maps an environment variable to a directory relative to HOME. Setting it makes
 	// the CLI keep all of its state inside StateDirs (for example claude otherwise also writes
 	// ~/.claude.json at the root of HOME). Resolve it for a given HOME with Env.
@@ -55,9 +76,9 @@ type Profile struct {
 	// single prompt and exiting (used in place of Args by run.Runner.StartSession). Empty means
 	// the profile does not support a warm session; a caller gets cli.ErrUnsupported.
 	SessionArgs []string `json:"session_args,omitempty"`
-	// NoTools is true when Args disable every tool of the CLI and grant no permission bypass,
-	// so a run can only produce text. Runtimes without isolation run only such profiles unless
-	// the operator allows more.
+	// NoTools is the proof for a RoleText profile: it is true when Args disable every tool of the CLI
+	// and grant no permission bypass, so a run can only produce text. Runtimes without isolation run
+	// only such profiles unless the operator allows more.
 	NoTools bool `json:"no_tools,omitempty"`
 	// OutputSchemaFlag is the CLI flag that takes a JSON Schema for the final answer (for
 	// example "--output-schema"); empty means the CLI cannot be given one. How the schema is
@@ -78,6 +99,9 @@ type Profile struct {
 	// command runs on, such as a sandbox terminal: a login that waits for the browser to call back
 	// to a local port cannot finish there. Empty means LoginCommand works there too.
 	RemoteLoginCommand []string `json:"remote_login_command,omitempty"`
+	// SignInHosts are the hosts of the https pages that the login command sends the user to. The
+	// command's output comes from a container, so a page may offer a link only to exactly these hosts.
+	SignInHosts []string `json:"sign_in_hosts,omitempty"`
 	// PinnedVersion is the exact CLI version (the first x.y.z token of `<command> --version`)
 	// a no-tools profile was verified against. A run of such a profile checks the binary's
 	// version first and fails on any other. Empty means no version is enforced.
@@ -129,10 +153,12 @@ func (p Profile) Clone() Profile {
 	p.CredentialEnv = slices.Clone(p.CredentialEnv)
 	p.LoginCommand = slices.Clone(p.LoginCommand)
 	p.RemoteLoginCommand = slices.Clone(p.RemoteLoginCommand)
+	p.SignInHosts = slices.Clone(p.SignInHosts)
 	p.SessionArgs = slices.Clone(p.SessionArgs)
 	p.StateDirs = slices.Clone(p.StateDirs)
 	p.CredentialFiles = slices.Clone(p.CredentialFiles)
 	p.CredentialAliases = maps.Clone(p.CredentialAliases)
+	p.CredentialMarkers = maps.Clone(p.CredentialMarkers)
 	p.StateEnv = maps.Clone(p.StateEnv)
 	return p
 }

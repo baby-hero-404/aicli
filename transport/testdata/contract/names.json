@@ -1,0 +1,40 @@
+{
+  "errorStatus": {
+    "attempts_exhausted": 503,
+    "auth_failed": 502,
+    "busy": 503,
+    "cancelled": 500,
+    "catalog_unavailable": 503,
+    "choice_expired": 409,
+    "cli_failed": 502,
+    "conflict": 409,
+    "forbidden": 403,
+    "internal": 500,
+    "interrupted": 500,
+    "invalid_request": 400,
+    "login_unavailable": 409,
+    "model_unavailable": 409,
+    "no_eligible_route": 404,
+    "not_found": 404,
+    "output_limit": 502,
+    "quota_exhausted": 429,
+    "rate_limited": 429,
+    "selection_conflict": 422,
+    "summary_unavailable": 503,
+    "timeout": 504,
+    "transfer_refused": 422,
+    "unauthenticated": 401,
+    "unsupported_capability": 422,
+    "unsupported_effort": 422
+  },
+  "modes": [
+    "fixed",
+    "round_robin",
+    "weighted"
+  ],
+  "operations": [
+    "ask",
+    "jobs",
+    "chat"
+  ]
+}

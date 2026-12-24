@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/baby-hero-404/aicli/internal/pintest"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
 
@@ -246,7 +247,7 @@ func TestVerifyNoTools_Usage(t *testing.T) {
 // reported as not proven and the command fails, rather than passing silently.
 func TestVerifyNoTools_NoAnswerIsAFailure(t *testing.T) {
 	var b strings.Builder
-	rt := &versionOnlyRuntime{Runtime: sandbox.NewStubRuntime(), version: "2.1.348 (Claude Code)"}
+	rt := &versionOnlyRuntime{Runtime: sandbox.NewStubRuntime(), version: pintest.Version("claude_code_notools") + " (Claude Code)"}
 	err := run(context.Background(), []string{"--root", t.TempDir(), "verify-notools", "--profile", "claude_code_notools"}, &b, func() (sandbox.Runtime, error) { return rt, nil })
 	if !errors.Is(err, errVerifyFailed) || !strings.Contains(b.String(), "FAIL the turn completed") {
 		t.Errorf("err = %v, output:\n%s", err, b.String())

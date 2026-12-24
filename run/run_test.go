@@ -741,3 +741,48 @@ func TestRun_LoginAliasInTheSessionDir(t *testing.T) {
 		})
 	}
 }
+
+// Once agy has refreshed a login it leaves an empty "-unified-session" file, and from then on reads the
+// login under its "-unified" name alone (recorded on 1.6.1 and 1.6.3). In a session directory that file
+// would make every later turn look signed out, as the login is staged under the older name.
+func TestRun_LoginMarkerInTheSessionDir(t *testing.T) {
+	const canonical = ".gemini/antigravity-cli/antigravity-oauth-token"
+	for name, tt := range map[string]struct {
+		login map[string]string
+		kept  bool
+	}{
+		"a login is staged":              {map[string]string{canonical: "staged"}, false},
+		"the login lives in the session": {nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sessionDir := t.TempDir()
+			marker := filepath.Join(sessionDir, filepath.FromSlash(canonical)+"-unified-session")
+			other := filepath.Join(filepath.Dir(marker), "installation_id")
+			if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range []string{marker, other} {
+				if err := os.WriteFile(f, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			req := baseReq(t)
+			req.Profile, req.Command, req.Args = "antigravity", "agy", []string{"-p", promptInstruction}
+			req.SessionDir, req.CredentialFiles = sessionDir, tt.login
+			runner, rt := newRunner()
+			ran := false
+			rt.onRun = func(sandbox.CommandRequest) {
+				ran = true
+				if _, err := os.Stat(marker); (err == nil) != tt.kept {
+					t.Errorf("the marker is there for the CLI to see: %v, want %v", err == nil, tt.kept)
+				}
+				if _, err := os.Stat(other); err != nil {
+					t.Errorf("another file of the session is gone: %v", err)
+				}
+			}
+			if _, err := runner.Run(context.Background(), req); err != nil || !ran {
+				t.Fatalf("ran = %v, err = %v", ran, err)
+			}
+		})
+	}
+}

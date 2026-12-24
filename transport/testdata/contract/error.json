@@ -1,0 +1,16 @@
+{
+  "error": {
+    "code": "quota_exhausted",
+    "message": "the quota is used up",
+    "requestId": "req-1"
+  },
+  "attempts": [
+    {
+      "provider": "claude",
+      "rawModel": "large-5",
+      "reason": "quota_exhausted",
+      "startedAt": "2026-01-02T03:04:05Z",
+      "elapsedMs": 1200
+    }
+  ]
+}

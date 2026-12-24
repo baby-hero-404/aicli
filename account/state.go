@@ -14,10 +14,11 @@ type ending struct {
 	lease   *Lease
 	model   string // whose cooldown it is; "" means the whole login's
 	outcome Outcome
-	lost    bool // the lease, while the CLI ran
-	updated bool // the CLI rewrote its login files
-	saveErr error
-	relErr  error
+	files   map[string]string // login files the CLI rewrote, HOME-relative path -> content
+	lost    bool              // the lease, while the CLI ran
+	running bool              // the CLI's process may still run
+	// saveErr and relErr are set by finish.
+	saveErr, relErr error
 }
 
 // logState tells what a run changed about its login: one record per change, and none for a run that
@@ -39,7 +40,7 @@ func logState(ctx context.Context, base *slog.Logger, e ending) {
 		tell(slog.LevelWarn, "uncertain", why(reason))
 	case e.relErr != nil:
 		tell(slog.LevelError, "unknown", why("not_released"), slog.Any("err", e.relErr))
-	case e.updated:
+	case len(e.files) > 0:
 		tell(slog.LevelInfo, "refreshed")
 	}
 	if e.relErr != nil {

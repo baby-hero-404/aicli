@@ -40,15 +40,13 @@ import (
 	"github.com/baby-hero-404/aicli/capture/wsgorilla"
 	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/conversation"
-	convstore "github.com/baby-hero-404/aicli/conversation/filestore"
 	convmem "github.com/baby-hero-404/aicli/conversation/memstore"
 	"github.com/baby-hero-404/aicli/discovery"
-	modelstore "github.com/baby-hero-404/aicli/discovery/filestore"
 	modelmem "github.com/baby-hero-404/aicli/discovery/memstore"
+	"github.com/baby-hero-404/aicli/internal/hostsetup"
 	"github.com/baby-hero-404/aicli/janitor"
 	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/routing"
-	policystore "github.com/baby-hero-404/aicli/routing/filestore"
 	policymem "github.com/baby-hero-404/aicli/routing/memstore"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -83,13 +81,13 @@ func readRoutingFile(path string) (routingFile, error) {
 	return rf, nil
 }
 
-// builtinProviders matches builtinProviders() in cmd/aicli-run/host.go.
-func builtinProviders() []aicli.Provider {
-	return []aicli.Provider{
-		{Name: "claude", Text: "claude_code_notools", Agent: "claude_code"},
-		{Name: "codex", Text: "openai_codex_notools", Agent: "openai_codex"},
-		{Name: "agy", Agent: "antigravity"},
+// loginProfiles are the profiles offered for sign-in unless -profiles says otherwise.
+func loginProfiles() []string {
+	var out []string
+	for _, p := range aicli.BuiltinProviders() {
+		out = append(out, p.Agent)
 	}
+	return out
 }
 
 // demoGroups is the example's group directory. A real host reads groups from its own user
@@ -128,7 +126,7 @@ func main() {
 	accountStore := flag.String("account-store", "", "account/filestore directory from aicli-auth (required without -demo)")
 	routingPath := flag.String("routing", "", "JSON file with static_models and model_rules (same shape as cmd/aicli-run)")
 	origins := flag.String("origin", "", "allowed browser Origin, for example http://localhost:3000 (optional)")
-	profilesFlag := flag.String("profiles", "claude_code,openai_codex,antigravity", "comma-separated profiles offered for account login in /api/pool/")
+	profilesFlag := flag.String("profiles", strings.Join(loginProfiles(), ","), "comma-separated profiles offered for account login in /api/pool/")
 	image := flag.String("image", "", "Docker image with the CLIs (default "+dockerrt.DefaultImage+")")
 	prune := flag.Bool("prune-containers", false, "remove stopped aicli containers in the background, those of other programs on this Docker daemon included")
 	publish := flag.Bool("allow-user-publish", false, "let users share their own accounts with their groups or everyone")
@@ -280,7 +278,7 @@ func newServer(cfg serverConfig) (http.Handler, *aicli.Client, *janitor.Janitor,
 	}
 	logger, profiles := cfg.logger, cfg.profiles
 	if len(profiles) == 0 {
-		profiles = []string{"claude_code", "openai_codex", "antigravity"}
+		profiles = loginProfiles()
 	}
 	absData, err := filepath.Abs(cfg.data)
 	if err != nil {
@@ -297,18 +295,18 @@ func newServer(cfg serverConfig) (http.Handler, *aicli.Client, *janitor.Janitor,
 	baseRunner := &run.Runner{Runtime: cfg.rt}
 	_, demo := cfg.rt.(*demoRuntime)
 	var runner aicli.Runner = baseRunner
-	var cache discovery.ModelCacheStore
+	var stores hostsetup.Stores
 	var rules model.Rules
 	var staticModels []discovery.StaticList
 	if demo {
 		runner = &demoRunner{runner: baseRunner}
-		cache = modelmem.New()
+		stores = hostsetup.Stores{Models: modelmem.New(), Policy: policymem.New(), Conversations: convmem.New()}
 		rules, err = demoRules()
 		if err != nil {
 			return nil, nil, nil, err
 		}
 	} else {
-		cache, err = modelstore.New(filepath.Join(absData, "models"))
+		stores, err = hostsetup.Files(absData)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -320,7 +318,7 @@ func newServer(cfg serverConfig) (http.Handler, *aicli.Client, *janitor.Janitor,
 	}
 	discoverySvc, err := discovery.New(discovery.Config{
 		Accounts: cfg.store,
-		Cache:    cache,
+		Cache:    stores.Models,
 		Runner:   runner,
 		Rules:    rules,
 		Static:   staticModels,
@@ -334,23 +332,7 @@ func newServer(cfg serverConfig) (http.Handler, *aicli.Client, *janitor.Janitor,
 		refreshDemoModels(context.Background(), cfg.store, discoverySvc)
 	}
 
-	var policy routing.PolicyStore
-	var convStore conversation.RoutingStore
-	if demo {
-		policy = policymem.New()
-		convStore = convmem.New()
-	} else {
-		policy, err = policystore.New(filepath.Join(absData, "routing"))
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		convStore, err = convstore.New(filepath.Join(absData, "conversations"))
-		if err != nil {
-			return nil, nil, nil, err
-		}
-	}
-
-	providers := builtinProviders()
+	providers := aicli.BuiltinProviders()
 	workspace := func(_ context.Context, _ account.Subject, task, conversationID string) (aicli.Task, error) {
 		if task != workspaceTaskKey {
 			return aicli.Task{}, routing.Fail(routing.KindForbidden, "unknown task")
@@ -394,12 +376,12 @@ func newServer(cfg serverConfig) (http.Handler, *aicli.Client, *janitor.Janitor,
 			}
 			return p, nil
 		},
-		Policy:              policy,
+		Policy:              stores.Policy,
 		AllowUnverifiedJobs: true,
 		Workspace:           workspace,
 		Logger:              logger,
 		Conversations: &conversation.Config{
-			Store: convStore,
+			Store: stores.Conversations,
 			Routing: &conversation.Routing{
 				StateRoot: routedSessions,
 				Transfer: &conversation.Transfer{
@@ -521,13 +503,11 @@ func mountAccounts(mux *http.ServeMux, cfg serverConfig, store account.Store, ru
 	if !demo {
 		ws := &wsgorilla.Handler{
 			Tickets: tickets, ServerOnly: true,
-			Session: &capture.Session{
-				Runtime: cfg.rt,
-				Env:     map[string]string{"CLAUDE_CONFIG_DIR": "/workspace/.claude"},
-			},
+			Session: &capture.Session{Runtime: cfg.rt},
 			// A one-time code lives 15 minutes, and a user who was too slow gets new ones in the same session.
 			SessionTimeout: time.Hour,
 			AllowedOrigins: allowed,
+			Options:        api.LoginSession,
 			Banner:         api.LoginBanner,
 			OnComplete:     api.CompleteLogin,
 			Logger:         cfg.logger,

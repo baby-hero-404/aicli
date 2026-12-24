@@ -1,0 +1,51 @@
+{
+  "text": "Done.",
+  "requested": {
+    "provider": "codex",
+    "model": "vendor/big",
+    "rawModel": "big-2",
+    "tier": "high",
+    "effort": "high",
+    "rawEffort": "xhigh"
+  },
+  "route": {
+    "provider": "codex",
+    "model": "vendor/big",
+    "rawModel": "big-2",
+    "tier": "high",
+    "effort": "high",
+    "rawEffort": "xhigh",
+    "reportedModel": "big-2-0101",
+    "relaxed": [
+      "provider",
+      "model",
+      "effort",
+      "tier"
+    ]
+  },
+  "attempts": [
+    {
+      "provider": "claude",
+      "rawModel": "large-5",
+      "reason": "quota_exhausted",
+      "startedAt": "2026-01-02T03:04:05Z",
+      "elapsedMs": 1200
+    },
+    {
+      "provider": "codex",
+      "rawModel": "big-2",
+      "startedAt": "2026-01-02T03:04:07Z",
+      "elapsedMs": 3000
+    }
+  ],
+  "dispatches": 2,
+  "elapsedMs": 4000,
+  "schemaDelivered": true,
+  "usage": {
+    "tokens": 1234,
+    "costUsd": 0.05
+  },
+  "dropped": [
+    "tier"
+  ]
+}

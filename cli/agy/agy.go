@@ -168,25 +168,25 @@ var authPatterns = []*regexp.Regexp{
 // DetectAuthInvalid implements cli.AuthClassifier.
 func (Adapter) DetectAuthInvalid(window string) bool { return rules.MatchAny(authPatterns, window) }
 
-// probesVersion is the one version whose answers about a login were recorded with a real file login, on
-// 2026-12-23 (docs/openspecs/aicli-v0.4/evidence.md).
-const probesVersion = "1.6.1"
+// probesRecorded reports whether version's answers about a login were recorded with a real file login, on
+// 2026-12-23 and 2026-12-24 (docs/openspecs/aicli-v0.4/evidence.md).
+func probesRecorded(version string) bool { return version == "1.6.1" || version == "1.6.3" }
 
 // ModelEvidence implements cli.ModelLister. The effort is part of agy's model names, so no level is
 // recorded.
 func (Adapter) ModelEvidence(version string) cli.ModelEvidence {
-	return cli.ModelEvidence{Safe: version == probesVersion}
+	return cli.ModelEvidence{Safe: probesRecorded(version)}
 }
 
 // ModelProbe implements cli.ModelLister: `agy models`. The list is the account's own: signed out, or
 // without its backend, agy fails instead of printing one.
 func (Adapter) ModelProbe(version string, _ int) cli.ModelProbe {
-	signals := agymodels.Signals{Live: version == probesVersion}
+	signals := agymodels.Signals{Live: probesRecorded(version)}
 	return cli.ModelProbe{Args: agymodels.Args(), Dialogue: agymodels.New(signals)}
 }
 
 // QuotaVerified implements cli.QuotaReader.
-func (Adapter) QuotaVerified(version string) bool { return version == probesVersion }
+func (Adapter) QuotaVerified(version string) bool { return probesRecorded(version) }
 
 // QuotaProbe implements cli.QuotaReader: `agy usage --json`.
 func (Adapter) QuotaProbe(string) cli.QuotaProbe {
@@ -196,16 +196,26 @@ func (Adapter) QuotaProbe(string) cli.QuotaProbe {
 // Tool implements cli.Installer.
 func (Adapter) Tool() toolchain.ToolSpec {
 	return toolchain.ToolSpec{
-		Name: "agy", Binary: "agy", Manifest: true,
+		Name: "agy", Binary: "agy",
+		// What its official installer reads (antigravity.google/cli/install.sh).
+		Manifest: toolchain.Manifest{
+			URL:            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_{arch}.json",
+			DownloadPrefix: "https://storage.googleapis.com/antigravity-public/",
+			File:           "antigravity",
+		},
 		Env: map[string]string{"AGY_CLI_DISABLE_AUTO_UPDATE": "1"},
 	}
 }
 
-// Evidence implements cli.Evidencer: the run of 2026-12-19 (docs/agents.md), with a file login. The
-// text profile used tools in its canary check, so it has no record.
+// Evidence implements cli.Evidencer: the runs of 2026-12-19 on 1.6.1 (docs/agents.md) and of 2026-12-24 on
+// 1.6.3 (docs/openspecs/aicli-v0.4/evidence.md), with a file login. The text profile used tools in its
+// canary check, so it has no record.
 func (Adapter) Evidence(profileRef, version string) cli.Evidence {
-	if profileRef == "antigravity" && version == "1.6.1" {
+	switch {
+	case profileRef == "antigravity" && version == "1.6.1":
 		return cli.Evidence{Agent: true, Stream: true}
+	case profileRef == "antigravity" && version == "1.6.3":
+		return cli.Evidence{Agent: true, Stream: true, Resume: true, ResumeModel: true}
 	}
 	return cli.Evidence{}
 }

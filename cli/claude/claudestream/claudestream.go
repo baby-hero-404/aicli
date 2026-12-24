@@ -1,9 +1,9 @@
 // Package claudestream decodes the NDJSON that `claude -p --output-format stream-json --verbose`
 // prints into stream events.
 //
-// The fixtures in testdata are synthetic, written from the public message shapes, and must be
-// replaced by recordings from the pinned binary (Phase 0 of the v0.4.0 spec) before a new
-// release is trusted. Each line is one of:
+// The fixtures in testdata include recorded runs from the real binary alongside a few synthetic
+// ones written from the public message shapes; record again before relying on a new release. Each
+// line is one of:
 //
 //	{"type":"system","subtype":"init","session_id":…,"model":…}
 //	{"type":"assistant","message":{"content":[{"type":"text",…}|{"type":"tool_use",…}]}}

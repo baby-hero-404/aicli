@@ -63,8 +63,8 @@ func fakeRegistry(t *testing.T) *cli.Registry {
 	t.Helper()
 	reg, err := cli.NewRegistry(sealed.New(), append(builtin.Adapters(), fakeAdapter{}),
 		map[string]profile.Profile{
-			"fake":      {CLI: "fake", Command: "fake", Args: []string{"-p", "{prompt_file}"}},
-			"fake_text": {CLI: "fake", Command: "fake", Args: []string{"-p", "{prompt_file}"}, NoTools: true},
+			"fake":      {CLI: "fake", Command: "fake", Role: profile.RoleAgent, Args: []string{"-p", "{prompt_file}"}},
+			"fake_text": {CLI: "fake", Command: "fake", Role: profile.RoleText, Args: []string{"-p", "{prompt_file}"}, NoTools: true},
 		})
 	if err != nil {
 		t.Fatal(err)

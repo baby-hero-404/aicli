@@ -32,7 +32,7 @@ import (
 	"github.com/baby-hero-404/aicli/toolchain"
 )
 
-const usage = `usage: aicli-tools [--root DIR] [--image IMAGE] <command> [args]
+const usageText = `usage: aicli-tools [--root DIR] [--image IMAGE] <command> [args]
 
 commands:
   setup [--keep N]                          install latest version of all tools, make current, and prune (default: keep 3)
@@ -48,8 +48,7 @@ commands:
                                             [--auth-dir DIR | --pass-env NAME ...]; exit 0 pass, 1 fail, 2 usage
 
 root: --root, else $AICLI_TOOLS_ROOT, else ~/.aicli/tools (servers: --root /var/lib/aicli/tools)
-tools: ` + "agy, claude, codex" + `
-`
+tools: `
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -71,16 +70,21 @@ func run(ctx context.Context, args []string, out io.Writer, newRuntime func() (s
 	fs.SetOutput(io.Discard)
 	root := fs.String("root", os.Getenv("AICLI_TOOLS_ROOT"), "tools root directory (absolute)")
 	image := fs.String("image", "", "sandbox image to install with (default: the runtime's default)")
+	reg, err := builtin.New()
+	if err != nil {
+		return err
+	}
+	var tools []string
+	for _, t := range reg.Tools() {
+		tools = append(tools, t.Name)
+	}
+	usage := usageText + strings.Join(tools, ", ") + "\n"
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
 		return fmt.Errorf("%w: missing command\n%s", errUsage, usage)
-	}
-	reg, err := builtin.New()
-	if err != nil {
-		return err
 	}
 	store, err := toolchain.Open(*root, reg.Tools()...)
 	if err != nil {

@@ -7,6 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +186,37 @@ func TestProviders(t *testing.T) {
 	}
 	if r := e.do(who{}, "GET", "/providers", ""); r.status != http.StatusUnauthorized {
 		t.Errorf("anonymous = %d", r.status)
+	}
+}
+
+// A page learns from the API how to sign in, so that it names no CLI itself.
+func TestProvidersTellHowToSignIn(t *testing.T) {
+	type signIn struct {
+		Provider, Label string
+		SignInHosts     []string
+	}
+	list := func(pty bool) map[string]signIn {
+		e := newEnv(t, func(c *accountapi.Config) { c.PTYLogin = pty })
+		var p struct{ Items []signIn }
+		e.do(alice, "GET", "/providers", "").decode(t, &p)
+		out := map[string]signIn{}
+		for _, it := range p.Items {
+			out[it.Provider] = it
+		}
+		return out
+	}
+	want := map[string]signIn{
+		"cli:claude":      {"cli:claude", "Claude Code", []string{"claude.ai", "claude.com", "platform.claude.com"}},
+		"cli:codex":       {"cli:codex", "Codex", []string{"auth.openai.com"}},
+		"cli:antigravity": {"cli:antigravity", "Antigravity", []string{"accounts.google.com"}},
+	}
+	if got := list(true); !reflect.DeepEqual(got, want) {
+		t.Errorf("providers = %+v\nwant %+v", got, want)
+	}
+	for id, got := range list(false) {
+		if got.SignInHosts == nil || len(got.SignInHosts) != 0 || got.Label != want[id].Label {
+			t.Errorf("%s without a terminal = %+v", id, got)
+		}
 	}
 }
 
@@ -396,6 +431,57 @@ func TestRemoveCheckClearCooldown(t *testing.T) {
 	}
 }
 
+// The server starts the login of the ticket's profile, in a container: its command must not wait for a
+// browser there.
+func TestLoginSession(t *testing.T) {
+	h := newEnv(t).h
+	for ref, want := range map[string]string{
+		"antigravity": "agy login --no-browser", "openai_codex": "codex login --device-auth", "claude_code": "claude auth login", "unknown": "",
+	} {
+		tk := ticket.Ticket{Value: `{"profile":"` + ref + `"}`}
+		opts := h.LoginSession(tk)
+		if want == "" {
+			if opts.Command != nil || opts.Profile != "" {
+				t.Errorf("%s: %+v", ref, opts)
+			}
+			continue
+		}
+		if opts.Profile != ref || !strings.HasSuffix(strings.Join(opts.Command, " "), " "+want) {
+			t.Errorf("%s: %+v", ref, opts)
+		}
+		if got := h.LoginBanner(tk); !strings.Contains(got, want) {
+			t.Errorf("%s: banner = %q", ref, got)
+		}
+	}
+}
+
+// A login that fails, for example because its code ran out, starts again on a new line and saves nothing
+// before it succeeds.
+func TestLoginSessionStartsAgain(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho \"asked $*\"\n[ -e " + bin + "/failed ] && exit 0\ntouch " + bin + "/failed\nexit 3\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	command := newEnv(t).h.LoginSession(ticket.Ticket{Value: `{"profile":"claude_code"}`}).Command
+	for _, tt := range []struct {
+		name, input string
+		asked       int
+		ok          bool
+	}{{"a new line", "\n", 2, true}, {"the user leaves", "", 1, false}} {
+		t.Run(tt.name, func(t *testing.T) {
+			_ = os.Remove(filepath.Join(bin, "failed"))
+			cmd := exec.Command(command[0], command[1:]...)
+			cmd.Stdin = strings.NewReader(tt.input)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tt.ok || strings.Count(string(out), "asked auth login") != tt.asked || strings.Count(string(out), accountapi.LoginFailed) != 1 {
+				t.Errorf("%v\n%s", err, out)
+			}
+		})
+	}
+}
+
 // S7.10: a terminal login creates or replaces an account, only with the profile's files.
 func TestLoginTicketAndCompleteLogin(t *testing.T) {
 	if r := newEnv(t).do(alice, "POST", "/login/ticket", `{"profile":"antigravity"}`); r.status != http.StatusNotImplemented {
@@ -411,15 +497,6 @@ func TestLoginTicketAndCompleteLogin(t *testing.T) {
 	tt, ok, err := tickets.Consume(context.Background(), tk.Ticket, accountapi.TicketScope)
 	if !ok || err != nil {
 		t.Fatalf("ticket: %v %v", ok, err)
-	}
-	// The terminal is in a container, so the command must not wait for a browser there.
-	for ref, want := range map[string]string{
-		"antigravity": "Run agy login --no-browser,", "openai_codex": "Run codex login --device-auth,",
-		"claude_code": "Run claude auth login,", "unknown": "Run the CLI's login command,",
-	} {
-		if got := e.h.LoginBanner(ticket.Ticket{Value: `{"profile":"` + ref + `"}`}); !strings.Contains(got, want) {
-			t.Errorf("%s: banner = %q, want %q", ref, got, want)
-		}
 	}
 	if err := e.h.CompleteLogin(tt, capture.Result{Files: map[string]string{".bashrc": "x"}}); err == nil {
 		t.Error("a session without login files must fail")

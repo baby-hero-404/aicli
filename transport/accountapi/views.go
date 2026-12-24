@@ -1,6 +1,7 @@
 package accountapi
 
 import (
+	"cmp"
 	"net/http"
 	"slices"
 	"sort"
@@ -123,11 +124,13 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, s account.Subject
 			items = append(items, view(a, s, now, ""))
 		}
 	}
-	h.json(w, http.StatusOK, struct {
-		Items   []accountView `json:"items"`
-		Subject subjectView   `json:"subject"`
-		Policy  policyView    `json:"policy"`
-	}{items, subjectView{UserID: s.UserID, Groups: nonNil(s.Groups), IsAdmin: s.IsAdmin}, policyView{h.cfg.Policy.AllowUserPublish}})
+	h.json(w, http.StatusOK, accountList{items, subjectView{UserID: s.UserID, Groups: nonNil(s.Groups), IsAdmin: s.IsAdmin}, policyView{h.cfg.Policy.AllowUserPublish}})
+}
+
+type accountList struct {
+	Items   []accountView `json:"items"`
+	Subject subjectView   `json:"subject"`
+	Policy  policyView    `json:"policy"`
 }
 
 type subjectView struct {
@@ -147,13 +150,16 @@ type methodsView struct {
 }
 
 type providerView struct {
-	Provider        string      `json:"provider"`
-	Label           string      `json:"label"`
-	Profiles        []string    `json:"profiles"`
-	Methods         methodsView `json:"methods"`
-	CredentialFiles []string    `json:"credentialFiles"`
-	Models          []string    `json:"models"`
-	Efforts         []string    `json:"efforts"`
+	Provider string      `json:"provider"`
+	Label    string      `json:"label"` // the CLI's display name
+	Profiles []string    `json:"profiles"`
+	Methods  methodsView `json:"methods"`
+	// SignInHosts are the only hosts that a link from the login terminal may lead to; empty without that
+	// terminal.
+	SignInHosts     []string `json:"signInHosts"`
+	CredentialFiles []string `json:"credentialFiles"`
+	Models          []string `json:"models"`
+	Efforts         []string `json:"efforts"`
 }
 
 // providers lists the offered providers and what each lets a user do.
@@ -165,8 +171,8 @@ func (h *Handler) providers(w http.ResponseWriter, _ *http.Request, _ account.Su
 		v := byProvider[p.CredentialProvider]
 		if v == nil {
 			v = &providerView{
-				Provider: p.CredentialProvider, Label: strings.TrimPrefix(p.CredentialProvider, "cli:"),
-				CredentialFiles: []string{}, Efforts: []string{},
+				Provider: p.CredentialProvider, Label: cmp.Or(p.DisplayName, strings.TrimPrefix(p.CredentialProvider, "cli:")),
+				SignInHosts: []string{}, CredentialFiles: []string{}, Efforts: []string{},
 			}
 			byProvider[p.CredentialProvider] = v
 			order = append(order, p.CredentialProvider)
@@ -174,7 +180,10 @@ func (h *Handler) providers(w http.ResponseWriter, _ *http.Request, _ account.Su
 		v.Profiles = append(v.Profiles, ref)
 		if len(p.CredentialFiles) > 0 {
 			v.Methods.Import = true
-			v.Methods.PTY = v.Methods.PTY || h.cfg.PTYLogin
+			if h.cfg.PTYLogin && !v.Methods.PTY {
+				v.Methods.PTY = true
+				v.SignInHosts = nonNil(p.SignInHosts)
+			}
 		}
 		v.Methods.APIKey = v.Methods.APIKey || len(p.CredentialEnv) > 0
 		for _, f := range p.CredentialFiles {
@@ -197,9 +206,11 @@ func (h *Handler) providers(w http.ResponseWriter, _ *http.Request, _ account.Su
 		sort.Strings(v.CredentialFiles)
 		out = append(out, *v)
 	}
-	h.json(w, http.StatusOK, struct {
-		Items []providerView `json:"items"`
-	}{out})
+	h.json(w, http.StatusOK, providerList{out})
+}
+
+type providerList struct {
+	Items []providerView `json:"items"`
 }
 
 func nonNil(s []string) []string {

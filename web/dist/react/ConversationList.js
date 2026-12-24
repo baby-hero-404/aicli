@@ -29,7 +29,7 @@ function ConversationList({ profile, profiles, tasks, selectedId, canCreate = tr
 	const routed = tasks !== void 0;
 	const [chosenTask, setTask] = useState("");
 	const task = tasks?.find((t) => t.key === chosenTask)?.key ?? tasks?.[0]?.key ?? "";
-	const route = usePromptRoute("jobs", canCreate && routed);
+	const route = usePromptRoute("chat", canCreate && routed);
 	const current = choices.find((c) => c.profile === activeProfile);
 	const models = current?.models ?? [];
 	const efforts = current?.efforts ?? [];

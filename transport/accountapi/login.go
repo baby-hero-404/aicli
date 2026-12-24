@@ -159,22 +159,50 @@ func (h *Handler) CompleteLogin(t ticket.Ticket, res capture.Result) error {
 	return nil
 }
 
-// LoginBanner returns a terminal banner for a ticket: what to run to sign in. Use it as
-// wsgorilla.Handler.Banner.
-func (h *Handler) LoginBanner(t ticket.Ticket) string {
+// LoginFailed is what the login terminal prints when the login command ended without a login. It then waits
+// for a line and starts the command again.
+const LoginFailed = "[login failed]"
+
+// loginScript runs the login command that follows it until it succeeds. Ctrl+C stops the command, not the
+// script. The end of the input ends the session without a login.
+const loginScript = `trap : INT
+until "$@"; do
+  printf '\n%s\nPress Enter to try again.\n' '` + LoginFailed + `'
+  read -r _ || exit 1
+done`
+
+// loginProfile returns the profile of a ticket and the command that signs in to its CLI from a sandbox
+// terminal; an empty command means that aicli knows none.
+func loginProfile(t ticket.Ticket) (ref string, command []string) {
 	var in loginIntent
-	cmd := "the CLI's login command"
-	if json.Unmarshal([]byte(t.Value), &in) == nil {
-		if p, ok := profileset.Lookup(in.Profile); ok {
-			switch {
-			case len(p.RemoteLoginCommand) > 0:
-				cmd = strings.Join(p.RemoteLoginCommand, " ")
-			case len(p.LoginCommand) > 0:
-				cmd = strings.Join(p.LoginCommand, " ")
-			case p.Command != "":
-				cmd = p.Command
-			}
-		}
+	if json.Unmarshal([]byte(t.Value), &in) != nil {
+		return "", nil
 	}
-	return fmt.Sprintf("Connected to a sandbox login shell (HOME=/workspace).\r\nRun %s, finish signing in, then type 'exit' to save the login.\r\n\r\n", cmd)
+	p, ok := profileset.Lookup(in.Profile)
+	switch {
+	case !ok:
+		return "", nil
+	case len(p.RemoteLoginCommand) > 0:
+		return in.Profile, p.RemoteLoginCommand
+	}
+	return in.Profile, p.LoginCommand
+}
+
+// LoginSession returns what the login terminal runs for a ticket: the login command of its profile, with
+// the environment of that profile. The session ends, and the login is saved, when the command succeeds.
+// Without such a command it is a shell. Use it as wsgorilla.Handler.Options.
+func (h *Handler) LoginSession(t ticket.Ticket) capture.RunOptions {
+	ref, command := loginProfile(t)
+	if len(command) > 0 {
+		command = append([]string{"/bin/bash", "-c", loginScript, "login"}, command...)
+	}
+	return capture.RunOptions{Profile: ref, Command: command}
+}
+
+// LoginBanner returns a terminal banner for a ticket. Use it as wsgorilla.Handler.Banner.
+func (h *Handler) LoginBanner(t ticket.Ticket) string {
+	if _, command := loginProfile(t); len(command) > 0 {
+		return fmt.Sprintf("Connected to a sandbox. Running %s: the login is saved when it succeeds.\r\n\r\n", strings.Join(command, " "))
+	}
+	return "Connected to a sandbox shell (HOME=/workspace).\r\nRun the CLI's login command, finish signing in, then type 'exit' to save the login.\r\n\r\n"
 }

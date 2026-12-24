@@ -1,0 +1,17 @@
+{
+  "id": "turn-1",
+  "status": "failed",
+  "startedAt": "2026-01-02T03:04:05Z",
+  "finishedAt": "2026-01-02T03:05:05Z",
+  "failure": "timeout",
+  "reason": "it took too long",
+  "route": {
+    "provider": "codex",
+    "model": "vendor/big",
+    "rawModel": "big-2",
+    "tier": "high",
+    "effort": "high",
+    "rawEffort": "xhigh",
+    "reportedModel": "big-2-0101"
+  }
+}

@@ -13,7 +13,7 @@ export interface AccountManagerProps {
    * Opens the host's login terminal with a ticket from the account API. Without it, browser
    * login is not offered; import and API key still are.
    */
-  onStartLogin?: (login: { ticket: string; accountId: string; profile: string }) => void;
+  onStartLogin?: (login: { ticket: string; accountId: string; profile: string; provider: Provider }) => void;
   /** Change it to reload the list, for example after a terminal login ended. */
   refreshKey?: number;
   /** Omit actions the host does not offer, or the catalog when shown separately. */
@@ -487,7 +487,7 @@ function AccountForm({ client, list, providers, account, onStartLogin, onDone, o
       };
       if (activeMethod === "pty") {
         const t = await client.loginTicket(account ? { profile, accountId: account.id } : { profile, ...fields });
-        onStartLogin?.({ ...t, profile });
+        onStartLogin?.({ ...t, profile, provider });
         onDone();
         return;
       }

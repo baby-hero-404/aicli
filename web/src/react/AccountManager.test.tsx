@@ -12,10 +12,12 @@ const providers: Provider[] = [
   {
     provider: "cli:claude", label: "claude", profiles: ["claude_code"], credentialFiles: [".claude/.credentials.json"],
     methods: { pty: true, import: true, apiKey: true }, models: ["sonnet", "opus"], efforts: ["low", "high"],
+    signInHosts: ["claude.ai"],
   },
   {
     provider: "cli:antigravity", label: "antigravity", profiles: ["antigravity"], credentialFiles: [".gemini/token"],
     methods: { pty: true, import: true, apiKey: false }, models: [], efforts: [],
+    signInHosts: ["accounts.google.com"],
   },
 ];
 
@@ -224,7 +226,7 @@ describe("<AccountManager>", () => {
     await user.selectOptions(form.getByLabelText("Provider"), "cli:antigravity");
     expect(form.queryByRole("radio", { name: "API key" })).toBeNull();
     await user.click(form.getByRole("button", { name: "Open terminal" }));
-    await waitFor(() => expect(onStartLogin).toHaveBeenCalledWith({ ticket: "tk-1", accountId: "claude-1", profile: "antigravity" }));
+    await waitFor(() => expect(onStartLogin).toHaveBeenCalledWith({ ticket: "tk-1", accountId: "claude-1", profile: "antigravity", provider: providers[1] }));
   });
 
   it("offers access choices when publishing is allowed, and an admin tab for other users", async () => {

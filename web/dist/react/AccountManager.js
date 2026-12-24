@@ -477,7 +477,8 @@ function AccountForm({ client, list, providers, account, onStartLogin, onDone, o
 				});
 				onStartLogin?.({
 					...t,
-					profile
+					profile,
+					provider
 				});
 				onDone();
 				return;

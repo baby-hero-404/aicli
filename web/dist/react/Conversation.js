@@ -30,7 +30,7 @@ function ConversationView({ conversationId, suggestions, className }) {
 	const [pendingTurn, setPendingTurn] = useState(null);
 	const [cancellingTurn, setCancellingTurn] = useState(null);
 	const [choice, setChoice] = useState({});
-	const choices = useChoices("jobs", info?.route !== void 0);
+	const choices = useChoices("chat", info?.route !== void 0);
 	const show = useCallback((next) => {
 		const provider = next.switchTo ?? next.route?.provider;
 		setInfo(next);

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/internal/pintest"
 	"github.com/baby-hero-404/aicli/sandbox"
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
 )
@@ -41,8 +42,8 @@ func probes(rt *sandboxmock.Runtime) (n int) {
 }
 
 func TestRun_PinnedVersionIsVerifiedBeforeTheRun(t *testing.T) {
-	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.3\n"}, {Stdout: `{"type":"turn.completed"}`}}}
-	if res, err := (&Runner{Runtime: rt}).Run(context.Background(), codexNoToolsReq(t)); err != nil || res.ToolVersions["codex"] != "0.177.3" {
+	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli " + pintest.Version("openai_codex_notools") + "\n"}, {Stdout: `{"type":"turn.completed"}`}}}
+	if res, err := (&Runner{Runtime: rt}).Run(context.Background(), codexNoToolsReq(t)); err != nil || res.ToolVersions["codex"] != pintest.Version("openai_codex_notools") {
 		t.Fatalf("pinned result = %+v, err = %v", res, err)
 	}
 	reqs := rt.Requests()
@@ -63,8 +64,8 @@ func TestRun_PinnedVersionMismatchStopsBeforeTheStdin(t *testing.T) {
 	for name, probe := range map[string]*sandbox.CommandResult{
 		"other version": {Stdout: "codex-cli 0.178.0"},
 		"unparsable":    {Stdout: "codex dev build"},
-		"nonzero exit":  {Stdout: "codex-cli 0.177.3", ExitCode: 127},
-		"killed":        {Stdout: "codex-cli 0.177.3", Killed: true, KillReason: sandbox.KillReasonOutputLimit},
+		"nonzero exit":  {Stdout: "codex-cli " + pintest.Version("openai_codex_notools"), ExitCode: 127},
+		"killed":        {Stdout: "codex-cli " + pintest.Version("openai_codex_notools"), Killed: true, KillReason: sandbox.KillReasonOutputLimit},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{probe}}
@@ -80,7 +81,7 @@ func TestRun_PinnedVersionMismatchStopsBeforeTheStdin(t *testing.T) {
 }
 
 func TestRun_PinnedVersionCacheFollowsTheBinaryIdentity(t *testing.T) {
-	inner := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.3"}, {Stdout: "ok"}, {Stdout: "ok"}, {Stdout: "codex-cli 0.178.0"}}}
+	inner := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli " + pintest.Version("openai_codex_notools")}, {Stdout: "ok"}, {Stdout: "ok"}, {Stdout: "codex-cli 0.178.0"}}}
 	rt := &resolverRuntime{Runtime: inner}
 	rt.id.Store("file-v1")
 	runner := &Runner{Runtime: rt}
@@ -104,7 +105,7 @@ func TestRun_PinnedVersionCacheFollowsTheBinaryIdentity(t *testing.T) {
 	}
 	// An empty identity means nothing may be cached.
 	rt.id.Store("")
-	inner.Results = []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.3"}, {Stdout: "ok"}}
+	inner.Results = []*sandbox.CommandResult{{Stdout: "codex-cli " + pintest.Version("openai_codex_notools")}, {Stdout: "ok"}}
 	before := probes(inner)
 	_ = run()
 	_ = run()
@@ -114,7 +115,7 @@ func TestRun_PinnedVersionCacheFollowsTheBinaryIdentity(t *testing.T) {
 }
 
 func TestRun_RuntimeWithoutResolverProbesEveryCall(t *testing.T) {
-	v, ok := &sandbox.CommandResult{Stdout: "codex-cli 0.177.3"}, &sandbox.CommandResult{Stdout: "ok"}
+	v, ok := &sandbox.CommandResult{Stdout: "codex-cli " + pintest.Version("openai_codex_notools")}, &sandbox.CommandResult{Stdout: "ok"}
 	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{v, ok, v, ok, v, ok}}
 	runner := &Runner{Runtime: rt}
 	for i := 0; i < 3; i++ {

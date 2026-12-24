@@ -117,3 +117,22 @@ func TestParseTelemetry_AgyTotalLeavesOutTheCache(t *testing.T) {
 		t.Errorf("TokensUsed = %d, want 22854", got.TokensUsed)
 	}
 }
+
+// In stream-json agy wraps the summary: {"event":"result","result":{...}}. Claude has a "result" too, but
+// that is the text of the answer.
+func TestParseTelemetry_StreamedSummary(t *testing.T) {
+	tests := []struct {
+		name, output string
+		tokens       int64
+		session      string
+	}{
+		{"agy", `{"event":"init","conversation_id":"c1","init":{"model":"m"}}
+{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","usage":{"input_tokens":100,"output_tokens":20,"cache_read_tokens":30,"total_tokens":120}}}`, 150, "c1"},
+		{"claude", `{"type":"result","result":"{\"usage\":{\"total_tokens\":9}}","session_id":"s1","usage":{"input_tokens":3,"output_tokens":4}}`, 7, "s1"},
+	}
+	for _, tt := range tests {
+		if got, ok := ParseTelemetry(tt.output); !ok || got.TokensUsed != tt.tokens || got.SessionID != tt.session {
+			t.Errorf("%s: %+v, %v; want %d tokens of %s", tt.name, got, ok, tt.tokens, tt.session)
+		}
+	}
+}

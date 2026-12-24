@@ -5,7 +5,6 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/baby-hero-404/aicli/internal/sealed"
@@ -23,8 +22,8 @@ type Registry struct {
 
 // NewRegistry validates and returns a registry. The set of CLIs is closed: key can only be made
 // inside this module, so a caller cannot register an adapter or a profile of its own. It fails on
-// an invalid key, a duplicate adapter name, a profile whose CLI names no adapter, and a profile
-// that asks for a capability its adapter does not have.
+// an invalid key, a duplicate adapter name, a profile whose CLI names no adapter, one without a role or
+// free of tools in another role than RoleText, and a profile that asks for a capability its adapter does not have.
 func NewRegistry(key sealed.Key, adapters []Adapter, profiles map[string]profile.Profile) (*Registry, error) {
 	if !key.Valid() {
 		return nil, fmt.Errorf("cli: the set of CLIs is closed; use cli/builtin")
@@ -43,6 +42,9 @@ func NewRegistry(key sealed.Key, adapters []Adapter, profiles map[string]profile
 		a, ok := r.adapters[p.CLI]
 		if !ok {
 			return nil, fmt.Errorf("cli: profile %q names adapter %q, which is not registered", ref, p.CLI)
+		}
+		if p.Role != profile.RoleText && (p.Role != profile.RoleAgent || p.NoTools) {
+			return nil, fmt.Errorf("cli: profile %q (NoTools %v) cannot have the role %q", ref, p.NoTools, p.Role)
 		}
 		if missing := missingCapability(p, a); missing != "" {
 			return nil, fmt.Errorf("cli: profile %q needs %s, which adapter %q does not have", ref, missing, p.CLI)
@@ -112,14 +114,14 @@ func (r *Registry) Tools() []toolchain.ToolSpec {
 }
 
 // ResumeInvocation returns args that continue sessionID for the profile ref. It rejects
-// profiles that must stay stateless (NoTools), unknown refs and unsupported CLIs with
+// profiles that must stay stateless (any but RoleAgent), unknown refs and unsupported CLIs with
 // ErrResumeUnsupported, and an unusable ID or argument list with ErrInvalidArgs.
 func (r *Registry) ResumeInvocation(ref, sessionID string, args []string) ([]string, error) {
 	p, a, ok := r.Lookup(ref)
 	if !ok {
 		return nil, fmt.Errorf("%w: unknown profile %q", ErrResumeUnsupported, ref)
 	}
-	if p.NoTools || strings.HasSuffix(ref, "_notools") {
+	if p.Role != profile.RoleAgent {
 		return nil, fmt.Errorf("%w: %q is a stateless profile", ErrResumeUnsupported, ref)
 	}
 	if sessionID == "" || sessionID[0] == '-' {

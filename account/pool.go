@@ -253,45 +253,12 @@ func (p *Pool) lend(ctx context.Context, l *Lease, model string, call func(ctx c
 	mu.Lock()
 	lost := lostErr
 	mu.Unlock()
-	// Storing and releasing must happen even when the caller gave up: the CLI may have redeemed
-	// the old token already.
-	bg, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer stop()
-	res.outcome.Uncertain = lost != nil || errors.Is(callErr, sandbox.ErrNotStopped)
-	rev := l.Account.Revision
-	var saveErr error
-	// After a lost lease the store still decides: it takes the files only if nobody else can have
-	// been given the login since, and they are what a recovery needs.
-	if len(res.updated) > 0 && (lost == nil || len(l.Creds.Files) > 0) {
-		creds := l.Creds.Clone()
-		if creds.Files == nil {
-			creds.Files = map[string][]byte{}
-		}
-		for k, v := range res.updated {
-			creds.Files[k] = []byte(v)
-		}
-		if newRev, err := p.Store.SaveCredentials(bg, l.Account.ID, l.ID, rev, creds); err != nil {
-			res.outcome.CredentialWriteBackFailed = true
-			saveErr = fmt.Errorf("%w: %v", ErrCredentialWriteBack, err)
-		} else {
-			rev = newRev
-		}
-	}
-	res.outcome.FilesStored = saveErr == nil && !errors.Is(callErr, sandbox.ErrNotStopped)
+	running := errors.Is(callErr, sandbox.ErrNotStopped)
+	res.outcome.Uncertain = lost != nil || running
 	if res.wholeLogin {
 		model = ""
 	}
-	relErr := p.Store.Release(bg, l.Account.ID, l.ID, rev, model, res.outcome)
-	logState(ctx, p.Logger, ending{
-		lease: l, model: model, outcome: res.outcome, lost: lost != nil,
-		updated: len(res.updated) > 0, saveErr: saveErr, relErr: relErr,
-	})
-	if len(res.updated) > 0 && !errors.Is(callErr, sandbox.ErrNotStopped) {
-		discard(bg, p.Store, p.Runner, l, p.Logger, saveErr == nil && relErr == nil)
-	}
-	if relErr != nil {
-		relErr = fmt.Errorf("account: release lease: %w", relErr)
-	}
+	saveErr, relErr := finish(ctx, p.Store, p.Runner, p.Logger, ending{lease: l, model: model, outcome: res.outcome, files: res.updated, lost: lost != nil, running: running})
 	switch {
 	case lost != nil:
 		return fmt.Errorf("%w: %v", ErrLeaseLost, lost)

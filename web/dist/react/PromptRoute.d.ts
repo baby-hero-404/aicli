@@ -1,4 +1,4 @@
-import { RouteChoice, Selection } from "../client/routing.js";
+import { Operation, RouteChoice, Selection } from "../client/routing.js";
 import { Choices } from "./RoutePicker.js";
 type Mode = "auto" | "quality" | "advanced";
 interface RouteFields {
@@ -11,7 +11,7 @@ interface RouteFields {
   choices: Choices;
 }
 /** Keep drafts separate. Only the active mode can put constraints on a request. */
-export declare function usePromptRoute(kind: "ask" | "jobs", enabled?: boolean): {
+export declare function usePromptRoute(kind: Operation, enabled?: boolean): {
   ready: boolean;
   resolve: () => {
     error?: undefined;

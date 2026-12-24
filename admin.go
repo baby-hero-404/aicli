@@ -204,25 +204,21 @@ type CatalogModel struct {
 	Hidden bool `json:"hidden,omitempty"`
 }
 
-// Catalog returns the choices for a prompt (jobs false) or a job. It never asks a CLI for a new list.
-func (c *Client) Catalog(ctx context.Context, jobs bool) (Catalog, error) {
-	who, err := c.caller(ctx)
-	if err != nil {
-		return Catalog{}, err
-	}
-	settings, err := c.settings(ctx, who, nil)
-	if err != nil {
-		return Catalog{}, err
-	}
-	catalogs, err := c.cfg.Models.List(ctx, &who.subject)
+// Catalog returns the choices for one kind of call. It never asks a CLI for a new list.
+func (c *Client) Catalog(ctx context.Context, op routing.Operation) (Catalog, error) {
+	v, err := c.view(ctx, nil)
 	if err != nil {
 		return Catalog{}, planError(ctx, err)
 	}
-	need := routing.Features{Text: !jobs, Agent: jobs, Stream: jobs}
-	logins, err := c.logins(ctx, who, need)
+	return c.catalog(v, op)
+}
+
+func (c *Client) catalog(v *view, op routing.Operation) (Catalog, error) {
+	need, err := op.Needs()
 	if err != nil {
-		return Catalog{}, planError(ctx, err)
+		return Catalog{}, err
 	}
+	who, settings, logins := v.who, v.settings, c.logins(v, op)
 	var out Catalog
 	// What is listed must itself be available, whatever fallback the settings allow.
 	no := false
@@ -234,17 +230,13 @@ func (c *Client) Catalog(ctx context.Context, jobs bool) (Catalog, error) {
 	for _, perm := range who.perms.Providers {
 		p := CatalogProvider{Name: perm.Name, Models: []CatalogModel{}}
 		// Asking the planner keeps the choices and the calls from disagreeing.
-		for _, l := range logins {
+		var own []routing.Login
+		for _, offer := range logins {
+			l, cat := offer.Login, offer.catalog
 			if l.Provider != perm.Name {
 				continue
 			}
-			i := slices.IndexFunc(catalogs, func(x discovery.Catalog) bool {
-				return x.Login.AccountID == l.AccountID && x.Login.Generation == l.Generation
-			})
-			if i < 0 {
-				continue
-			}
-			cat := catalogs[i]
+			own = append(own, l)
 			for _, m := range l.Models {
 				id := exactly(routing.Selection{RawProvider: l.Provider, RawModel: m.ID})
 				one := routing.Input{Selection: id, Settings: settings.Effective, Permissions: who.perms, Need: need, Logins: []routing.Login{l}}
@@ -265,7 +257,7 @@ func (c *Client) Catalog(ctx context.Context, jobs bool) (Catalog, error) {
 		}
 		if len(p.Models) == 0 {
 			sel := exactly(routing.Selection{Provider: perm.Name})
-			_, err := routing.New(routing.Input{Selection: sel, Settings: settings.Effective, Permissions: who.perms, Need: need, Logins: logins})
+			_, err := routing.New(routing.Input{Selection: sel, Settings: settings.Effective, Permissions: who.perms, Need: need, Logins: own})
 			p.Unavailable = routing.KindOf(err)
 		}
 		slices.SortFunc(p.Models, func(a, b CatalogModel) int { return strings.Compare(a.RawID, b.RawID) })

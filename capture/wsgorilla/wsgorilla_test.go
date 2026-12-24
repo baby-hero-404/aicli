@@ -13,20 +13,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/baby-hero-404/aicli/capture"
 	"github.com/baby-hero-404/aicli/capture/ticket"
 	"github.com/baby-hero-404/aicli/sandbox"
-	"github.com/gorilla/websocket"
 )
 
 // shellRuntime simulates a sandbox PTY: it echoes stdin to stdout, records resize events,
 // and leaves a credential file in the workspace, ending when stdin closes.
 type shellRuntime struct {
 	sandbox.StubRuntime
-	resized chan sandbox.TerminalSize
+	resized  chan sandbox.TerminalSize
+	requests chan sandbox.CommandRequest
 }
 
 func (s *shellRuntime) RunInteractive(_ context.Context, req sandbox.CommandRequest, stdin io.Reader, stdout, _ io.Writer) error {
+	s.requests <- req
 	go func() {
 		for sz := range req.ResizeCh {
 			s.resized <- sz
@@ -50,7 +53,7 @@ func (s *shellRuntime) RunInteractive(_ context.Context, req sandbox.CommandRequ
 
 func newServer(t *testing.T, mutate func(*Handler)) (*httptest.Server, *Handler, ticket.Store, *shellRuntime) {
 	t.Helper()
-	rt := &shellRuntime{resized: make(chan sandbox.TerminalSize, 4)}
+	rt := &shellRuntime{resized: make(chan sandbox.TerminalSize, 4), requests: make(chan sandbox.CommandRequest, 4)}
 	store := ticket.NewMemory(time.Minute)
 	h := &Handler{Tickets: store, Session: &capture.Session{Runtime: rt}}
 	if mutate != nil {
@@ -88,6 +91,33 @@ func TestServeTerminal_RejectsBadTickets(t *testing.T) {
 				t.Errorf("response = %v, want 401", resp)
 			}
 		})
+	}
+}
+
+// The ticket decides what runs, so the browser cannot.
+func TestServeTerminal_OptionsFromTheTicket(t *testing.T) {
+	srv, _, store, rt := newServer(t, func(h *Handler) {
+		h.Options = func(tk ticket.Ticket) capture.RunOptions {
+			return capture.RunOptions{Profile: tk.Value, Command: []string{"sign-in", tk.Subject}}
+		}
+		h.Seed = func(context.Context, ticket.Ticket) (map[string]string, error) {
+			return map[string]string{"a": "b"}, nil
+		}
+	})
+	token, _ := store.Mint(context.Background(), ticket.Ticket{Subject: "u1", Scope: "org-1", Value: "claude_code"})
+	conn, _, err := dial(t, srv, token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.WriteMessage(websocket.TextMessage, []byte("login"))
+	select {
+	case req := <-rt.requests:
+		if strings.Join(req.Command, " ") != "sign-in u1" || req.Env["CLAUDE_CONFIG_DIR"] != "/workspace/.claude" {
+			t.Errorf("command %q, env %v", req.Command, req.Env)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no session was started")
 	}
 }
 

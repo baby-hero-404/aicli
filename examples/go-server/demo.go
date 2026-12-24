@@ -21,24 +21,20 @@ import (
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/cli/profileset"
 	"github.com/baby-hero-404/aicli/model"
+	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
 )
 
-// demoVersion returns the CLI version simulated for profileRef. It matches the pinned versions
-// built into the profiles so run.Runner's version checks pass without modifying core.
+// demoVersion returns the CLI version simulated for profileRef. It is the version the
+// CLI's text profile is pinned to, so run.Runner's version checks pass; a CLI without a pin gets a made-up one.
 func demoVersion(profileRef string) string {
-	switch strings.TrimSuffix(profileRef, "_notools") {
-	case "claude_code":
-		return "2.1.348"
-	case "openai_codex":
-		return "0.177.3"
-	case "antigravity":
-		return "1.6.1"
-	default:
-		return "0.0.0-demo"
+	p, ok := profileset.Lookup(strings.TrimSuffix(profileRef, "_notools") + "_notools")
+	if !ok || p.PinnedVersion == "" {
+		return "1.0.0"
 	}
+	return p.PinnedVersion
 }
 
 func demoVersionOutput(cmd string) string {
@@ -117,7 +113,7 @@ func (d *demoRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*san
 	if resumed {
 		answer = "Session resumed"
 	}
-	if strings.HasSuffix(req.Profile, "_notools") {
+	if isText(req.Profile) {
 		answer = "Simulated reply"
 	}
 	answer += " · " + req.Profile + "\n"
@@ -170,6 +166,11 @@ func (d *demoRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*san
 	}
 	res.Stdout = stdout.String()
 	return res, nil
+}
+
+func isText(ref string) bool {
+	p, _ := profileset.Lookup(ref)
+	return p.Role == profile.RoleText
 }
 
 // demoLines is the output of a CLI for the given turn of a session. Every turn costs 12 + 8 tokens; Codex
@@ -236,7 +237,7 @@ func exampleChecks(ctx context.Context) []checkResult {
 	add := func(name, want, got string) { rows = append(rows, checkResult{name, want, got}) }
 	const key = "demo-opaque-credential"
 	text := func(s string) *sandbox.CommandResult { return &sandbox.CommandResult{Stdout: s} }
-	probe := text("codex-cli 0.177.3")
+	probe := text(strings.TrimSpace(demoVersionOutput("codex")))
 	ok := text(strings.Join(demoLines("openai_codex", "demo", "Done "+key, "", 1), "\n"))
 	for _, tc := range []struct {
 		name, want string
@@ -256,7 +257,7 @@ func exampleChecks(ctx context.Context) []checkResult {
 		if err == nil && res != nil {
 			if !res.Success {
 				got = string(res.ErrorKind)
-			} else if calls := rt.Requests(); len(calls) == 2 && res.SchemaApplied && res.FinalMessage == "Done [REDACTED]" && res.ToolVersions["codex"] == "0.177.3" {
+			} else if calls := rt.Requests(); len(calls) == 2 && res.SchemaApplied && res.FinalMessage == "Done [REDACTED]" && res.ToolVersions["codex"] == demoVersion("openai_codex") {
 				args := " " + strings.Join(calls[1].Command, " ") + " "
 				if strings.Contains(args, " -m demo-model ") && strings.Contains(args, " --output-schema /run/aicli/schema.json ") {
 					got = "redacted"
@@ -292,7 +293,7 @@ func rotationCheck(ctx context.Context) string {
 			return "setup failed"
 		}
 	}
-	claudeProbe := &sandbox.CommandResult{Stdout: "2.1.348 (Claude Code)"}
+	claudeProbe := &sandbox.CommandResult{Stdout: demoVersionOutput("claude")}
 	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{
 		claudeProbe,
 		{ExitCode: 1, Stderr: "usage limit reached"},
@@ -365,7 +366,7 @@ func (*demoRunner) Evidence(profileRef, version string) cli.Evidence {
 	if version != demoVersion(profileRef) {
 		return cli.Evidence{}
 	}
-	if strings.HasSuffix(profileRef, "_notools") {
+	if isText(profileRef) {
 		return cli.Evidence{Text: true, Schema: true}
 	}
 	return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true, ResumeEffort: true}

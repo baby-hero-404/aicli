@@ -3,6 +3,7 @@ package toolchain
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -46,15 +47,44 @@ type ToolSpec struct {
 	// package. claude-code's install.cjs, for example, links the platform binary (from an
 	// integrity-checked optional dependency) over its placeholder, with no network access.
 	Postinstall string
-	// Manifest is set for a CLI whose release manifest gives the latest version, URL and SHA-512
-	// instead of npm.
-	Manifest bool
+	// Manifest is set, instead of NPMPackage, for a CLI that its vendor publishes as an archive.
+	Manifest Manifest
 	// Env turns the CLI's own auto-update off. The mount is read-only anyway; this avoids
 	// wasted attempts and noise.
 	Env map[string]string
 }
 
+// Manifest says where a CLI that is not on npm comes from. The vendor's release manifest is a JSON object
+// with the strings version, url and sha512 of the newest release; url leads to a .tar.gz. A Manifest is
+// data only: how it is fetched and checked is up to the Installer.
+type Manifest struct {
+	// URL is the address of the release manifest. "{arch}" in it becomes amd64 or arm64.
+	URL string
+	// DownloadPrefix is the only place an archive may come from, whatever the manifest says. It ends
+	// with "/".
+	DownloadPrefix string
+	// File is the program's name at the top of the archive; it is installed as ToolSpec.Binary.
+	File string
+}
+
+func (m Manifest) validate() error {
+	for _, raw := range []string{m.URL, m.DownloadPrefix} {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Host == "" || strings.Contains(u.Path, "..") {
+			return fmt.Errorf("manifest address %q must be a plain https URL", raw)
+		}
+	}
+	if !strings.HasSuffix(m.DownloadPrefix, "/") {
+		return fmt.Errorf("download address %q must end with a slash", m.DownloadPrefix)
+	}
+	if !fileNamePattern.MatchString(m.File) {
+		return fmt.Errorf("archive file %q must be a bare file name", m.File)
+	}
+	return nil
+}
+
 var (
+	fileNamePattern = regexp.MustCompile(`^[0-9A-Za-z_][0-9A-Za-z._-]*$`)
 	npmNamePattern  = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$`)
 	toolNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 )
@@ -69,11 +99,17 @@ func (t ToolSpec) Validate() error {
 	if t.Binary == "" || strings.ContainsAny(t.Binary, "/\\ \t\n") {
 		return fmt.Errorf("%w: %s: binary %q must be a bare file name", ErrInvalidSpec, t.Name, t.Binary)
 	}
-	if t.NPMPackage == "" && !t.Manifest {
-		return fmt.Errorf("%w: %s: needs an NPMPackage or a manifest install", ErrInvalidSpec, t.Name)
+	hasManifest := t.Manifest != Manifest{}
+	if t.NPMPackage == "" && !hasManifest {
+		return fmt.Errorf("%w: %s: needs an NPMPackage or a Manifest", ErrInvalidSpec, t.Name)
 	}
-	if t.NPMPackage != "" && t.Manifest {
+	if t.NPMPackage != "" && hasManifest {
 		return fmt.Errorf("%w: %s: NPMPackage and Manifest are exclusive", ErrInvalidSpec, t.Name)
+	}
+	if hasManifest {
+		if err := t.Manifest.validate(); err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrInvalidSpec, t.Name, err)
+		}
 	}
 	if t.NPMPackage != "" && !npmNamePattern.MatchString(t.NPMPackage) {
 		return fmt.Errorf("%w: %s: %q is not a valid npm package name", ErrInvalidSpec, t.Name, t.NPMPackage)

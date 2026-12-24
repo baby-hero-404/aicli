@@ -1,4 +1,4 @@
-import { ChoiceList, RouteChoice, Selection } from "../client/routing.js";
+import { ChoiceList, Operation, RouteChoice, Selection } from "../client/routing.js";
 export interface Choices {
   /** undefined while the first list is loading, or when it could not be had. */
   list?: ChoiceList;
@@ -14,7 +14,7 @@ export interface Choices {
   };
 }
 /** Loads what the user may choose, again shortly before the keys expire, and whenever `reload` is called. */
-export declare function useChoices(use: "ask" | "jobs", enabled?: boolean): Choices;
+export declare function useChoices(use: Operation, enabled?: boolean): Choices;
 /** What to tell the user when `resolve` names missing parts. */
 export declare function missingMessage(choices: Choices, missing: string[]): string;
 export interface RoutePickerProps {

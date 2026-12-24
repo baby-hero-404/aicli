@@ -1,5 +1,5 @@
 import { makeHttp, readError } from "./http";
-import type { AskResult, ChoiceList, RoutingPatch, RoutingSettings, Selection } from "./routing";
+import type { AskResult, ChoiceList, Operation, RoutingPatch, RoutingSettings, Selection } from "./routing";
 import {
   type ClientOptions,
   type Conversation,
@@ -58,8 +58,8 @@ export interface Client {
     /** The profiles a client may pick, with the models and effort levels each allows. */
     list(signal?: AbortSignal): Promise<ProfileOptions[]>;
   };
-  /** What you may choose for a prompt ("ask") or for jobs and conversations ("jobs"). */
-  choices(use: "ask" | "jobs", signal?: AbortSignal): Promise<ChoiceList>;
+  /** What you may choose for one kind of call: some models can do a job and not continue a conversation. */
+  choices(use: Operation, signal?: AbortSignal): Promise<ChoiceList>;
   /** Answers a prompt without tools, files or a session. */
   ask(input: { prompt: string; profile?: string; selection?: Selection }, signal?: AbortSignal): Promise<AskResult>;
   /** Runs one job on a task of the host and waits for it. */

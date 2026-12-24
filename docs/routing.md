@@ -8,23 +8,24 @@ is behind the Go calls, the [terminal commands](#terminal), the [HTTP API](#http
 > **What works with a real CLI today.** Only what was recorded on that exact CLI version, and all records
 > are of logins kept in files: an API key has none.
 >
-> - Prompts: Claude Code 2.1.348 and Codex 0.177.3, the one version that each profile is pinned to. agy
+> - Prompts: Claude Code 2.1.357 and Codex 0.180.0, the one version that each profile is pinned to. agy
 >   has no tool-free mode.
-> - Jobs: Claude Code 2.1.348 and 2.1.353, Codex 0.177.3 and 0.179.0, agy 1.6.1; a job with a schema on
->   the first two. Others, and API keys, need `AllowUnverifiedJobs`. A schema is never sent to agy, whose
+> - Jobs: Claude Code 2.1.348, 2.1.353 and 2.1.357, Codex 0.177.3, 0.179.0 and 0.180.0, agy 1.6.1 and
+>   1.6.3; a job with a schema on the first two CLIs. Others, and API keys, need `AllowUnverifiedJobs`. A schema is never sent to agy, whose
 >   profile has no option for it.
-> - Conversations: continuing one after its first message is recorded on Codex 0.177.3 only, with the model
->   and effort it started with. Everything else needs `AllowUnverifiedJobs`. Moving one to
+> - Conversations: continuing one after its first message is recorded on Claude Code 2.1.357, Codex
+>   0.180.0 and agy 1.6.3, also with another model, and on Codex 0.177.3 with the model it started with.
+>   Another effort is not recorded. Everything else needs `AllowUnverifiedJobs`. Moving one to
 >   another login is refused for lack of a record; moving it to another provider works, except after its
 >   login changed.
-> - Model lists: Codex 0.177.3 and agy 1.6.1 with a login file list their own models. For every other CLI, version and API
+> - Model lists: Codex 0.177.3 and 0.180.0, and agy 1.6.1 and 1.6.3, with a login file list their own models. For every other CLI, version and API
 >   keys a host must supply [a static list](models.md#a-static-list). The rules that classify the models
 >   always come from the host. Without a list, or without rules, a call fails with `catalog_unavailable`.
 >
-> With real logins this client was run on Claude Code 2.1.348, Codex 0.177.3 and agy 1.6.1 (2026-12-23):
-> prompts (not on agy), jobs, and conversations that were continued, given another model and moved to
-> another provider. Continuing one on Claude Code and agy worked, but is not yet in the records above. See
-> [the evidence](openspecs/aicli-v0.4/evidence.md#the-example-with-three-real-logins-2026-12-23).
+> With real logins this client was run on Claude Code 2.1.357, Codex 0.180.0 and agy 1.6.3 (2026-12-24):
+> prompts (not on agy), jobs, and conversations that were continued and given another model. Moving one to
+> another provider was run on the versions before. See
+> [the evidence](openspecs/aicli-v0.4/evidence.md#the-newest-cli-versions-2026-12-24).
 
 ## Set-up
 
@@ -34,7 +35,7 @@ client, err := aicli.NewClient(aicli.Config{
     Runner:   runner,               // *run.Runner
     Accounts: models.Watch(store),  // account.Store
     Models:   models,
-    Providers: []aicli.Provider{    // in the host's order of preference
+    Providers: []aicli.Provider{    // in the host's order of preference; aicli.BuiltinProviders() has all
         {Name: "claude", Text: "claude_code_notools", Agent: "claude_code"},
         {Name: "codex", Text: "openai_codex_notools", Agent: "openai_codex"},
     },
@@ -157,7 +158,7 @@ that file decides this, so keep it in the administrator's hands.
 ```bash
 export AICLI_CONFIG=/etc/aicli/me.json
 aicli-auth --models /var/lib/aicli-me/models login --profile openai_codex --id codex-1
-aicli-run models list
+aicli-run models list                             # for ask; --for jobs or --for chat for the others
 aicli-run ask --tier high "Summarize: ..."        # or pipe the prompt
 aicli-run run --task repo "Fix the failing test"
 id=$(aicli-run conversation create --task repo)
@@ -188,7 +189,7 @@ The client's `Identity` is then `aicli.SubjectFromContext`. A subject without `U
 
 | Method and path | Body or query | Result |
 |---|---|---|
-| `GET /models` | `for=ask` (default) or `jobs` | what the caller may choose, with keys |
+| `GET /models` | `for=ask` (default), `jobs` or `chat` | what the caller may choose for that kind of call, with keys |
 | `POST /ask` | `{prompt, profile?, selection?}` | `{text, requested, route, attempts, dispatches, elapsedMs, ...}` |
 | `POST /runs` | `{task, prompt, profile?, selection?}` | the same |
 | `GET`, `PATCH /routing/preferences`, `/routing/policy` | `{revision, set?, reset?}` | `{revision, settings, effective, sources, editable}` |

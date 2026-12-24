@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "id": "conv-1",
+      "title": "Fix the tests",
+      "task": "task-7",
+      "route": {
+        "provider": "codex",
+        "model": "vendor/big",
+        "rawModel": "big-2",
+        "tier": "high",
+        "effort": "high",
+        "rawEffort": "xhigh",
+        "reportedModel": "big-2-0101"
+      },
+      "switchTo": "claude",
+      "locks": [
+        "model",
+        "effort"
+      ],
+      "resumable": true,
+      "activeTurnId": "turn-2",
+      "createdAt": "2026-01-02T03:04:05Z",
+      "updatedAt": "2026-01-02T03:05:05Z"
+    }
+  ],
+  "nextCursor": "next-1"
+}

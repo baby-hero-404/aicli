@@ -176,10 +176,12 @@ func (h *Handler) models(w http.ResponseWriter, r *http.Request, s account.Subje
 	for _, c := range cats {
 		items = append(items, toCatalogView(c, h.cfg.DiscoverySimulated))
 	}
-	h.json(w, http.StatusOK, struct {
-		Items     []catalogView `json:"items"`
-		Simulated bool          `json:"simulated,omitempty"`
-	}{Items: items, Simulated: h.cfg.DiscoverySimulated})
+	h.json(w, http.StatusOK, catalogList{Items: items, Simulated: h.cfg.DiscoverySimulated})
+}
+
+type catalogList struct {
+	Items     []catalogView `json:"items"`
+	Simulated bool          `json:"simulated,omitempty"`
 }
 
 // discover runs model discovery for one account the subject manages and returns its updated catalog.

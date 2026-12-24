@@ -5,12 +5,14 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/baby-hero-404/aicli/cli/builtin"
 	"github.com/baby-hero-404/aicli/cli/profileset"
 )
 
@@ -19,7 +21,14 @@ import (
 // flag means a branch on the vendor crept back in.
 var coreDirs = []string{"run", "rules", "account", "toolchain", "transport", "profile", "conversation", "sandbox", "capture", "janitor", "model", "discovery", "routing", "internal"}
 
-var toolNames = []string{"agy", "claude", "codex"}
+// toolNames are the built-in CLIs. The packages of each are in cli/<name>.
+func toolNames() []string {
+	var out []string
+	for _, a := range builtin.Adapters() {
+		out = append(out, a.Name())
+	}
+	return out
+}
 
 const outputFormatFlag = "--output-format"
 
@@ -28,7 +37,7 @@ func TestCoreNamesNoCLI(t *testing.T) {
 	for ref := range profileset.List() {
 		banned[ref] = "a built-in profile ref"
 	}
-	for _, n := range toolNames {
+	for _, n := range toolNames() {
 		banned[n] = "a built-in tool name"
 	}
 	checked := 0
@@ -71,10 +80,51 @@ func TestCoreNamesNoCLI(t *testing.T) {
 	}
 }
 
-// Only the packages that assemble the closed set may import a vendor package.
+// Installing is where a CLI's name hid inside an address, so there a name counts anywhere in a string.
+func TestToolchainNamesNoCLIInsideAString(t *testing.T) {
+	names := toolNames()
+	for ref := range profileset.List() {
+		names = append(names, ref)
+	}
+	files, err := filepath.Glob(filepath.Join("..", "..", "toolchain", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked++
+		ast.Inspect(f, func(n ast.Node) bool {
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				for _, name := range names {
+					if strings.Contains(lit.Value, name) {
+						t.Errorf("%s: a string contains %q; let the adapter's ToolSpec say it", path, name)
+					}
+				}
+			}
+			return true
+		})
+	}
+	if checked < 4 {
+		t.Fatalf("only %d files checked", checked)
+	}
+}
+
+// Only the packages that assemble the closed set, and a CLI's own, may import a vendor package.
 func TestOnlyAssemblyImportsVendors(t *testing.T) {
 	const module = "github.com/baby-hero-404/aicli/"
-	allowed := []string{"cli/builtin", "cli/profileset", "cli/agy", "cli/claude", "cli/codex"}
+	names := toolNames()
+	for _, n := range names {
+		if _, err := os.Stat(filepath.Join("..", n)); err != nil {
+			t.Errorf("the adapter %q is not in cli/%s: %v", n, n, err)
+		}
+	}
 	seen := 0
 	root := filepath.Join("..", "..")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -98,13 +148,14 @@ func TestOnlyAssemblyImportsVendors(t *testing.T) {
 		rel = filepath.ToSlash(rel)
 		for _, imp := range f.Imports {
 			target, _ := strconv.Unquote(imp.Path.Value)
-			vendor := slices.ContainsFunc(toolNames, func(n string) bool {
+			i := slices.IndexFunc(names, func(n string) bool {
 				return target == module+"cli/"+n || strings.HasPrefix(target, module+"cli/"+n+"/")
 			})
-			if !vendor {
+			if i < 0 {
 				continue
 			}
 			seen++
+			allowed := []string{"cli/builtin", "cli/profileset", "cli/" + names[i]}
 			if !slices.ContainsFunc(allowed, func(a string) bool { return rel == a || strings.HasPrefix(rel, a+"/") }) {
 				t.Errorf("%s imports %s; go through cli/builtin or cli/profileset", path, target)
 			}
@@ -132,7 +183,7 @@ func TestGuardDetectsALiteral(t *testing.T) {
 	ast.Inspect(f, func(n ast.Node) bool {
 		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 			v, _ := strconv.Unquote(lit.Value)
-			if _, ok := profileset.Lookup(v); ok || v == outputFormatFlag || slices.Contains(toolNames, v) {
+			if _, ok := profileset.Lookup(v); ok || v == outputFormatFlag || slices.Contains(toolNames(), v) {
 				hits = append(hits, v)
 			}
 		}

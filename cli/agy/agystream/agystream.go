@@ -175,6 +175,8 @@ func finished(r *result) stream.Event {
 		ev.Meta["status"] = r.Status
 	}
 	if r.Usage != nil {
+		// A resumed conversation goes on counting where it was (recorded on 1.6.1 and 1.6.3).
+		ev.Meta[stream.MetaUsageScope] = stream.UsageCumulative
 		ev.Meta["input_tokens"] = strconv.FormatInt(r.Usage.InputTokens+r.Usage.CacheRead, 10)
 		ev.Meta["output_tokens"] = strconv.FormatInt(r.Usage.OutputTokens, 10)
 		ev.Meta["total_tokens"] = strconv.FormatInt(r.Usage.TotalTokens+r.Usage.CacheRead, 10)

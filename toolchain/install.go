@@ -12,13 +12,6 @@ import (
 	"github.com/baby-hero-404/aicli/sandbox"
 )
 
-// DefaultManifestBase is where agy publishes its release manifests (linux_<arch>.json with
-// version, url and sha512), the same source its official installer reads.
-const DefaultManifestBase = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
-
-// agyDownloadPrefix is the only place an agy archive may come from, whatever the manifest says.
-const agyDownloadPrefix = "https://storage.googleapis.com/antigravity-public/"
-
 const installMount = "/opt/aicli/install"
 
 // staleStaging is how old a staging entry must be before Install deletes it as abandoned.
@@ -26,7 +19,7 @@ const staleStaging = 24 * time.Hour
 
 // Installer installs tool versions into a Store by running the install inside a sandbox
 // container, so binaries match the container's libc and architecture and nothing runs on the
-// host. The container needs network access (npm registry, agy's release bucket).
+// host. The container needs network access (npm registry, or the address of a ToolSpec.Manifest).
 type Installer struct {
 	Store *Store
 	// Runtime runs the installer containers. Use the plain runtime, not a wrapped one.
@@ -34,8 +27,6 @@ type Installer struct {
 	// Image is the sandbox image to install with (its Node and libc are what the tools will
 	// run on). Empty means the runtime's default image.
 	Image string
-	// ManifestBase overrides DefaultManifestBase (tests).
-	ManifestBase string
 	// Timeout per container run; default 10 minutes.
 	Timeout time.Duration
 }
@@ -133,10 +124,6 @@ func (i *Installer) verify(ctx context.Context, t ToolSpec, version, dir string)
 
 // run executes the install script in mode "resolve" or "install".
 func (i *Installer) run(ctx context.Context, t ToolSpec, mode, version string, req sandbox.CommandRequest) (string, error) {
-	base := i.ManifestBase
-	if base == "" {
-		base = DefaultManifestBase
-	}
 	timeout := i.Timeout
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
@@ -147,11 +134,11 @@ func (i *Installer) run(ctx context.Context, t ToolSpec, mode, version string, r
 	req.Env = map[string]string{
 		"MODE": mode, "VERSION": version, "DEST": installMount, "CI": "1",
 		"PKG": t.NPMPackage, "POSTINSTALL": t.Postinstall, "BINARY": t.Binary,
-		"MANIFEST_BASE": base, "DOWNLOAD_PREFIX": agyDownloadPrefix,
+		"MANIFEST_URL": t.Manifest.URL, "DOWNLOAD_PREFIX": t.Manifest.DownloadPrefix, "ARCHIVE_FILE": t.Manifest.File,
 	}
 	script := npmScript
-	if t.Manifest {
-		script = agyScript
+	if t.Manifest != (Manifest{}) {
+		script = manifestScript
 	}
 	req.Command = []string{"bash", "-c", script}
 	res, err := i.Runtime.Run(ctx, req)
@@ -175,31 +162,33 @@ test -x "$DEST/bin/$BINARY"
 printf 'tool=%s\nversion=%s\nsource=npm:%s@%s\n' "$BINARY" "$VERSION" "$PKG" "$VERSION" > "$DEST/INSTALL.txt"
 `
 
-// agyScript installs agy the way its official installer does: read the release manifest,
-// download that one archive, check its SHA-512.
-const agyScript = `set -eu
+// manifestScript installs a CLI from its vendor's release manifest: read the manifest, download that one
+// archive from the allowed place, check its SHA-512.
+const manifestScript = `set -eu
 case "$(uname -m)" in
   x86_64|amd64) arch=amd64 ;;
   aarch64|arm64) arch=arm64 ;;
-  *) echo "agy: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+  *) echo "$BINARY: unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
-manifest="$(curl -fsSL "$MANIFEST_BASE/linux_$arch.json")"
+manifest="$(curl -fsSL "${MANIFEST_URL//"{arch}"/$arch}")"
 fields="$(printf '%s' "$manifest" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);for(const k of ["version","url","sha512"]){if(typeof j[k]!=="string"||/\s/.test(j[k]))process.exit(2)}process.stdout.write(j.version+" "+j.url+" "+j.sha512)})')"
 set -- $fields
 ver="$1"; url="$2"; sum="$3"
 if [ "$MODE" = resolve ]; then echo "$ver"; exit 0; fi
 if [ "$ver" != "$VERSION" ]; then
-  echo "agy: the release manifest offers $ver; older versions cannot be installed (no checksum is published for them)" >&2
+  echo "$BINARY: the release manifest offers $ver; older versions cannot be installed (no checksum is published for them)" >&2
   exit 3
 fi
-case "$url" in "$DOWNLOAD_PREFIX"*) ;; *) echo "agy: unexpected download location $url" >&2; exit 1 ;; esac
+# curl resolves ".." in an address, written out or encoded, which would lead out of the allowed place.
+case "$url" in *..*|*%2[eE]*) allowed= ;; "$DOWNLOAD_PREFIX"*) allowed=1 ;; *) allowed= ;; esac
+if [ -z "$allowed" ]; then echo "$BINARY: unexpected download location $url" >&2; exit 1; fi
 tmp="$(mktemp -d)"
-curl -fsSL -o "$tmp/agy.tgz" "$url"
-echo "$sum  $tmp/agy.tgz" | sha512sum -c - >/dev/null
-tar -xzf "$tmp/agy.tgz" -C "$tmp" antigravity
+curl -fsSL -o "$tmp/archive.tgz" "$url"
+echo "$sum  $tmp/archive.tgz" | sha512sum -c - >/dev/null
+tar -xzf "$tmp/archive.tgz" -C "$tmp" "$ARCHIVE_FILE"
 mkdir -p "$DEST/bin"
-install -m 0755 "$tmp/antigravity" "$DEST/bin/agy"
-printf 'tool=agy\nversion=%s\nsource=%s\nsha512=%s\n' "$ver" "$url" "$sum" > "$DEST/INSTALL.txt"
+install -m 0755 "$tmp/$ARCHIVE_FILE" "$DEST/bin/$BINARY"
+printf 'tool=%s\nversion=%s\nsource=%s\nsha512=%s\n' "$BINARY" "$ver" "$url" "$sum" > "$DEST/INSTALL.txt"
 `
 
 func lastLine(s string) string {

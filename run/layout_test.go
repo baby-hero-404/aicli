@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/internal/pintest"
 	"github.com/baby-hero-404/aicli/sandbox"
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
 )
@@ -129,7 +130,7 @@ func TestRun_ProfileMarker(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "2.1.348 (Claude Code)"}, {Stdout: "ok"}}}
+			rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: pintest.Version("claude_code_notools") + " (Claude Code)"}, {Stdout: "ok"}}}
 			req := notools()
 			tt.mutate(&req)
 			if _, err := (&Runner{Runtime: rt}).Run(context.Background(), req); err != nil {

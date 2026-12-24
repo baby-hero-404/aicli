@@ -71,12 +71,6 @@ function ProviderIcon({ provider }: { provider: string }) {
   return <Icon name="run" size={26} />;
 }
 
-const providerNames: Record<string, string> = {
-  "cli:claude": "Claude Code",
-  "cli:codex": "Codex",
-  "cli:antigravity": "Antigravity",
-};
-
 function Providers({ client, demo, onStart }: { client: AccountsClient; demo: boolean; onStart: StartLogin }) {
   const [data, setData] = useState<{ providers: Provider[]; accounts: Account[] }>();
   const [busy, setBusy] = useState("");
@@ -95,14 +89,14 @@ function Providers({ client, demo, onStart }: { client: AccountsClient; demo: bo
     };
   }, [client, retry]);
 
-  async function start(profile: string) {
+  async function start(provider: Provider, profile: string) {
     const ac = new AbortController();
     pendingLogin.current = ac;
     setBusy(profile);
     setError("");
     try {
       const ticket = await client.loginTicket({ profile, scope: "private" }, ac.signal);
-      if (!ac.signal.aborted) onStart({ ...ticket, profile });
+      if (!ac.signal.aborted) onStart({ ...ticket, profile, provider });
     } catch (err) {
       if (!ac.signal.aborted) setError(err instanceof Error ? err.message : "Could not start login. Try again.");
     } finally {
@@ -128,14 +122,14 @@ function Providers({ client, demo, onStart }: { client: AccountsClient; demo: bo
             // A busy account is signed in and working, for example on the summary of the last turn.
             const inUse = !ready && accounts.some((a) => a.canUse && a.state === "busy");
             const profile = provider.profiles[0];
-            const label = providerNames[provider.provider] ?? provider.label;
+            const label = provider.label;
             return (
               <li key={provider.provider}>
                 <div className="provider-name"><ProviderIcon provider={provider.provider} /><strong>{label}</strong></div>
                 <span className="provider-count">{accounts.length} {accounts.length === 1 ? "account" : "accounts"}</span>
                 <span className="aicli-badge" data-state={ready || inUse ? "ok" : "none"}>{ready ? "Ready" : inUse ? "In use" : accounts.length ? "Not ready" : "No login"}</span>
                 {!demo && provider.methods.pty && profile && (
-                  <button type="button" disabled={!!busy} aria-label={`Sign in to ${label}`} onClick={() => void start(profile)}>
+                  <button type="button" disabled={!!busy} aria-label={`Sign in to ${label}`} onClick={() => void start(provider, profile)}>
                     {busy === profile ? "Opening…" : "Sign in"}
                   </button>
                 )}

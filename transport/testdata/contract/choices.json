@@ -1,0 +1,63 @@
+{
+  "revision": "rev-1",
+  "expiresAt": "2026-01-02T03:19:05Z",
+  "tiers": [
+    {
+      "key": "key-high",
+      "name": "high"
+    }
+  ],
+  "efforts": [
+    {
+      "key": "key-high",
+      "name": "high"
+    }
+  ],
+  "models": [
+    {
+      "key": "key-vendor/big",
+      "name": "vendor/big"
+    }
+  ],
+  "providers": [
+    {
+      "key": "key-codex",
+      "name": "codex",
+      "stale": true,
+      "static": true,
+      "liveAt": "2026-01-02T03:04:05Z",
+      "models": [
+        {
+          "key": "key-Big 2",
+          "name": "Big 2",
+          "id": "vendor/big",
+          "rawId": "big-2",
+          "tier": "high",
+          "hidden": true,
+          "efforts": [
+            "high"
+          ],
+          "rawEfforts": [
+            {
+              "key": "key-xhigh",
+              "name": "xhigh"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "key-claude",
+      "name": "claude",
+      "unavailable": "catalog_unavailable",
+      "models": []
+    }
+  ],
+  "fallbacks": [
+    {
+      "key": "key-provider",
+      "name": "provider",
+      "denyKey": "deny-provider"
+    }
+  ]
+}

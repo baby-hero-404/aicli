@@ -10,12 +10,16 @@ import (
 	"github.com/baby-hero-404/aicli/internal/sealed"
 )
 
-// Adapters returns the adapters of the set.
+// Adapters returns the adapters of the set, in the order in which a host offers them unless it says otherwise.
 func Adapters() []cli.Adapter {
-	return []cli.Adapter{agy.Adapter{}, claude.Adapter{}, codex.Adapter{}}
+	return []cli.Adapter{claude.Adapter{}, codex.Adapter{}, agy.Adapter{}}
 }
 
 // New returns the registry of the set.
 func New() (*cli.Registry, error) {
-	return cli.NewRegistry(sealed.New(), Adapters(), profileset.List())
+	profiles, err := profileset.Load()
+	if err != nil {
+		return nil, err
+	}
+	return cli.NewRegistry(sealed.New(), Adapters(), profiles)
 }

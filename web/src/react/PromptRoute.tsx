@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import type { RouteChoice } from "../client";
+import type { Operation, RouteChoice } from "../client";
 import { ChoiceStatus, missingMessage, RoutePicker, useChoices, type Choices } from "./RoutePicker";
 
 type Mode = "auto" | "quality" | "advanced";
@@ -17,7 +17,7 @@ interface RouteFields {
 }
 
 /** Keep drafts separate. Only the active mode can put constraints on a request. */
-export function usePromptRoute(kind: "ask" | "jobs", enabled = true) {
+export function usePromptRoute(kind: Operation, enabled = true) {
   const [mode, setMode] = useState<Mode>("auto");
   const [tier, setTier] = useState("");
   const [custom, setAdvanced] = useState<RouteChoice>();

@@ -13,9 +13,12 @@ export interface ProviderMethods {
 
 export interface Provider {
   provider: string;
+  /** The name to show. */
   label: string;
   profiles: string[];
   methods: ProviderMethods;
+  /** The hosts of the provider's sign-in page, for readLoginOutput. */
+  signInHosts: string[];
   /** HOME-relative paths of the login files an import takes. */
   credentialFiles: string[];
   /** Models an account may be restricted to. */

@@ -2,7 +2,7 @@
 
 Written for an AI agent (or its author) that has to decide whether `aicli` fits a task and then
 drive it correctly. Everything here was run against `codex-cli 0.179.0`, `claude 2.1.353` and
-`agy 1.6.1` on 2026-12-19 unless a line says otherwise. Facts that are not recorded are marked
+`agy 1.6.1` on 2026-12-19, and the main paths again on 0.180.0, 2.1.357 and 1.6.3 on 2026-12-24, unless a line says otherwise. Facts that are not recorded are marked
 **unverified**.
 
 ## What aicli is
@@ -75,7 +75,7 @@ aicli-auth encrypt
 
 - One account per login; one lease at a time on a file-based login (refresh tokens must not be used twice).
 - Login files: Codex `.codex/auth.json`, Claude `.claude/.credentials.json`, agy `.gemini/antigravity-cli/antigravity-oauth-token`
-  (a login of agy 1.6.1 writes `antigravity-oauth-token-unified`; aicli reads either and prefers that one).
+  (a login since agy 1.6.1 writes `antigravity-oauth-token-unified`; aicli reads either and prefers that one).
   A login kept only in an OS keyring (for example Claude on macOS) has no file and cannot be imported.
 - `aicli-run --resume` with a store needs the session's recorded owner; it will not continue another account's session.
 - Details: [accounts.md](accounts.md).
@@ -87,7 +87,7 @@ aicli-auth encrypt
    `--network none` when the task allows. aicli does not filter egress.
 2. **"No tools" is a measured property, not a name.** Only `openai_codex_notools` and `claude_code_notools`
    passed `verify-notools` (on the versions above). **`antigravity_notools` failed**: do not rely on it. Re-run
-   `verify-notools` after every CLI upgrade; both no-tools profiles are pinned (Codex 0.177.3, Claude 2.1.348).
+   `verify-notools` after every CLI upgrade; both no-tools profiles are pinned (Codex 0.180.0, Claude 2.1.357).
 3. **Never put a secret in an argument, `--env` or the prompt.** Logins go through files or `--pass-env`; values are
    redacted by exact match, which is not a barrier against a model that rewrites them.
 4. **Never mount `$HOME`.** aicli refuses it; do not work around it with a symlink.
@@ -112,14 +112,15 @@ aicli-auth encrypt
   and policy refuses it): use `--root` or `AICLI_TOOLS_ROOT` outside `$HOME`.
 - With `claude --json-schema`, the answer arrives as a `StructuredOutput` pseudo-tool; aicli hides it and delivers the
   JSON as the final text. It does not validate the answer against your schema.
-- Account quota is visible in the CLIs, not in aicli: Claude's stream has `rate_limit_event` lines; `agy usage --json`
-  reports `remaining_fraction` and `reset_time` per model group. aicli does not route on them yet.
+- `aicli.Client.Quota` reads the quota of a Codex (0.177.3, 0.180.0) or agy (1.6.1, 1.6.3) login; Claude has no such probe, but its stream
+  has `rate_limit_event` lines. aicli does not route on any of them yet.
 
 ## Extending it
 
 A new CLI is a `cli.Adapter` (output format and decoder, resume and schema argument forms, version parsing) plus a
 `profile.Profile`; no vendor name belongs in `run`, `rules` or `account` (an architecture test enforces it).
-The agy installer in `toolchain` is still agy-specific. See [cli/adapters.md](cli/adapters.md).
+`aicli.BuiltinProviders()` lists the CLIs that aicli ships, for `aicli.Config.Providers`. Start with the research sheet in
+[cli/new-provider.md](cli/new-provider.md); [cli/adapters.md](cli/adapters.md) describes the interfaces.
 
 ## Where to read next
 

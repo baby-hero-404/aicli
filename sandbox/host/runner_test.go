@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/internal/pintest"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/sandbox"
@@ -175,8 +176,8 @@ cat > "$OUT/input"
 	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte(record), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	setFakeClaudeVersion(t, dir, "2.1.348")
-	setFakeCodexVersion(t, dir, "0.177.3")
+	setFakeClaudeVersion(t, dir, pintest.Version("claude_code_notools"))
+	setFakeCodexVersion(t, dir, pintest.Version("openai_codex_notools"))
 	return dir
 }
 
@@ -284,7 +285,7 @@ func TestRunnerNoToolsStdin(t *testing.T) {
 			setFakeCodexVersion(t, bin, "0.178.0")
 			req.Env["OUT"] = t.TempDir()
 			res, err = runner.Run(t.Context(), req)
-			if !errors.Is(err, run.ErrVersionMismatch) || !strings.Contains(err.Error(), "0.177.3") {
+			if !errors.Is(err, run.ErrVersionMismatch) || !strings.Contains(err.Error(), pintest.Version("openai_codex_notools")) {
 				t.Fatalf("unverified Codex version: %+v, %v", res, err)
 			}
 			if _, err := os.Stat(filepath.Join(req.Env["OUT"], "input")); !os.IsNotExist(err) {
@@ -300,7 +301,7 @@ func TestRunnerNoToolsStdin(t *testing.T) {
 			if err := os.Mkdir(state, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			setFakeCodexVersion(t, bin, "0.177.3")
+			setFakeCodexVersion(t, bin, pintest.Version("openai_codex_notools"))
 			req.Env["OUT"] = out
 			if res, err := runner.Run(t.Context(), req); err != nil || !res.Success {
 				t.Fatalf("run with a pre-existing .aicli: %+v, %v", res, err)
@@ -318,7 +319,7 @@ func TestRunnerClaudeNoToolsIsPinned(t *testing.T) {
 	bin := writeFakeCLIs(t)
 	runner := &run.Runner{Runtime: newRuntime(t, guarded, func(c *Config) { c.PATH = bin + ":" + defaultPATH })}
 	p, ok := profileset.Lookup("claude_code_notools")
-	if !ok || p.PinnedVersion != "2.1.348" {
+	if !ok || p.PinnedVersion == "" {
 		t.Fatalf("claude_code_notools = %+v, %v", p, ok)
 	}
 	out := t.TempDir()
@@ -335,7 +336,7 @@ func TestRunnerClaudeNoToolsIsPinned(t *testing.T) {
 
 	setFakeClaudeVersion(t, bin, "2.1.353")
 	req.Env["OUT"] = t.TempDir()
-	if _, err := runner.Run(t.Context(), req); !errors.Is(err, run.ErrVersionMismatch) || !strings.Contains(err.Error(), "2.1.348") {
+	if _, err := runner.Run(t.Context(), req); !errors.Is(err, run.ErrVersionMismatch) || !strings.Contains(err.Error(), p.PinnedVersion) {
 		t.Fatalf("other claude release: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(req.Env["OUT"], "input")); !os.IsNotExist(err) {
@@ -395,7 +396,7 @@ func TestRunner_RefusesUnprovenAntigravityNoTools(t *testing.T) {
 func TestGate_VersionProbeMustExitCleanly(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "codex")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'codex-cli 0.177.3'\nexit 3\n"), 0o755); err != nil {
+	if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'codex-cli "+pintest.Version("openai_codex_notools")+"'\nexit 3\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	rt := newRuntime(t, func(c *Config) { c.PATH = dir + ":" + defaultPATH })

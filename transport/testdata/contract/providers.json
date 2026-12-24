@@ -1,0 +1,30 @@
+{
+  "items": [
+    {
+      "provider": "cli:codex",
+      "label": "Codex",
+      "profiles": [
+        "codex",
+        "codex_notools"
+      ],
+      "methods": {
+        "pty": true,
+        "import": true,
+        "apiKey": true
+      },
+      "signInHosts": [
+        "auth.example.com"
+      ],
+      "credentialFiles": [
+        ".codex/auth.json"
+      ],
+      "models": [
+        "big-2"
+      ],
+      "efforts": [
+        "low",
+        "xhigh"
+      ]
+    }
+  ]
+}

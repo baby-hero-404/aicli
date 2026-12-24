@@ -141,7 +141,7 @@ A tool is matched by name in the command line, so in a chain such as `claude ...
   --ignore-scripts`); the only one that runs is claude-code's own `install.cjs`, which was read: it
   links the platform binary from an integrity-checked optional dependency, with no network access.
 - **Integrity**: npm verifies package integrity hashes at the exact version; agy is downloaded
-  only from its release bucket and checked against the SHA-512 in its release manifest (recorded
+  only from its release bucket (declared in its adapter as `ToolSpec.Manifest`) and checked against the SHA-512 in its release manifest (recorded
   in `<root>/agy/<version>/INSTALL.txt`). agy only publishes a manifest for its latest release, so
   older agy versions can be kept and switched to, but not newly installed.
 - **Atomic**: a version is installed into `<root>/.staging`, its binary is run from a read-only

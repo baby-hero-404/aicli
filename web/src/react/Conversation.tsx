@@ -46,7 +46,7 @@ function ConversationView({ conversationId, suggestions, className }: Conversati
   const [pendingTurn, setPendingTurn] = useState<string | null>(null);
   const [cancellingTurn, setCancellingTurn] = useState<string | null>(null);
   const [choice, setChoice] = useState<RouteChoice>({});
-  const choices = useChoices("jobs", info?.route !== undefined);
+  const choices = useChoices("chat", info?.route !== undefined);
 
   // A choice names models of one provider, so it ends when the next message goes to another one.
   const show = useCallback((next: ConversationInfo) => {

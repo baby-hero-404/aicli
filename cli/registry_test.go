@@ -433,7 +433,7 @@ func (fakeAdapter) ParseVersion(b []byte) (string, bool) { return cli.FirstVersi
 func TestNewRegistry_Validation(t *testing.T) {
 	key := sealed.New()
 	fake := fakeAdapter{name: "fake"}
-	plain := profile.Profile{CLI: "fake", Command: "fake", Args: []string{"-"}}
+	plain := profile.Profile{CLI: "fake", Command: "fake", Role: profile.RoleAgent, Args: []string{"-"}}
 	with := func(change func(*profile.Profile)) map[string]profile.Profile {
 		p := plain.Clone()
 		change(&p)
@@ -452,6 +452,9 @@ func TestNewRegistry_Validation(t *testing.T) {
 		{"adapter without a name", key, []cli.Adapter{fakeAdapter{}}, nil, "empty name"},
 		{"duplicate adapter name", key, []cli.Adapter{fake, fake}, nil, "duplicate"},
 		{"profile whose adapter is missing", key, builtin.Adapters(), with(func(*profile.Profile) {}), "not registered"},
+		{"no role", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.Role = "" }), "role"},
+		{"unknown role", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.Role = "chat" }), "role"},
+		{"free of tools, but for jobs", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.NoTools = true }), "role"},
 		{"stream args without streaming", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.StreamArgs = []string{"-s"} }), "streaming"},
 		{"session args without warm start", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.SessionArgs = []string{"-s"} }), "warm start"},
 		{"schema flag without schema delivery", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.OutputSchemaFlag = "--schema" }), "schema delivery"},
@@ -475,7 +478,7 @@ func TestNewRegistry_Validation(t *testing.T) {
 // A CLI without an optional capability is refused, never served by a stand-in.
 func TestRegistry_MissingCapabilities(t *testing.T) {
 	reg, err := cli.NewRegistry(sealed.New(), []cli.Adapter{fakeAdapter{name: "fake"}},
-		map[string]profile.Profile{"fake": {CLI: "fake", Command: "fake"}})
+		map[string]profile.Profile{"fake": {CLI: "fake", Command: "fake", Role: profile.RoleAgent}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,14 +592,18 @@ func TestEvidenceOfTheBaseImage(t *testing.T) {
 		ref, version string
 		want         cli.Evidence
 	}{
-		{"openai_codex_notools", "0.177.3", cli.Evidence{Text: true}},
+		{"openai_codex_notools", "0.180.0", cli.Evidence{Text: true}},
 		{"openai_codex_notools", "0.178.0", cli.Evidence{}},
+		{"openai_codex", "0.180.0", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}},
 		{"openai_codex", "0.177.3", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true}},
 		{"openai_codex", "0.178.0", cli.Evidence{}},
-		{"claude_code_notools", "2.1.348", cli.Evidence{Text: true}},
+		{"claude_code_notools", "2.1.357", cli.Evidence{Text: true}},
+		{"claude_code_notools", "2.1.348", cli.Evidence{}}, // recorded, but no longer the pin
+		{"claude_code", "2.1.357", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}},
 		{"claude_code", "2.1.348", cli.Evidence{Agent: true, Stream: true, Schema: true}},
 		{"claude_code", "2.1.349", cli.Evidence{}},
-		{"antigravity_notools", "1.6.1", cli.Evidence{}},
+		{"antigravity", "1.6.3", cli.Evidence{Agent: true, Stream: true, Resume: true, ResumeModel: true}},
+		{"antigravity_notools", "1.6.3", cli.Evidence{}},
 	} {
 		if got := r.Evidence(tt.ref, tt.version); got != tt.want {
 			t.Errorf("%s on %s: %+v, want %+v", tt.ref, tt.version, got, tt.want)
@@ -638,9 +645,11 @@ func TestRecordedLoginQuestions(t *testing.T) {
 		models, quota bool
 	}{
 		{"antigravity", "1.6.1", true, true},
-		{"antigravity", "1.6.3", false, false},
+		{"antigravity", "1.6.3", true, true},
+		{"antigravity", "1.6.2", false, false},
 		{"openai_codex", "0.177.3", true, true},
-		{"openai_codex", "0.180.0", false, false},
+		{"openai_codex", "0.180.0", true, true},
+		{"openai_codex", "0.179.0", false, false},
 	}
 	for _, tt := range tests {
 		l, err := reg.Models(tt.ref)

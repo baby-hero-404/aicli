@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"errors"
 	"math"
 	"net/http"
@@ -76,10 +77,13 @@ func (a *api) failedCall(w http.ResponseWriter, err error, attempts []aicli.Atte
 	if wait := e.RetryAfter.Sub(a.cfg.Now()); !e.RetryAfter.IsZero() && wait > 0 && e.Kind != routing.KindAttemptsExhausted {
 		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 	}
-	a.json(w, StatusOf(e.Kind), struct {
-		httpx.ErrorBody
-		Attempts []attemptDTO `json:"attempts,omitempty"`
-	}{httpx.NewErrorBody(w, string(e.Kind), e.Detail), toAttempts(attempts)})
+	a.json(w, StatusOf(e.Kind), errorDTO{httpx.NewErrorBody(w, string(e.Kind), e.Detail), toAttempts(attempts)})
+}
+
+// errorDTO is the error of a call, with what it started before it failed.
+type errorDTO struct {
+	httpx.ErrorBody
+	Attempts []attemptDTO `json:"attempts,omitempty"`
 }
 
 // selectionDTO holds the keys that GET /models gave out, by what they choose.
@@ -190,14 +194,10 @@ func toResult(r aicli.Result) resultDTO {
 	return out
 }
 
-// models lists the choices for a prompt, or for jobs and conversations with ?for=jobs.
+// models lists the choices for a prompt, or with ?for= another kind of call.
 func (a *api) models(w http.ResponseWriter, r *http.Request, _ conversation.Principal) {
-	use := r.URL.Query().Get("for")
-	if use != "" && use != "ask" && use != "jobs" {
-		a.fail(w, http.StatusBadRequest, string(routing.KindInvalidRequest), "for must be ask or jobs")
-		return
-	}
-	list, err := a.cfg.Client.ChoiceList(r.Context(), use == "jobs")
+	op := cmp.Or(routing.Operation(r.URL.Query().Get("for")), routing.OpAsk)
+	list, err := a.cfg.Client.ChoiceList(r.Context(), op)
 	if err != nil {
 		a.clientError(w, err)
 		return
@@ -273,11 +273,15 @@ func (a *api) settings(w http.ResponseWriter, s aicli.Settings, err error) {
 		a.clientError(w, err)
 		return
 	}
+	a.json(w, http.StatusOK, toSettings(s))
+}
+
+func toSettings(s aicli.Settings) settingsDTO {
 	out := settingsDTO{Revision: s.Revision, Settings: s.Own, Effective: s.Settings, Sources: s.Origin, Editable: s.Editable}
 	if out.Editable == nil {
 		out.Editable = []routing.Field{}
 	}
-	a.json(w, http.StatusOK, out)
+	return out
 }
 
 type patchRequest struct {
@@ -354,9 +358,13 @@ func (a *api) info(w http.ResponseWriter, r *http.Request, h *aicli.Conversation
 		a.clientError(w, err)
 		return
 	}
+	a.json(w, status, toInfo(in))
+}
+
+func toInfo(in aicli.ConversationInfo) routedDTO {
 	d := toRouted(in.Conversation)
 	d.Route, d.SwitchTo, d.Locks = toTurnRoute(in.Route.Now), in.Route.SwitchTo, in.Route.Locks
-	a.json(w, status, d)
+	return d
 }
 
 // handle opens the conversation of the path.
@@ -413,10 +421,12 @@ func (a *api) listRouted(w http.ResponseWriter, r *http.Request, _ conversation.
 			out = append(out, toRouted(c))
 		}
 	}
-	a.json(w, http.StatusOK, struct {
-		Items      []routedDTO `json:"items"`
-		NextCursor string      `json:"nextCursor,omitempty"`
-	}{out, next})
+	a.json(w, http.StatusOK, routedPage{out, next})
+}
+
+type routedPage struct {
+	Items      []routedDTO `json:"items"`
+	NextCursor string      `json:"nextCursor,omitempty"`
 }
 
 func (a *api) getRouted(w http.ResponseWriter, r *http.Request, _ conversation.Principal) {
@@ -447,16 +457,23 @@ func (a *api) sendRouted(w http.ResponseWriter, r *http.Request, p conversation.
 	if duplicate {
 		status = http.StatusOK
 	}
-	d := struct {
-		turnDTO
-		Failure string    `json:"failure,omitempty"`
-		Reason  string    `json:"reason,omitempty"`
-		Route   *routeDTO `json:"route,omitempty"`
-	}{turnDTO: toTurn(t), Failure: string(t.Failure), Reason: t.Reason}
+	a.json(w, status, toSent(t))
+}
+
+// sentDTO is a turn that was started, or for a message that was sent before what became of it.
+type sentDTO struct {
+	turnDTO
+	Failure string    `json:"failure,omitempty"`
+	Reason  string    `json:"reason,omitempty"`
+	Route   *routeDTO `json:"route,omitempty"`
+}
+
+func toSent(t conversation.Turn) sentDTO {
+	d := sentDTO{turnDTO: toTurn(t), Failure: string(t.Failure), Reason: t.Reason}
 	if t.Route != nil {
 		d.Route = toTurnRoute(*t.Route)
 	}
-	a.json(w, status, d)
+	return d
 }
 
 type switchRequest struct {

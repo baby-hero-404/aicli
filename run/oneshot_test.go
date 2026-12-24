@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/baby-hero-404/aicli/internal/pintest"
 	"github.com/baby-hero-404/aicli/sandbox"
 	"github.com/baby-hero-404/aicli/sandbox/sandboxmock"
 )
@@ -17,7 +18,7 @@ import (
 func claudeOK(t *testing.T) string { return streamFixture(t, "claude", "synthetic-text.jsonl") }
 
 func claudeProbe() *sandbox.CommandResult {
-	return &sandbox.CommandResult{Stdout: "2.1.348 (Claude Code)"}
+	return &sandbox.CommandResult{Stdout: pintest.Version("claude_code_notools") + " (Claude Code)"}
 }
 
 func oneShot(t *testing.T, results []*sandbox.CommandResult, req OneShotRequest) (*OneShotResult, error, *sandboxmock.Runtime) {
@@ -209,7 +210,7 @@ func TestOneShot_CredentialDirIsReadNotMounted(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".codex", "auth.json"), []byte(`{"a":"opaque-login-value-xyz"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.3"}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}}, OneShotRequest{Profile: "openai_codex_notools", Prompt: "x", CredentialDir: dir})
+	res, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli " + pintest.Version("openai_codex_notools")}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}}, OneShotRequest{Profile: "openai_codex_notools", Prompt: "x", CredentialDir: dir})
 	if err != nil || !res.Success {
 		t.Fatalf("OneShot = %+v, %v", res, err)
 	}
@@ -235,7 +236,7 @@ func TestOneShot_CredentialValuesAreRedactedFromTheMessage(t *testing.T) {
 
 func TestOneShot_ModelAndSchema(t *testing.T) {
 	schema := json.RawMessage(`{ "type": "object" }`)
-	_, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli 0.177.3"}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}},
+	_, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli " + pintest.Version("openai_codex_notools")}, {Stdout: streamFixture(t, "codex", "synthetic-text.jsonl")}},
 		OneShotRequest{Profile: "openai_codex_notools", Prompt: "x", Model: "gpt-x-1", OutputSchema: schema})
 	if err != nil {
 		t.Fatal(err)

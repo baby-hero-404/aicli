@@ -398,7 +398,7 @@ func TestRawEffortAndHiddenModels(t *testing.T) {
 	_, err = f.ask(raw)
 	kind(t, err, routing.KindNoEligibleRoute)
 	has := func() bool {
-		cat, err := f.client.Catalog(t.Context(), false)
+		cat, err := f.client.Catalog(t.Context(), routing.OpAsk)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -429,7 +429,7 @@ func TestHiddenModelsAndFallback(t *testing.T) {
 	f.runner.models["x"] = append(f.runner.models["x"], hidden)
 	f.refresh()
 	listed := func() bool {
-		cat, err := f.client.Catalog(t.Context(), false)
+		cat, err := f.client.Catalog(t.Context(), routing.OpAsk)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -479,7 +479,7 @@ func TestHiddenModelWithdrawnAfterPlanning(t *testing.T) {
 
 func TestCatalog(t *testing.T) {
 	f := newFixture(t, nil)
-	first, err := f.client.Catalog(t.Context(), false)
+	first, err := f.client.Catalog(t.Context(), routing.OpAsk)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestCatalog(t *testing.T) {
 	if m := first.Providers[1].Models[0]; m.ID != "atlas" || m.RawID != "atlas-v2" || m.Tier != model.High || len(m.Efforts) != 3 || m.RawEfforts != nil || m.Name != "Label of atlas-v2" {
 		t.Errorf("model = %+v", m)
 	}
-	if again, _ := f.client.Catalog(t.Context(), false); again.Revision != first.Revision {
+	if again, _ := f.client.Catalog(t.Context(), routing.OpAsk); again.Revision != first.Revision {
 		t.Error("the revision changes by itself")
 	}
 	for name, change := range map[string]func(){
@@ -503,14 +503,14 @@ func TestCatalog(t *testing.T) {
 		},
 		"a permission": func() { f.perms.Providers = f.perms.Providers[:1] },
 	} {
-		before, _ := f.client.Catalog(t.Context(), false)
+		before, _ := f.client.Catalog(t.Context(), routing.OpAsk)
 		change()
-		if after, _ := f.client.Catalog(t.Context(), false); after.Revision == before.Revision {
+		if after, _ := f.client.Catalog(t.Context(), routing.OpAsk); after.Revision == before.Revision {
 			t.Errorf("%s keeps the revision", name)
 		}
 	}
 	f.now = f.now.Add(discovery.DefaultLifetime)
-	late, err := f.client.Catalog(t.Context(), false)
+	late, err := f.client.Catalog(t.Context(), routing.OpAsk)
 	if err != nil || late.Providers[0].Unavailable != routing.KindCatalogUnavailable || len(late.Providers[0].Models) != 0 {
 		t.Errorf("expired: %+v, %v", late, err)
 	}
@@ -746,7 +746,7 @@ func TestCatalogModelHiddenOnOneLoginOnly(t *testing.T) {
 			f.signIn("y", "cli:codex", "openai_codex", nil)
 			f.refresh()
 			f.perms.Providers[0].Hidden = []string{"reed"}
-			cat, err := f.client.Catalog(t.Context(), false)
+			cat, err := f.client.Catalog(t.Context(), routing.OpAsk)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -790,7 +790,7 @@ func TestFallbackChoices(t *testing.T) {
 				}
 				return nil
 			}
-			list, err := f.client.ChoiceList(t.Context(), false)
+			list, err := f.client.ChoiceList(t.Context(), routing.OpAsk)
 			if err != nil {
 				t.Fatal(err)
 			}

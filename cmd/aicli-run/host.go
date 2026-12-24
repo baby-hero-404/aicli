@@ -18,18 +18,19 @@ import (
 	"github.com/baby-hero-404/aicli"
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/conversation"
-	convstore "github.com/baby-hero-404/aicli/conversation/filestore"
 	"github.com/baby-hero-404/aicli/discovery"
-	modelstore "github.com/baby-hero-404/aicli/discovery/filestore"
+	"github.com/baby-hero-404/aicli/internal/hostsetup"
 	"github.com/baby-hero-404/aicli/internal/storage"
 	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/routing"
-	policystore "github.com/baby-hero-404/aicli/routing/filestore"
 	"github.com/baby-hero-404/aicli/run"
 )
 
 // configEnv names the host configuration when --config is not given.
 const configEnv = "AICLI_CONFIG"
+
+// sessionsDir is where the CLIs keep the sessions of conversations, beside the stores.
+const sessionsDir = "sessions"
 
 // hostConfig is the file that says who the terminal acts as and what it may use. Whoever can write it
 // decides that, so it belongs to the host's administrator.
@@ -100,11 +101,11 @@ func (d *duration) UnmarshalJSON(b []byte) error {
 }
 
 func builtinProviders() []providerConfig {
-	return []providerConfig{
-		{Name: "claude", Text: "claude_code_notools", Agent: "claude_code"},
-		{Name: "codex", Text: "openai_codex_notools", Agent: "openai_codex"},
-		{Name: "agy", Agent: "antigravity"},
+	var out []providerConfig
+	for _, p := range aicli.BuiltinProviders() {
+		out = append(out, providerConfig{Name: p.Name, Text: p.Text, Agent: p.Agent})
 	}
+	return out
 }
 
 func readConfig(path string) (*hostConfig, error) {
@@ -180,7 +181,7 @@ func checkState(dir string) error {
 		return fmt.Errorf("read the state directory: %w", err)
 	}
 	for _, e := range entries {
-		if !slices.Contains([]string{"models", "routing", "conversations", "sessions"}, e.Name()) {
+		if !slices.Contains(append(hostsetup.Parts(), sessionsDir), e.Name()) {
 			return fmt.Errorf("%w: the state directory also holds %s; use a new one", storage.ErrUnsupported, e.Name())
 		}
 		part := filepath.Join(dir, e.Name())
@@ -215,15 +216,7 @@ func openClient(c *hostConfig, d deps, logger *slog.Logger) (*aicli.Client, erro
 	if err := os.MkdirAll(c.State, 0o700); err != nil {
 		return nil, fmt.Errorf("create the state directory: %w", err)
 	}
-	cache, err := modelstore.New(filepath.Join(c.State, "models"))
-	if err != nil {
-		return nil, err
-	}
-	policy, err := policystore.New(filepath.Join(c.State, "routing"))
-	if err != nil {
-		return nil, err
-	}
-	conversations, err := convstore.New(filepath.Join(c.State, "conversations"))
+	stores, err := hostsetup.Files(c.State)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +232,7 @@ func openClient(c *hostConfig, d deps, logger *slog.Logger) (*aicli.Client, erro
 	if d.newRunner != nil {
 		runner = d.newRunner(rt)
 	}
-	models, err := discovery.New(discovery.Config{Accounts: store, Cache: cache, Runner: runner, Rules: rules, Static: c.StaticModels, Logger: logger})
+	models, err := discovery.New(discovery.Config{Accounts: store, Cache: stores.Models, Runner: runner, Rules: rules, Static: c.StaticModels, Logger: logger})
 	if err != nil {
 		return nil, err
 	}
@@ -257,12 +250,12 @@ func openClient(c *hostConfig, d deps, logger *slog.Logger) (*aicli.Client, erro
 		Runner: runner, Accounts: models.Watch(store), Models: models, Providers: providers,
 		Identity:    func(context.Context) (account.Subject, error) { return c.subject(), nil },
 		Permissions: func(context.Context, account.Subject) (routing.Permissions, error) { return c.permissions(), nil },
-		Settings:    c.Settings, Policy: policy, Text: aicli.TextLimits{Timeout: time.Duration(c.TextTimeout)},
+		Settings:    c.Settings, Policy: stores.Policy, Text: aicli.TextLimits{Timeout: time.Duration(c.TextTimeout)},
 		AllowUnverifiedJobs: c.AllowUnverifiedJobs, Workspace: c.workspace,
 		Logger: logger,
 		Conversations: &conversation.Config{
-			Store:   conversations,
-			Routing: &conversation.Routing{StateRoot: filepath.Join(c.State, "sessions"), MoveLogins: true, Transfer: transfer},
+			Store:   stores.Conversations,
+			Routing: &conversation.Routing{StateRoot: filepath.Join(c.State, sessionsDir), MoveLogins: true, Transfer: transfer},
 		},
 	})
 }

@@ -105,7 +105,7 @@ func (r *scriptRuntime) Run(ctx context.Context, req sandbox.CommandRequest) (*s
 func fakeRunner(t *testing.T, a cli.Adapter, rt *scriptRuntime) *Runner {
 	t.Helper()
 	p := profile.Profile{
-		CLI: a.Name(), Command: "fakecli", Args: []string{"-p", profile.PromptFileInstruction}, CredentialProvider: "cli:fake",
+		CLI: a.Name(), Command: "fakecli", Role: profile.RoleAgent, Args: []string{"-p", profile.PromptFileInstruction}, CredentialProvider: "cli:fake",
 		CredentialFiles: []string{".fake/auth.json"}, CredentialEnv: []string{"FAKE_API_KEY"}, StateDirs: []string{".fake"},
 	}
 	reg, err := cli.NewRegistry(sealed.New(), []cli.Adapter{a}, map[string]profile.Profile{"fake": p})
@@ -272,7 +272,7 @@ func TestListModelsNeedsEvidence(t *testing.T) {
 	for _, tt := range []struct {
 		ref, version string
 		safe         bool
-	}{{"openai_codex", "0.177.3", true}, {"openai_codex", "0.179.0", false}, {"antigravity", "1.6.1", true}, {"antigravity", "1.6.3", false}, {"claude_code", "2.1.348", false}} {
+	}{{"openai_codex", "0.180.0", true}, {"openai_codex", "0.177.3", true}, {"openai_codex", "0.179.0", false}, {"antigravity", "1.6.1", true}, {"antigravity", "1.6.3", true}, {"antigravity", "1.6.2", false}, {"claude_code", "2.1.357", false}} {
 		e, err := (&Runner{}).ModelEvidence(tt.ref, tt.version)
 		if err != nil || e.Safe != tt.safe || e.AliasOnly || len(e.Efforts)+len(e.Models) > 0 {
 			t.Errorf("%s: %+v, %v", tt.ref, e, err)

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useState } from "react";
-import { selectKeys, type ChoiceList, type ModelChoice, type RouteChoice, type Selection } from "../client";
+import { selectKeys, type ChoiceList, type ModelChoice, type Operation, type RouteChoice, type Selection } from "../client";
 import { useClient } from "./AicliProvider";
 import { describe } from "./describe";
 import { cls } from "./MessageList";
@@ -20,7 +20,7 @@ export interface Choices {
 }
 
 /** Loads what the user may choose, again shortly before the keys expire, and whenever `reload` is called. */
-export function useChoices(use: "ask" | "jobs", enabled = true): Choices {
+export function useChoices(use: Operation, enabled = true): Choices {
   const client = useClient();
   const [catalog, setCatalog] = useState<{ use: typeof use; list?: ChoiceList; error?: string }>();
   const { list, error } = catalog?.use === use ? catalog : {};

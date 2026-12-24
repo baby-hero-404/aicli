@@ -19,6 +19,7 @@ func TestRecordedRuns(t *testing.T) {
 		{"codex-0.177.3-schema.jsonl", stream.KindTurnCompleted},
 		{"codex-0.177.3-auth.jsonl", stream.KindTurnFailed},
 		{"codex-0.177.3-cut.jsonl", ""},
+		{"codex-0.180.0-schema.jsonl", stream.KindTurnCompleted},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {

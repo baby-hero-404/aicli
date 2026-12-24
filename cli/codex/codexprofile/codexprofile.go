@@ -9,8 +9,10 @@ import "github.com/baby-hero-404/aicli/profile"
 func All() map[string]profile.Profile {
 	return map[string]profile.Profile{
 		"openai_codex": {
-			CLI:     "codex",
-			Command: "codex",
+			CLI:         "codex",
+			DisplayName: "Codex",
+			Role:        profile.RoleAgent,
+			Command:     "codex",
 			// Plain text output by default; with Request.OnEvent the adapter adds `--json` and
 			// decodes the JSONL events (cli/codex). Resume uses `codex exec resume <id>`.
 			// Off: the apps connected to a ChatGPT account, which act outside the sandbox, and the plugins
@@ -31,14 +33,17 @@ func All() map[string]profile.Profile {
 			LoginCommand:    []string{"codex", "login"},
 			// Plain `codex login` waits for the browser on a local port of its own machine.
 			RemoteLoginCommand: []string{"codex", "login", "--device-auth"},
-			// Delivered in jobs on codex 0.177.3 and 0.179.0 (see Evidence in cli/codex).
+			SignInHosts:        []string{"auth.openai.com"},
+			// Delivered in jobs on codex 0.177.3, 0.179.0 and 0.180.0 (see Evidence in cli/codex).
 			OutputSchemaFlag: "--output-schema", OutputSchemaMode: "file",
 		},
 		"openai_codex_notools": {
 			CLI:           "codex",
+			DisplayName:   "Codex",
+			Role:          profile.RoleText,
 			Command:       "codex",
 			NoTools:       true,
-			PinnedVersion: "0.177.3",
+			PinnedVersion: "0.180.0",
 			// Run supplies a private, text-only model catalog. Read-only alone still
 			// exposes tools, and built-in model metadata can enable patch or code mode.
 			Args: []string{
@@ -63,6 +68,7 @@ func All() map[string]profile.Profile {
 			CredentialEnv:      []string{"CODEX_API_KEY"},
 			LoginCommand:       []string{"codex", "login"},
 			RemoteLoginCommand: []string{"codex", "login", "--device-auth"},
+			SignInHosts:        []string{"auth.openai.com"},
 			OutputSchemaFlag:   "--output-schema", OutputSchemaMode: "file",
 		},
 	}

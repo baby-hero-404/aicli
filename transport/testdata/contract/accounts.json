@@ -1,0 +1,98 @@
+{
+  "items": [
+    {
+      "id": "codex-1",
+      "label": "Team login",
+      "provider": "cli:codex",
+      "profile": "codex",
+      "scope": "group",
+      "groups": [
+        "team"
+      ],
+      "priority": 10,
+      "state": "cooldown",
+      "cooldownUntil": "2026-01-02T04:04:05Z",
+      "canManage": true,
+      "canUse": true,
+      "mine": true,
+      "owner": "alice",
+      "models": [
+        "big-2"
+      ],
+      "modelCooldowns": {
+        "big-2": "2026-01-02T04:04:05Z"
+      },
+      "activeLeases": 1,
+      "credentialKind": "files"
+    },
+    {
+      "id": "ok",
+      "scope": "global",
+      "priority": 0,
+      "state": "ok",
+      "canManage": true,
+      "canUse": true,
+      "mine": false,
+      "credentialKind": "apiKey"
+    },
+    {
+      "id": "busy",
+      "scope": "global",
+      "priority": 0,
+      "state": "busy",
+      "canManage": true,
+      "canUse": true,
+      "mine": false,
+      "activeLeases": 1,
+      "credentialKind": "apiKey"
+    },
+    {
+      "id": "auth",
+      "scope": "global",
+      "priority": 0,
+      "state": "auth_invalid",
+      "canManage": true,
+      "canUse": true,
+      "mine": false,
+      "credentialKind": "apiKey"
+    },
+    {
+      "id": "uncertain",
+      "scope": "global",
+      "priority": 0,
+      "state": "uncertain",
+      "canManage": true,
+      "canUse": true,
+      "mine": false,
+      "credentialKind": "apiKey"
+    },
+    {
+      "id": "disabled",
+      "scope": "global",
+      "priority": 0,
+      "state": "disabled",
+      "canManage": true,
+      "canUse": true,
+      "mine": false,
+      "credentialKind": "apiKey"
+    },
+    {
+      "id": "corrupt",
+      "priority": 0,
+      "state": "corrupt",
+      "canManage": true,
+      "canUse": false,
+      "mine": false
+    }
+  ],
+  "subject": {
+    "userId": "alice",
+    "groups": [
+      "team"
+    ],
+    "isAdmin": true
+  },
+  "policy": {
+    "allowUserPublish": true
+  }
+}

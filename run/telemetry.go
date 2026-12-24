@@ -25,6 +25,10 @@ type cliTelemetry struct {
 		// agy leaves it out of input_tokens and total_tokens.
 		AgyCacheRead int64 `json:"cache_read_tokens"`
 	} `json:"usage"`
+	// Event and Result are set when the summary is wrapped in the last event of a stream. Result is
+	// something else in other output, for example the text of the answer.
+	Event  string          `json:"event"`
+	Result json.RawMessage `json:"result"`
 }
 
 // Telemetry is the normalized usage a CLI reported on exit.
@@ -51,6 +55,12 @@ func ParseTelemetry(output string) (Telemetry, bool) {
 		var t cliTelemetry
 		if err := json.Unmarshal([]byte(blob), &t); err != nil {
 			continue
+		}
+		if t.Event == "result" {
+			var inner cliTelemetry
+			if json.Unmarshal(t.Result, &inner) == nil {
+				t = inner
+			}
 		}
 		var candidate Telemetry
 		matched := false

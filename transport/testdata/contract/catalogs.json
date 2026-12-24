@@ -1,0 +1,76 @@
+{
+  "items": [
+    {
+      "accountId": "codex-1",
+      "provider": "cli:codex",
+      "cli": "codex",
+      "version": "1.2.3",
+      "source": "live",
+      "simulated": true,
+      "available": true,
+      "stale": true,
+      "aliasOnly": true,
+      "liveAt": "2026-01-02T03:04:05Z",
+      "expiresAt": "2026-01-02T04:04:05Z",
+      "lastAttempt": "2026-01-02T03:04:05Z",
+      "lastError": "timeout",
+      "weak": {
+        "at": "2026-01-02T03:04:05Z",
+        "source": "bundled",
+        "models": [
+          {
+            "id": "big-2",
+            "name": "Big 2",
+            "aliases": [
+              "big"
+            ],
+            "rawEfforts": [
+              "low",
+              "xhigh"
+            ],
+            "defaultEffort": "low",
+            "contextWindow": 200000,
+            "inputTypes": [
+              "text",
+              "image"
+            ]
+          }
+        ]
+      },
+      "models": [
+        {
+          "id": "big-2",
+          "name": "Big 2",
+          "aliases": [
+            "big"
+          ],
+          "efforts": {
+            "high": "xhigh"
+          },
+          "rawEfforts": [
+            "low",
+            "xhigh"
+          ],
+          "defaultEffort": "low",
+          "contextWindow": 200000,
+          "inputTypes": [
+            "text",
+            "image"
+          ],
+          "tier": "high",
+          "routable": true,
+          "movedAliases": [
+            "big"
+          ]
+        },
+        {
+          "id": "small-1",
+          "pending": true,
+          "restricted": true,
+          "routable": false
+        }
+      ]
+    }
+  ],
+  "simulated": true
+}

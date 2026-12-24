@@ -166,7 +166,7 @@ func TestRunsOverHTTP(t *testing.T) {
 
 func TestConversationOverHTTP(t *testing.T) {
 	s := newSite(t, nil)
-	list := s.choices("jobs")
+	list := s.choices("chat")
 	var c routedDTO
 	status, body := s.call("alice", "POST", "/conversations", map[string]any{"task": "repo", "title": "t", "selection": map[string]any{"tier": key(t, list.Tiers, "high")}}, &c)
 	if status != 201 || c.Route == nil || c.Route.RawModel != "atlas" {
@@ -193,7 +193,7 @@ func TestConversationOverHTTP(t *testing.T) {
 	message["clientMessageId"] = "m2"
 	s.fails("alice", "POST", at+"/messages", message, routing.KindChoiceExpired)
 
-	list = s.choices("jobs")
+	list = s.choices("chat")
 	to := map[string]any{"selection": map[string]any{"provider": list.Providers[1].Key}}
 	if status, body := s.call("alice", "POST", at+"/switch", to, &c); status != 202 || c.SwitchTo != "claude" || c.Route.Provider != "codex" {
 		t.Errorf("%d %s", status, body)

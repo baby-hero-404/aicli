@@ -222,13 +222,42 @@ Found and fixed, tests first:
 
 Not covered: `claude-fable-5-2` (the account has no usage credits for it), effort levels, two real accounts of one provider, an exhausted quota, an expired login, API keys. `Evidence.Resume` of Claude and agy is not set yet: that is for the maintainer's review.
 
+## The newest CLI versions (2026-12-24)
+
+The base image moved to Claude Code 2.1.357, Codex 0.180.0 and agy 1.6.3, the latest releases that day. Run with one login file each, in that image, through the HTTP API of `make try` and with small programs that call the Go packages. **Maintainer review is still pending.**
+
+| Checked | Claude Code 2.1.357 | Codex 0.180.0 | agy 1.6.3 |
+| --- | --- | --- | --- |
+| `verify-notools` | 5/5 | 5/5 | not run; `NoTools` stays `false` |
+| Tools offered to the model, asked of a stand-in server without a network | not checked | none | not checked |
+| `Ask`, low and high tier | done | done | no tool-free mode |
+| Job with a shell command | done | done | done |
+| Job with a JSON Schema and a tool | done | done | no option in the profile |
+| Conversation of 4 messages, the third on another model | done | done | done |
+| Message that starts with `/compact` | taken as text | taken as text | not recorded |
+| Models | 4, the same signed out | 13 of the account (4 hidden), among them one that is not built in | 8 of the account |
+| Quota | no command | read | read |
+
+`Evidence` has these versions now, with `Resume` and `ResumeModel` on all three agent profiles.
+
+Found and fixed, tests first:
+
+- **A good agy login was set aside as dead.** After a token refresh agy leaves an empty `antigravity-oauth-token-unified-session` in the session directory and from then on reads the `-unified` file name alone, so the next message was signed out. 1.6.1 does the same. The profile names the marker (`CredentialMarkers`) and a run removes it first.
+- **agy tokens were wrong.** Conversations added up the running total of the session, and jobs reported 0.
+- **Codex 0.180.0 reports calls in a new `tool_call` item** that the decoder ignored, so a call without an item type of its own was invisible, also to `verify-notools`. It is shown now, unless it encloses a command that is reported itself.
+- **Two CLIs could declare the same profile** and the later one won in silence. The registry now refuses to build.
+
+Corrected in the guides after trying the flags on the binaries: `claude auth status` exits 1 when signed out, on 2.1.348 too (it was recorded as always 0); `claude` has no `-s`; `codex exec --effort high` and `-c model_reasoning_effort="high"` send the same request.
+
+Not covered: effort levels of real models, moving a conversation to another provider or login on these versions, API keys, an exhausted quota. `codex login status` still answers "logged in" after the server revoked the token; only a run shows it.
+
 ## Still open
 
 | Gate | Missing |
 | --- | --- |
 | 1 | Fixtures for a quota error on all three; agy stream cut. |
 | 1 | agy: record `LoginCommand`; record a refused call of a tool other than the shell. `antigravity_notools` stays `NoTools: false`. |
-| 4 | What each CLI writes when a token has expired, including which agy file name gets a refreshed token. |
+| 4 | What Claude and Codex write when a token has expired. |
 | All | Maintainer review of this record and approval; maintainer decision on the `ReadonlyRootfs` default. |
 
 Mismatched host and image UIDs were not run again; [tasks.md](tasks.md) records them as unsupported (2026-12-19).

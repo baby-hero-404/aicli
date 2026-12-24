@@ -1,5 +1,8 @@
 /** Choosing which provider, model and effort serve a request. The types mirror the JSON the server sends. */
 
+/** A kind of call: a prompt without tools, one job on a task, or a conversation. */
+export type Operation = "ask" | "jobs" | "chat";
+
 /** One thing to choose. `name` is text for people; only `key` goes back to the server. */
 export interface Choice {
   key: string;
@@ -134,6 +137,8 @@ export interface AskResult {
   /** How many times a CLI was started for it. */
   dispatches: number;
   elapsedMs: number;
+  /** The CLI got the schema, which does not say that the text follows it. */
+  schemaDelivered?: boolean;
   usage?: { tokens: number; costUsd: number };
   /** Saved preferences that did not fit this request. */
   dropped?: string[];

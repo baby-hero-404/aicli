@@ -16,11 +16,11 @@ Open [Sign in](http://127.0.0.1:8799). Choose a demo identity and continue to **
 make try
 ```
 
-This runs the real CLIs in Docker through `aicli.Client` and spends the quota of the logins you add. The first run builds an image with the pinned CLI versions (`claude` 2.1.348, `codex` 0.177.3, `agy` 1.6.1). The page starts with no account:
+This runs the real CLIs in Docker through `aicli.Client` and spends the quota of the logins you add. The first run builds an image with the pinned CLI versions (`claude` 2.1.357, `codex` 0.180.0, `agy` 1.6.3). The page starts with no account:
 
 1. Open [Sign in](http://127.0.0.1:8799) and choose the local user who should own the login. This identity switch is not authentication; keep the example on loopback.
 2. Click **Sign in** beside the CLI, then **Open the sign-in page**. For Codex, first copy the one-time code shown and enter it on that page before it expires (15 minutes); after that, click **Get a new code**. For Claude Code and Antigravity, paste the code that the page gives you into the window.
-3. The login is saved by itself when the CLI accepts it. Continue to **Accounts**. For other sign-in methods or access controls use **Add account** there. **Terminal** in the sign-in window shows the CLI's own output and takes commands.
+3. The login is saved by itself when the CLI accepts it. Continue to **Accounts**. For other sign-in methods or access controls use **Add account** there. **Terminal** in the sign-in window shows the CLI's own output and takes what it asks for. The server runs the login command.
 4. Check **Models** before trying **Ask**, **Run task** or **Chat**. The server needs both a usable login and a model list.
 
 Logins, model caches, routing settings, conversations and routed CLI sessions stay in `/var/tmp/aicli-try-<uid>` (readable by your user only, outside `$HOME`, not encrypted) for the next `make try`:
@@ -37,13 +37,13 @@ Options: `PORT=N`, `IMAGE=NAME`, `ROUTING=FILE` (default `examples/go-server/rou
 
 ### Model lists and current CLI limits
 
-Codex 0.177.3 and `agy` 1.6.1 list the models of their login themselves. Claude Code needs a static list, and every CLI needs classification rules, both via `-routing FILE` (JSON with `static_models` and `model_rules`, same shape as `cmd/aicli-run`). Without them calls return `catalog_unavailable`.
+Codex 0.180.0 and `agy` 1.6.3 list the models of their login themselves. Claude Code needs a static list, and every CLI needs classification rules, both via `-routing FILE` (JSON with `static_models` and `model_rules`, same shape as `cmd/aicli-run`). Without them calls return `catalog_unavailable`.
 
 The sample file [routing.example.json](../go-server/routing.example.json) contains:
 
-- `claude` **2.1.348**: IDs taken from `cli/claude/claudemodels/testdata/signedout-2.1.348.jsonl`.
-- `codex` **0.177.3**: IDs taken from `cli/codex/codexmodels/testdata/signedout-0.177.3.jsonl`.
-- `agy` **1.6.1**: rules only; the models come from `agy models`. Effort is part of its model names, such as `-low` and `-high`.
+- `claude` **2.1.357**: IDs that this version lists.
+- `codex` **0.180.0**: IDs built into this version, the same as in `cli/codex/codexmodels/testdata/signedout-0.177.3.jsonl`.
+- `agy` **1.6.3**: rules only; the models come from `agy models`. Effort is part of its model names, such as `-low` and `-high`.
 
 **The model list, canonical names, tiers and priorities in `routing.example.json` belong to this example only** — review and supply your own for a real deployment.
 
@@ -51,7 +51,7 @@ With the current pinned image:
 
 - **Conversations** and **jobs** work on `claude`, `codex` and `agy`.
 - **Effort** offers only **Auto**: no effort level of a real CLI has been measured yet. The demo offers all of them.
-- **Ask** (no-tools) works on **Claude** and **Codex**; `agy` 1.6.1 has no tool-free mode, and errors are returned as-is.
+- **Ask** (no-tools) works on **Claude** and **Codex**; `agy` has no tool-free mode, and errors are returned as-is.
 
 ## The demo in detail
 

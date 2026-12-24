@@ -8,6 +8,7 @@ import (
 	"github.com/baby-hero-404/aicli/account"
 	"github.com/baby-hero-404/aicli/cli"
 	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/internal/pintest"
 	"github.com/baby-hero-404/aicli/routing"
 	"github.com/baby-hero-404/aicli/run"
 	"github.com/baby-hero-404/aicli/run/stream"
@@ -79,7 +80,7 @@ func TestJobsOnTheRealRunner(t *testing.T) {
 		{"without a callback", "0.179.0", nil, nil, false, ""},
 		{"with a callback", "0.179.0", func(stream.Event) {}, nil, false, ""},
 		{"with a schema", "0.179.0", nil, []Option{schema}, false, ""},
-		{"on the version of the base image", "0.177.3", func(stream.Event) {}, []Option{schema}, false, ""},
+		{"on the version of the base image", pintest.Version("openai_codex_notools"), func(stream.Event) {}, []Option{schema}, false, ""},
 		{"no record of the version", "0.178.0", nil, nil, false, routing.KindUnsupportedCapability},
 		{"no record, allowed", "0.178.0", nil, []Option{schema}, true, ""},
 	} {
@@ -93,6 +94,9 @@ func TestJobsOnTheRealRunner(t *testing.T) {
 					t.Error("a CLI was started")
 				}
 				return
+			}
+			if err != nil {
+				return // reported by kind
 			}
 			args := strings.Join(calls[len(calls)-1].Command, " ")
 			if res.Text != "pong" || !strings.Contains(args, "--json") {
@@ -115,12 +119,12 @@ func TestPromptsOnTheRealRunnerNeedThePinnedVersion(t *testing.T) {
 		if len(rt.Requests()) != 0 {
 			t.Errorf("%s: a CLI was started", version)
 		}
-		if cat, err := f.client.Catalog(t.Context(), false); err != nil || len(cat.Providers[0].Models) != 0 {
+		if cat, err := f.client.Catalog(t.Context(), routing.OpAsk); err != nil || len(cat.Providers[0].Models) != 0 {
 			t.Errorf("%s: %+v, %v", version, cat, err)
 		}
 	}
-	f, rt := newRealFixture(t, "0.177.3", nil)
-	rt.Results = append([]*sandbox.CommandResult{{Stdout: "codex-cli 0.177.3"}}, rt.Results...) // the pin is checked as well as the plan
+	f, rt := newRealFixture(t, pintest.Version("openai_codex_notools"), nil)
+	rt.Results = append([]*sandbox.CommandResult{{Stdout: "codex-cli " + pintest.Version("openai_codex_notools")}}, rt.Results...) // the pin is checked as well as the plan
 	if res, err := f.ask(); err != nil || res.Text != "pong" {
 		t.Errorf("the pinned version: %+v, %v", res, err)
 	}
@@ -128,7 +132,7 @@ func TestPromptsOnTheRealRunnerNeedThePinnedVersion(t *testing.T) {
 	for _, tt := range []struct {
 		ref, version string
 		want         bool
-	}{{"claude_code_notools", "2.1.348", true}, {"claude_code_notools", "2.1.353", false}, {"openai_codex_notools", "0.177.3", true}, {"openai_codex_notools", "0.179.0", false}} {
+	}{{"claude_code_notools", pintest.Version("claude_code_notools"), true}, {"claude_code_notools", "2.1.353", false}, {"openai_codex_notools", pintest.Version("openai_codex_notools"), true}, {"openai_codex_notools", "0.179.0", false}} {
 		if got := r.Evidence(tt.ref, tt.version).Text; got != tt.want {
 			t.Errorf("%s on %s: %v", tt.ref, tt.version, got)
 		}
@@ -182,7 +186,7 @@ func TestSchemaNeedsAFlag(t *testing.T) {
 		c := &Client{cfg: Config{Runner: &fakeRunner{evidence: func(string) cli.Evidence { return cli.Evidence{Agent: true, Stream: true, Schema: true} }}, AllowUnverifiedJobs: allow}}
 		for _, ref := range []string{"openai_codex", "claude_code", "antigravity"} {
 			prof, _ := profileset.Lookup(ref)
-			got := c.features(Provider{Agent: ref}, "1.0.0", true, routing.Features{Agent: true})
+			got := c.features(Provider{Agent: ref}, "1.0.0", true, routing.OpJob)
 			if want := ref != "antigravity"; got.Schema != want || !got.Agent || (prof.OutputSchemaFlag != "") != want {
 				t.Errorf("%s, unverified allowed %v: %+v", ref, allow, got)
 			}

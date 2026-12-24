@@ -4,6 +4,7 @@
 package capture
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -76,6 +77,9 @@ type RunOptions struct {
 	// absolute or climbs out with ".." is refused. Seeded files are part of what the session
 	// returns unless the caller drops them (wsgorilla.Handler.DiscardFiles).
 	Files map[string]string
+	// Profile and Command replace those of the Session, for one that serves several CLIs.
+	Profile string
+	Command []string
 }
 
 // Run executes one session: it creates a fresh workspace, runs the shell attached to term,
@@ -106,9 +110,11 @@ func (s *Session) RunWith(ctx context.Context, term Terminal, opts RunOptions) (
 		return Result{}, err
 	}
 
-	command := s.Command
-	if len(command) == 0 {
-		command = []string{"/bin/bash"}
+	command := []string{"/bin/bash"}
+	for _, c := range [][]string{s.Command, opts.Command} {
+		if len(c) > 0 {
+			command = c
+		}
 	}
 	req := sandbox.CommandRequest{
 		TaskID:      taskID,
@@ -123,7 +129,7 @@ func (s *Session) RunWith(ctx context.Context, term Terminal, opts RunOptions) (
 		return Result{}, fmt.Errorf("capture: sandbox layout: %w", err)
 	}
 	env := map[string]string{"TERM": "xterm", "HOME": layout.Workspace}
-	if p, ok := profileset.Lookup(s.Profile); ok {
+	if p, ok := profileset.Lookup(cmp.Or(opts.Profile, s.Profile)); ok {
 		maps.Copy(env, p.Env(layout.Workspace))
 	}
 	maps.Copy(env, s.Env)

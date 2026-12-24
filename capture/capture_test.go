@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,6 +71,21 @@ func TestSession_CollectsFilesAndCleansUp(t *testing.T) {
 	}
 	if rt.got.NetworkMode != sandbox.NetworkModeBridge || len(rt.got.Command) != 1 || rt.got.Command[0] != "/bin/bash" {
 		t.Errorf("request = %+v", rt.got)
+	}
+}
+
+// What a session runs can depend on who asked for it, for one Session that serves several CLIs.
+func TestSession_RunWithProfileAndCommand(t *testing.T) {
+	rt := &fakeRuntime{}
+	s := &Session{Runtime: rt, Profile: "openai_codex", Env: map[string]string{"FOO": "bar"}}
+	if _, err := s.RunWith(context.Background(), &fakeTerm{}, RunOptions{Profile: "claude_code", Command: []string{"login", "now"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rt.got.Command, []string{"login", "now"}) || rt.got.Env["CLAUDE_CONFIG_DIR"] != "/workspace/.claude" || rt.got.Env["FOO"] != "bar" {
+		t.Errorf("command %q, env %v", rt.got.Command, rt.got.Env)
+	}
+	if _, err := s.Run(context.Background(), &fakeTerm{}); err != nil || rt.got.Command[0] != "/bin/bash" || rt.got.Env["CLAUDE_CONFIG_DIR"] != "" {
+		t.Errorf("the next session kept them: %q, %v, %v", rt.got.Command, rt.got.Env, err)
 	}
 }
 

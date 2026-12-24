@@ -1,0 +1,105 @@
+{
+  "revision": 7,
+  "settings": {
+    "provider": "codex",
+    "model": "vendor/big",
+    "tier": "high",
+    "effort": "high",
+    "provider_order": [
+      "codex",
+      "claude"
+    ],
+    "auto_tiers": [
+      "high"
+    ],
+    "distribution": {
+      "mode": "weighted",
+      "weights": {
+        "claude": 1,
+        "codex": 2
+      }
+    },
+    "model_priority": {
+      "codex/big-2": 1
+    },
+    "model_effort": {
+      "codex/big-2": "high"
+    },
+    "tier_effort": {
+      "high": "medium"
+    },
+    "provider_fallback": true,
+    "model_fallback": false,
+    "effort_fallback": true,
+    "tier_fallback": false,
+    "auto_switch": true
+  },
+  "effective": {
+    "provider": "codex",
+    "model": "vendor/big",
+    "tier": "high",
+    "effort": "high",
+    "provider_order": [
+      "codex",
+      "claude"
+    ],
+    "auto_tiers": [
+      "high"
+    ],
+    "distribution": {
+      "mode": "weighted",
+      "weights": {
+        "claude": 1,
+        "codex": 2
+      }
+    },
+    "model_priority": {
+      "codex/big-2": 1
+    },
+    "model_effort": {
+      "codex/big-2": "high"
+    },
+    "tier_effort": {
+      "high": "medium"
+    },
+    "provider_fallback": true,
+    "model_fallback": false,
+    "effort_fallback": true,
+    "tier_fallback": false,
+    "auto_switch": true
+  },
+  "sources": {
+    "auto_switch": "personal",
+    "auto_tiers": "personal",
+    "distribution": "personal",
+    "effort": "personal",
+    "effort_fallback": "personal",
+    "model": "personal",
+    "model_effort": "personal",
+    "model_fallback": "personal",
+    "model_priority": "personal",
+    "provider": "personal",
+    "provider_fallback": "personal",
+    "provider_order": "personal",
+    "tier": "personal",
+    "tier_effort": "personal",
+    "tier_fallback": "personal"
+  },
+  "editable": [
+    "provider",
+    "model",
+    "tier",
+    "effort",
+    "provider_order",
+    "auto_tiers",
+    "distribution",
+    "model_priority",
+    "model_effort",
+    "tier_effort",
+    "provider_fallback",
+    "model_fallback",
+    "effort_fallback",
+    "tier_fallback",
+    "auto_switch"
+  ]
+}

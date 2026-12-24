@@ -10,10 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/baby-hero-404/aicli/capture"
 	"github.com/baby-hero-404/aicli/capture/ticket"
 	"github.com/baby-hero-404/aicli/internal/diag"
-	"github.com/gorilla/websocket"
 )
 
 // DefaultSessionTimeout is the longest a terminal session runs when Handler.SessionTimeout is unset.
@@ -38,6 +39,9 @@ type Handler struct {
 	// Banner optionally returns text shown in the terminal before the shell starts (after Seed
 	// succeeded).
 	Banner func(t ticket.Ticket) string
+	// Options optionally decides from the ticket what the session runs, so that the browser does not.
+	// Seed adds its files to them.
+	Options func(t ticket.Ticket) capture.RunOptions
 	// OnComplete is called after a session ends, before the exit frame is sent. Use it to
 	// persist the collected files server-side. A non-nil error means they were not persisted: the
 	// client then gets an error frame instead of the exit frame.
@@ -110,6 +114,9 @@ func (h *Handler) ServeTerminal(w http.ResponseWriter, r *http.Request, scope st
 	// Seed first, so a banner such as "workspace prepared" is never shown for a session that
 	// could not be prepared.
 	var opts capture.RunOptions
+	if h.Options != nil {
+		opts = h.Options(t)
+	}
 	if h.Seed != nil {
 		files, err := h.Seed(ctx, t)
 		if err != nil {

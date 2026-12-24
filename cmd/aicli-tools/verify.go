@@ -53,7 +53,7 @@ func verifyNoTools(ctx context.Context, args []string, out io.Writer, newRuntime
 		return fmt.Errorf("%w: --profile is required", errUsage)
 	case !ok:
 		return fmt.Errorf("%w: unknown profile %q", errUsage, *ref)
-	case !strings.HasSuffix(*ref, "_notools"):
+	case p.Role != profile.RoleText:
 		return fmt.Errorf("%w: %q is not a *_notools profile", errUsage, *ref)
 	case *authDir != "" && len(passEnv) > 0:
 		return fmt.Errorf("%w: --auth-dir and --pass-env are mutually exclusive", errUsage)

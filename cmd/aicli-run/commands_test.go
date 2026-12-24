@@ -111,7 +111,9 @@ func TestTerminalCommands(t *testing.T) {
 	h.want(exitOK, "", "", "models", "refresh", "x")
 	h.want(exitOK, "", "", "models", "refresh", "c")
 	h.want(exitOK, "atlas-v2", "", "models", "list")
-	h.want(exitOK, `"raw_id": "brook"`, "", "models", "list", "--json", "--jobs")
+	h.want(exitOK, `"raw_id": "brook"`, "", "models", "list", "--json", "--for", "jobs")
+	h.want(exitOK, "atlas-v2", "", "models", "list", "--for", "chat")
+	h.want(exitUsageErr, "", "ask jobs chat", "models", "list", "--for", "all")
 
 	h.want(exitOK, "re: hi", "codex brook", "ask", "hi")
 	h.want(exitOK, "re: hi", "codex atlas", "ask", "--tier", "high", "hi")

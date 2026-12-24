@@ -1,4 +1,4 @@
-import { AccountsClient } from "../client/accounts.js";
+import { AccountsClient, Provider } from "../client/accounts.js";
 export interface AccountManagerProps {
   /** A client for the host's account API (createAccountsClient). */
   client: AccountsClient;
@@ -10,6 +10,7 @@ export interface AccountManagerProps {
     ticket: string;
     accountId: string;
     profile: string;
+    provider: Provider;
   }) => void;
   /** Change it to reload the list, for example after a terminal login ended. */
   refreshKey?: number;

@@ -53,7 +53,7 @@ type conversationDispatch struct{ c *Client }
 var _ conversation.Dispatcher = conversationDispatch{}
 
 func (d conversationDispatch) Plan(ctx context.Context, q conversation.Query) (routing.Plan, error) {
-	r := planRequest{sel: q.Selection, need: routing.Features{Agent: true, Stream: true, Resume: true}, only: q.Only, except: q.Except}
+	r := planRequest{op: routing.OpChat, sel: q.Selection, only: q.Only, except: q.Except}
 	if q.Effort != "" {
 		r.conversation = &routing.Settings{Effort: &q.Effort}
 	}
@@ -183,7 +183,7 @@ func (c *Client) NewConversation(ctx context.Context, set ConversationSettings, 
 func (c *Client) conversationChoices(ctx context.Context, opts []Option) (routing.Selection, error) {
 	ch, err := c.collect(ctx, opts)
 	if err == nil {
-		err = c.constrain(&ch, false)
+		err = c.constrain(&ch, routing.OpChat)
 	}
 	if err == nil && len(ch.schema) > 0 {
 		err = routing.Fail(routing.KindInvalidRequest, "a conversation takes no schema")
