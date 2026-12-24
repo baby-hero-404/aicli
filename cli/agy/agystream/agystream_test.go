@@ -12,9 +12,8 @@ import (
 )
 
 const (
-	idBasic    = "11111111-1111-4111-8111-111111111111"
-	idTools    = "22222222-2222-4222-8222-222222222222"
-	idNotFound = "33333333-3333-4333-8333-333333333333"
+	idBasic = "11111111-1111-4111-8111-111111111111"
+	idTools = "22222222-2222-4222-8222-222222222222"
 )
 
 func decodeFixture(t *testing.T, name string) []stream.Event {
@@ -66,10 +65,9 @@ func TestFixtures(t *testing.T) {
 		wantID   string
 		wantTool bool
 	}{
-		{"agy-1.4.8-basic.jsonl", "pong\n", idBasic, false},
-		{"agy-1.4.8-resume.jsonl", "pong\n", idBasic, false},
-		{"agy-1.4.8-tools.jsonl", "", idTools, true},
-		{"agy-1.4.8-notfound.jsonl", "Hello! How can I help you today?\n", idNotFound, false},
+		{"agy-1.6.3-basic.jsonl", "pong\n", idBasic, false},
+		{"agy-1.6.3-resume.jsonl", "pong\n", idBasic, false},
+		{"agy-1.6.3-tools.jsonl", "", idTools, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
@@ -77,7 +75,7 @@ func TestFixtures(t *testing.T) {
 			if len(evs) == 0 {
 				t.Fatal("no events decoded")
 			}
-			if first := evs[0]; first.Kind != stream.KindTurnStarted && tt.file != "agy-1.4.8-resume.jsonl" && tt.file != "agy-1.4.8-tools.jsonl" {
+			if first := evs[0]; first.Kind != stream.KindTurnStarted {
 				t.Errorf("first event = %q, want %q", first.Kind, stream.KindTurnStarted)
 			}
 			last := evs[len(evs)-1]
@@ -112,7 +110,7 @@ func TestFixtures(t *testing.T) {
 }
 
 func TestToolSummaries(t *testing.T) {
-	evs := decodeFixture(t, "agy-1.4.8-tools.jsonl")
+	evs := decodeFixture(t, "agy-1.6.3-tools.jsonl")
 	var use, res *stream.Event
 	for i := range evs {
 		switch evs[i].Kind {
@@ -194,7 +192,7 @@ func TestDecode(t *testing.T) {
 		},
 		{
 			name:      "tool error is flagged",
-			in:        `{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command","tool_info":{"error":"boom"}}}`,
+			in:        `{"event":"step_update","step_update":{"step_type":"tool","state":"DONE","tool_name":"run_command","tool_info":{"error":{"type":"TOOL_ERROR","message":"boom"}}}}`,
 			wantKinds: []stream.Kind{stream.KindToolResult},
 			check: func(t *testing.T, evs []stream.Event) {
 				if !evs[0].Tool.IsError || evs[0].Tool.Summary != "boom" {
@@ -271,7 +269,6 @@ func TestFailedToolCallIsNotDenied(t *testing.T) {
 		wantSummary string
 	}{
 		{"object error", "ERROR", `{"type":"TOOL_ERROR","message":"exit status 1"}`, "exit status 1"},
-		{"string error", "ERROR", `"boom"`, "boom"},
 		{"no error text", "ERROR", `null`, ""},
 	}
 	for _, tt := range tests {
@@ -289,5 +286,28 @@ func TestFailedToolCallIsNotDenied(t *testing.T) {
 				t.Errorf("Tool = %+v", tool)
 			}
 		})
+	}
+}
+
+// Recorded on agy 1.6.3: a tool that fails is in state ERROR, a shell command that fails is not.
+func TestFailedTools(t *testing.T) {
+	var got []stream.Tool
+	for _, e := range decodeFixture(t, "agy-1.6.3-failed.jsonl") {
+		if e.Kind == stream.KindToolResult {
+			got = append(got, *e.Tool)
+		}
+	}
+	if len(got) != 2 || !got[0].IsError || got[0].Denied || got[0].Summary != "file does not exist" ||
+		got[1].IsError || !strings.HasPrefix(got[1].Summary, "Command exited with code 2.") {
+		t.Errorf("tool results = %+v", got)
+	}
+}
+
+// Recorded on agy 1.6.3: asked for a conversation it does not have, agy repeats the ID beside the error.
+// That is no session, so the event must not name one.
+func TestAConversationThatIsGoneIsNotNamed(t *testing.T) {
+	evs := decodeFixture(t, "agy-1.6.3-notfound.jsonl")
+	if len(evs) != 1 || evs[0].Kind != stream.KindTurnFailed || evs[0].SessionID != "" {
+		t.Errorf("events = %+v", evs)
 	}
 }

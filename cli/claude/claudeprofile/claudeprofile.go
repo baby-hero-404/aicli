@@ -19,7 +19,7 @@ func All() map[string]profile.Profile {
 			// prints on exit.
 			Args: []string{"--allowedTools", "Read,Edit,Write,Bash", "-p", profile.PromptFileInstruction, "--output-format", "json"},
 			// "claude auth status" is read-only and prints a `"loggedIn": bool` JSON field. Signed
-			// out it also exits 1 (2.1.348, 2.1.357), but the field is what
+			// out it also exits 1 (2.1.357), but the field is what
 			// rules.DetectAuthInvalid reads: an exit code alone does not say why.
 			AuthCheckCommand:   "claude auth status",
 			TimeoutMinutes:     profile.DefaultTimeoutMinutes,
@@ -35,7 +35,7 @@ func All() map[string]profile.Profile {
 			SignInHosts:     []string{"claude.ai", "claude.com", "platform.claude.com"},
 			// Unverified until Phase 0 gate 1 records them against a pinned binary.
 			CredentialEnv: []string{"ANTHROPIC_API_KEY"},
-			// Delivered in jobs on claude 2.1.348, 2.1.353 and 2.1.357 (see Evidence in cli/claude).
+			// Delivered in jobs on claude 2.1.357 (see Evidence in cli/claude).
 			OutputSchemaFlag: "--json-schema", OutputSchemaMode: "inline",
 		},
 		"claude_code_notools": {
@@ -55,8 +55,8 @@ func All() map[string]profile.Profile {
 			LoginCommand:       []string{"claude", "auth", "login"},
 			SignInHosts:        []string{"claude.ai", "claude.com", "platform.claude.com"},
 			PinnedVersion:      "2.1.357",
-			// Lockdown proven with verify-notools on claude 2.1.348 (2026-12-20), 2.1.353
-			// (2026-12-19) and 2.1.357 (2026-12-24); run verify-notools again after each CLI upgrade.
+			// Lockdown proven with verify-notools on claude 2.1.357 (2026-12-24); run verify-notools
+			// again after each CLI upgrade.
 			// Unverified until Phase 0 gate 1 records them against a pinned binary.
 			CredentialEnv:    []string{"ANTHROPIC_API_KEY"},
 			OutputSchemaFlag: "--json-schema", OutputSchemaMode: "inline",

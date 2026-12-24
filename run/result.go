@@ -91,11 +91,11 @@ type Result struct {
 	SessionID string
 	// ReportedModel is the model the CLI said it ran, if its event stream names one.
 	ReportedModel string
-	// SessionMismatch is true when the run was asked to resume ResumeSessionID but the CLI
-	// started a different session (agy does this without any error for an unknown ID). The run
-	// was stopped, no events were forwarded from that point, and SessionID holds the unwanted
-	// new session's ID, which the caller should discard. Missing confirmation
-	// in a structured run also sets SessionMismatch.
+	// SessionMismatch is true when the run was asked to resume ResumeSessionID but the CLI did not go on
+	// with that session. Either it has no such session, and SessionID is empty, or it started a
+	// different one: then the run was stopped, no events were forwarded from that point, and SessionID
+	// holds the unwanted session's ID, which the caller should discard. A run that ended for a reason of
+	// its own before a session was named, such as a dead login, does not set it.
 	SessionMismatch bool
 	// SkippedLines counts the stdout lines that gave no event for one of two reasons:
 	// UndecodableLines were not in the CLI's format, which may have changed, and OverlongLines were

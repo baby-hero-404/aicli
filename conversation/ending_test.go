@@ -89,7 +89,7 @@ func TestTheEndOfATurnSaysWhetherItWasStored(t *testing.T) {
 		"failed, not stored":            {store: failingStore{finish: down}, fail: true, outcome: "failed", failure: string(FailRunFailed)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			result := out(t, "agy-1.4.8-tools.jsonl")
+			result := out(t, "agy-1.6.3-tools.jsonl")
 			if tt.fail {
 				result = &sandbox.CommandResult{ExitCode: 3}
 			}

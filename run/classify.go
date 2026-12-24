@@ -54,7 +54,7 @@ func (c *call) result(out *sandbox.CommandResult, overlong int, err error) (*Res
 		res.SessionID, res.ReportedModel = c.sink.sessionID, c.sink.model
 		res.UndecodableLines, res.OverlongLines = c.sink.skipped, overlong
 		res.SkippedLines = res.UndecodableLines + res.OverlongLines
-		if c.req.ResumeSessionID != "" && c.sink.sessionID == "" {
+		if c.req.ResumeSessionID != "" && c.sink.sessionID == "" && !stoppedBeforeSession(res.ErrorKind) {
 			res.SessionMismatch = true
 			if !res.Success {
 				return res, nil
@@ -64,6 +64,16 @@ func (c *call) result(out *sandbox.CommandResult, overlong int, err error) (*Res
 		}
 	}
 	return res, nil
+}
+
+// stoppedBeforeSession reports whether kind explains by itself why a resumed run named no session, such
+// as a dead login: the session may still be there.
+func stoppedBeforeSession(kind ErrorKind) bool {
+	switch kind {
+	case "", ErrorKindExit, ErrorKindTurnFailed, ErrorKindIncompleteStream:
+		return false
+	}
+	return true
 }
 
 // streamState is what the event stream of a structured run reported.

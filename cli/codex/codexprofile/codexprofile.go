@@ -34,7 +34,7 @@ func All() map[string]profile.Profile {
 			// Plain `codex login` waits for the browser on a local port of its own machine.
 			RemoteLoginCommand: []string{"codex", "login", "--device-auth"},
 			SignInHosts:        []string{"auth.openai.com"},
-			// Delivered in jobs on codex 0.177.3, 0.179.0 and 0.180.0 (see Evidence in cli/codex).
+			// Delivered in jobs on codex 0.180.0 (see Evidence in cli/codex).
 			OutputSchemaFlag: "--output-schema", OutputSchemaMode: "file",
 		},
 		"openai_codex_notools": {
@@ -56,7 +56,7 @@ func All() map[string]profile.Profile {
 				"--disable", "shell_tool", "--disable", "unified_exec", "--disable", "exec_permission_approvals",
 				"--disable", "goals", "--disable", "image_generation", "--disable", "view_image",
 				"--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps",
-				"--disable", "plugins", "--disable", "hooks", "--disable", "code_mode", "--disable", "js_repl", "-",
+				"--disable", "plugins", "--disable", "hooks", "--disable", "code_mode", "-",
 			},
 			AuthCheckCommand:   "codex login status",
 			TimeoutMinutes:     profile.DefaultTimeoutMinutes,

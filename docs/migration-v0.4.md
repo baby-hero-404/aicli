@@ -48,19 +48,24 @@ add fields a host store must persist.
 - **Output is bounded.** `Result.Output` keeps the head and tail of each stream up to 8 MiB
   (`OutputTruncated`); `Request.MaxOutputBytes` kills a run that writes more (`OutputLimitExceeded`).
 - **The host runtime needs a pin.** `sandbox/host` with `AllowTools: false` runs only a no-tools profile that
-  has a `PinnedVersion`, and checks the binary's version itself: `openai_codex_notools` (codex 0.177.3) and
-  `claude_code_notools` (claude 2.1.348). `antigravity_notools` is not host-eligible.
+  has a `PinnedVersion`, and checks the binary's version itself: `openai_codex_notools` (codex 0.180.0) and
+  `claude_code_notools` (claude 2.1.357). `antigravity_notools` is not host-eligible.
 - **`aicli-run` output.** `trace.log` is scrubbed while it is written, and `.trace.raw` is gone (a stale
   one is deleted at the start). New: `stdout.log`, `stderr.log`, `events.jsonl`, and `run.json`
   schema version 2 (every v0.3.3 field keeps its name and meaning). New flags: `--ro-mount`,
   `--memory`, `--cpus`, `--network`, `--env`, `--pass-env`, `--auth-dir`, `--model`, `--resume`,
   `--account-store`, `--account`. The profile's arguments after `--` are still replaced as before.
-- **Codex.** The base image moves from Codex 0.165.0 to 0.177.3. `--full-auto` is gone from
+- **Codex.** The base image moves from Codex 0.165.0 to 0.180.0. `--full-auto` is gone from
   `openai_codex` (proposal V19): Codex 0.179.0 rejects it in `exec` and in `exec resume`. The profile now
   passes `--dangerously-bypass-approvals-and-sandbox`; the hardened container is the sandbox. Without it
   a container run cannot write (recorded 2026-12-19: Codex's own sandbox fails in the container).
   It also passes `--disable apps --disable plugins`: jobs no longer load the apps connected to a ChatGPT
   account, nor the plugins that Codex downloads by itself.
+- **Only the versions of the base image have a record**: Claude Code 2.1.357, Codex 0.180.0 and agy 1.6.3. A
+  host that runs `aicli.Client` on an older CLI has to upgrade it or set `AllowUnverifiedJobs`.
+- **`Result.SessionMismatch`** is also set when the CLI says that it no longer has the session to resume, with
+  an empty `SessionID`. It is not set for a run that failed before that for a reason of its own (a dead
+  login, a quota, a kill).
 
 ## New
 

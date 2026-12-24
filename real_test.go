@@ -69,6 +69,7 @@ func newRealFixture(t *testing.T, version string, change func(*Config)) (*fixtur
 
 func TestJobsOnTheRealRunner(t *testing.T) {
 	schema := WithSchema([]byte(`{"type":"object"}`))
+	pinned := pintest.Version("openai_codex_notools") // the version of the base image
 	for _, tt := range []struct {
 		name    string
 		version string
@@ -77,12 +78,11 @@ func TestJobsOnTheRealRunner(t *testing.T) {
 		allow   bool
 		want    routing.Kind
 	}{
-		{"without a callback", "0.179.0", nil, nil, false, ""},
-		{"with a callback", "0.179.0", func(stream.Event) {}, nil, false, ""},
-		{"with a schema", "0.179.0", nil, []Option{schema}, false, ""},
-		{"on the version of the base image", pintest.Version("openai_codex_notools"), func(stream.Event) {}, []Option{schema}, false, ""},
-		{"no record of the version", "0.178.0", nil, nil, false, routing.KindUnsupportedCapability},
-		{"no record, allowed", "0.178.0", nil, []Option{schema}, true, ""},
+		{"without a callback", pinned, nil, nil, false, ""},
+		{"with a callback", pinned, func(stream.Event) {}, nil, false, ""},
+		{"with a schema", pinned, func(stream.Event) {}, []Option{schema}, false, ""},
+		{"no record of the version", "0.179.0", nil, nil, false, routing.KindUnsupportedCapability},
+		{"no record, allowed", "0.179.0", nil, []Option{schema}, true, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f, rt := newRealFixture(t, tt.version, func(c *Config) { c.AllowUnverifiedJobs = tt.allow })
@@ -112,18 +112,16 @@ func TestJobsOnTheRealRunner(t *testing.T) {
 // A prompt goes only to the version its profile is pinned to: the runner refuses every other one, so the
 // planner must not offer it, whatever is recorded.
 func TestPromptsOnTheRealRunnerNeedThePinnedVersion(t *testing.T) {
-	for _, version := range []string{"0.179.0", "0.178.0"} {
-		f, rt := newRealFixture(t, version, nil)
-		_, err := f.ask()
-		kind(t, err, routing.KindUnsupportedCapability)
-		if len(rt.Requests()) != 0 {
-			t.Errorf("%s: a CLI was started", version)
-		}
-		if cat, err := f.client.Catalog(t.Context(), routing.OpAsk); err != nil || len(cat.Providers[0].Models) != 0 {
-			t.Errorf("%s: %+v, %v", version, cat, err)
-		}
+	f, rt := newRealFixture(t, "0.179.0", nil)
+	_, err := f.ask()
+	kind(t, err, routing.KindUnsupportedCapability)
+	if len(rt.Requests()) != 0 {
+		t.Error("a CLI was started")
 	}
-	f, rt := newRealFixture(t, pintest.Version("openai_codex_notools"), nil)
+	if cat, err := f.client.Catalog(t.Context(), routing.OpAsk); err != nil || len(cat.Providers[0].Models) != 0 {
+		t.Errorf("%+v, %v", cat, err)
+	}
+	f, rt = newRealFixture(t, pintest.Version("openai_codex_notools"), nil)
 	rt.Results = append([]*sandbox.CommandResult{{Stdout: "codex-cli " + pintest.Version("openai_codex_notools")}}, rt.Results...) // the pin is checked as well as the plan
 	if res, err := f.ask(); err != nil || res.Text != "pong" {
 		t.Errorf("the pinned version: %+v, %v", res, err)

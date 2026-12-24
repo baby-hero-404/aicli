@@ -251,6 +251,29 @@ Corrected in the guides after trying the flags on the binaries: `claude auth sta
 
 Not covered: effort levels of real models, moving a conversation to another provider or login on these versions, API keys, an exhausted quota. `codex login status` still answers "logged in" after the server revoked the token; only a run shows it.
 
+## Old versions taken out (2026-12-24)
+
+Same image as above. `Evidence` now names only the version of the base image: Claude Code 2.1.357, Codex 0.180.0 and agy 1.6.3. The runs on 0.177.3, 0.179.0, 2.1.348, 2.1.353 and 1.6.1 stay described above and in [tasks.md](tasks.md), but no longer let a host run those versions without `AllowUnverifiedJobs`.
+
+**`js_repl` is no longer switched off.** `codex features list` calls it `removed`. The no-tools profile was run with and without `--disable js_repl` against a stand-in server, without a network, with a key and with a ChatGPT login file: the requests were the same apart from IDs and times, `tools` was empty, and every call that the server forced was refused. `multi_agent` is only `deprecated` and still on by default, so it stays switched off.
+
+**agy recorded again on 1.6.3**, seven short turns on `gemini-helium-low`: an answer, a resumed turn, a file read, a failed file read with a failed shell command, and an unknown conversation. They replace the recordings of 1.4.8.
+
+**A session that is gone.** Asked to resume an ID that they do not have:
+
+| | Claude Code 2.1.357 | Codex 0.180.0 | agy 1.6.3 |
+| --- | --- | --- | --- |
+| Exit code | 1 | 1 | 1 |
+| Session named on stdout | the ID that was asked for | none | the ID that was asked for |
+| Reason given | `startup_failure_reason: "resume_target_not_found"` | `no rollout found for thread id …`, on stderr | `conversation "…" not found` |
+
+Found and fixed, tests first:
+
+- **A lost Claude or agy session looked like an ordinary failure**, because the ID was repeated: the turn ended as `run_failed`, and the conversation could be continued for ever without ever working. The decoders no longer pass that ID on, and the turn ends as `session_expired`.
+- **A dead login while resuming looked like a lost session** where the CLI names no session then (agy, recorded on 1.6.1): the conversation was closed although a new sign-in would have been enough. A run that failed for a reason of its own no longer counts as a lost session.
+
+Not covered: a lost session with a login (Claude and Codex were asked without one), and the same with a login that was refused.
+
 ## Still open
 
 | Gate | Missing |

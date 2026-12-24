@@ -4,8 +4,8 @@
 values (model IDs, tiers, effort levels, rules) are in `model`.
 
 > **Current state.** Two CLIs are recorded, both with a login file, and aicli asks them by default:
-> Codex 0.177.3 and 0.180.0, and agy 1.6.1 and 1.6.3. `agy models` fails without a login and without a network, so what it prints
-> comes from its backend. Codex answers with a list built into it when nobody is signed in, or when its backend fails, and
+> Codex 0.180.0 and agy 1.6.3. `agy models` fails without a login and without a network, so what it
+> prints comes from its backend. Codex answers with a list built into it when nobody is signed in, or when its backend fails, and
 > does not say so. aicli therefore also reads the file in which codex keeps what its backend sent, and
 > takes the list as the account's own only if both name the same models. Every other CLI and version is not
 > asked unless the host allows it, and its answer proves nothing: claude 2.1.348 prints its list with no

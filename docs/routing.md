@@ -10,16 +10,15 @@ is behind the Go calls, the [terminal commands](#terminal), the [HTTP API](#http
 >
 > - Prompts: Claude Code 2.1.357 and Codex 0.180.0, the one version that each profile is pinned to. agy
 >   has no tool-free mode.
-> - Jobs: Claude Code 2.1.348, 2.1.353 and 2.1.357, Codex 0.177.3, 0.179.0 and 0.180.0, agy 1.6.1 and
->   1.6.3; a job with a schema on the first two CLIs. Others, and API keys, need `AllowUnverifiedJobs`. A schema is never sent to agy, whose
->   profile has no option for it.
-> - Conversations: continuing one after its first message is recorded on Claude Code 2.1.357, Codex
->   0.180.0 and agy 1.6.3, also with another model, and on Codex 0.177.3 with the model it started with.
->   Another effort is not recorded. Everything else needs `AllowUnverifiedJobs`. Moving one to
+> - Jobs: Claude Code 2.1.357, Codex 0.180.0 and agy 1.6.3; a job with a schema on the first two CLIs.
+>   Other versions, older ones too, and API keys need `AllowUnverifiedJobs`. A schema is never sent to
+>   agy, whose profile has no option for it.
+> - Conversations: continuing one after its first message is recorded on the same versions, also with
+>   another model. Another effort is not recorded. Everything else needs `AllowUnverifiedJobs`. Moving one to
 >   another login is refused for lack of a record; moving it to another provider works, except after its
 >   login changed.
-> - Model lists: Codex 0.177.3 and 0.180.0, and agy 1.6.1 and 1.6.3, with a login file list their own models. For every other CLI, version and API
->   keys a host must supply [a static list](models.md#a-static-list). The rules that classify the models
+> - Model lists: Codex 0.180.0 and agy 1.6.3 with a login file list their own models. For every other
+>   CLI, version and API keys a host must supply [a static list](models.md#a-static-list). The rules that classify the models
 >   always come from the host. Without a list, or without rules, a call fails with `catalog_unavailable`.
 >
 > With real logins this client was run on Claude Code 2.1.357, Codex 0.180.0 and agy 1.6.3 (2026-12-24):
@@ -151,7 +150,7 @@ that file decides this, so keep it in the administrator's hands.
   "switch_to": ["claude"],
   "allow_unverified_jobs": true,
   "model_rules": [{"cli": "codex", "id": "MODEL-ID", "canonical": "NAME", "tier": "high"}],
-  "static_models": [{"cli": "codex", "version": "0.179.0", "models": [{"id": "MODEL-ID"}]}]
+  "static_models": [{"cli": "codex", "version": "0.180.0", "models": [{"id": "MODEL-ID"}]}]
 }
 ```
 

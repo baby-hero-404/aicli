@@ -57,6 +57,7 @@ type line struct {
 	Result            string          `json:"result"`
 	Usage             *usage          `json:"usage"`
 	PermissionDenials []denial        `json:"permission_denials"`
+	StartupFailure    string          `json:"startup_failure_reason"`
 }
 
 type message struct {
@@ -166,6 +167,9 @@ func (d *Decoder) result(l line) []stream.Event {
 		ev.Meta["status"] = l.Subtype
 		if ev.Meta["status"] == "" {
 			ev.Meta["status"] = "error"
+		}
+		if l.StartupFailure == "resume_target_not_found" {
+			ev.SessionID = "" // claude repeats the ID it was asked for; there is no such session
 		}
 	} else if structured := len(l.StructuredOutput) > 0 && string(l.StructuredOutput) != "null"; d.Summary || (structured && (len(d.answer) > 0 || !d.text)) {
 		// Summary mode has only this line. In stream mode the assistant events already carried

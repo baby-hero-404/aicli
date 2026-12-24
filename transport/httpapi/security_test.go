@@ -277,7 +277,7 @@ func TestMalformedPathIDsAre404(t *testing.T) {
 // The CLI session ID, the host paths the resolver chose and the owner must never appear in a
 // response, whichever endpoint shows the conversation.
 func TestResponsesNeverLeakInternals(t *testing.T) {
-	e := newEnv(t, []*sandboxResult{fixture(t, "agy-1.4.8-basic.jsonl")})
+	e := newEnv(t, []*sandboxResult{fixture(t, "agy-1.6.3-basic.jsonl")})
 	id := e.create("alice")
 	stream := e.open("alice", id, "")
 	r := e.send("alice", id, "go", "m1")

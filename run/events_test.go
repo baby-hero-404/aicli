@@ -57,7 +57,7 @@ func joined(evs []stream.Event) string {
 }
 
 func TestRun_StreamsEventsFromFixture(t *testing.T) {
-	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: fixture(t, "agy-1.4.8-tools.jsonl")}}}
+	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: fixture(t, "agy-1.6.3-tools.jsonl")}}}
 	req := agyReq(t)
 	got := collect(&req)
 
@@ -282,6 +282,39 @@ func TestRun_SessionMatchIsNotAMismatch(t *testing.T) {
 	res, err := (&Runner{Runtime: rt}).Run(context.Background(), req)
 	if err != nil || res.SessionMismatch || res.SessionID != "same" || joined(*got) != "ok\n" {
 		t.Errorf("res = %+v, err = %v, text = %q", res, err, joined(*got))
+	}
+}
+
+// What each pinned CLI printed when it was asked for a session it does not have. A run that ended for a
+// reason of its own before a session was named says nothing about the session.
+func TestRun_ASessionThatIsGone(t *testing.T) {
+	const asked = "11111111-1111-4111-8111-111111111111"
+	for _, tt := range []struct {
+		name string
+		req  Request
+		out  sandbox.CommandResult
+		gone bool
+		kind ErrorKind
+	}{
+		{"agy", agyReq(t), sandbox.CommandResult{Stdout: fixture(t, "agy-1.6.3-notfound.jsonl"), Stderr: fixture(t, "agy-1.6.3-notfound.stderr")}, true, ErrorKindExit},
+		{"claude", claudeReq(t), sandbox.CommandResult{Stdout: streamFixture(t, "claude", "claude-2.1.357-nosession.jsonl")}, true, ErrorKindExit},
+		{"codex", codexReq(t), sandbox.CommandResult{Stderr: "no rollout found for thread id " + asked + "\n"}, true, ErrorKindExit},
+		{"a dead login", agyReq(t), sandbox.CommandResult{Stdout: fixture(t, "agy-1.6.1-auth.jsonl")}, false, ErrorKindAuth},
+		{"no output for too long", codexReq(t), sandbox.CommandResult{Killed: true, KillReason: sandbox.KillReasonIdleTimeout}, false, ErrorKindIdleTimeout},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.out.ExitCode = 1
+			req := tt.req
+			req.ResumeSessionID = asked
+			collect(&req)
+			res, err := (&Runner{Runtime: &sandboxmock.Runtime{Results: []*sandbox.CommandResult{&tt.out}}}).Run(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Success || res.SessionMismatch != tt.gone || res.SessionID != "" || res.ErrorKind != tt.kind {
+				t.Errorf("mismatch %v, session %q, kind %q", res.SessionMismatch, res.SessionID, res.ErrorKind)
+			}
+		})
 	}
 }
 

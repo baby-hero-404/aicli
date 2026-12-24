@@ -454,7 +454,7 @@ func TestDefaultAuthorizerDeniesEverything(t *testing.T) {
 }
 
 func TestSendRunsATurnAndRecordsHistory(t *testing.T) {
-	h := newHarness(t, scripted(out(t, "agy-1.4.8-tools.jsonl")))
+	h := newHarness(t, scripted(out(t, "agy-1.6.3-tools.jsonl")))
 	c := h.create(alice)
 	h.res.extraArgs = []string{"--injected"}
 	tr := h.send(alice, c.ID, "read the note", "m1")
@@ -498,7 +498,7 @@ func TestSendRunsATurnAndRecordsHistory(t *testing.T) {
 func TestRecordsCarryTheAttributesOfTheRequest(t *testing.T) {
 	var mu sync.Mutex
 	var buf bytes.Buffer
-	h := newHarness(t, scripted(out(t, "agy-1.4.8-tools.jsonl")), func(c *Config) {
+	h := newHarness(t, scripted(out(t, "agy-1.6.3-tools.jsonl")), func(c *Config) {
 		c.Logger = slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
 			mu.Lock()
 			defer mu.Unlock()
@@ -531,7 +531,7 @@ type writerFunc func([]byte) (int, error)
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 func TestSecondTurnResumesTheCLISession(t *testing.T) {
-	rt := scripted(out(t, "agy-1.4.8-basic.jsonl"), out(t, "agy-1.4.8-resume.jsonl"))
+	rt := scripted(out(t, "agy-1.6.3-basic.jsonl"), out(t, "agy-1.6.3-resume.jsonl"))
 	h := newHarness(t, rt)
 	c := h.create(alice)
 	h.send(alice, c.ID, "reply with pong", "m1")
@@ -564,7 +564,7 @@ func TestSecondTurnResumesTheCLISession(t *testing.T) {
 }
 
 func TestSendIsIdempotentPerClientMessageID(t *testing.T) {
-	rt := scripted(out(t, "agy-1.4.8-basic.jsonl"))
+	rt := scripted(out(t, "agy-1.6.3-basic.jsonl"))
 	h := newHarness(t, rt)
 	c := h.create(alice)
 	first := h.send(alice, c.ID, "hello", "same-id")
@@ -651,9 +651,19 @@ func TestActiveTurnLimitPerPrincipal(t *testing.T) {
 }
 
 func TestExpiredCLISessionMakesConversationNonResumableButKeepsHistory(t *testing.T) {
-	// Turn 2 resumes session 1111…, but agy answers from a brand-new conversation (3333…).
-	rt := scripted(out(t, "agy-1.4.8-basic.jsonl"), out(t, "agy-1.4.8-notfound.jsonl"))
-	h := newHarness(t, rt)
+	gone := out(t, "agy-1.6.3-notfound.jsonl")
+	gone.ExitCode, gone.Stderr = 1, fixture(t, "agy-1.6.3-notfound.stderr")
+	for name, second := range map[string]*sandbox.CommandResult{
+		"the CLI says that it has no such session": gone,
+		"the CLI answers from another session":     out(t, "agy-1.6.3-tools.jsonl"),
+	} {
+		t.Run(name, func(t *testing.T) { testExpiredCLISession(t, second) })
+	}
+}
+
+// testExpiredCLISession sends a second message, which resumes session 1111…, and gets second for it.
+func testExpiredCLISession(t *testing.T, second *sandbox.CommandResult) {
+	h := newHarness(t, scripted(out(t, "agy-1.6.3-basic.jsonl"), second))
 	c := h.create(alice)
 	h.send(alice, c.ID, "one", "m1")
 	h.settle(c.ID)
@@ -671,8 +681,8 @@ func TestExpiredCLISessionMakesConversationNonResumableButKeepsHistory(t *testin
 	if last.Kind != stream.KindTurnFailed || last.Meta["failure"] != string(FailSessionExpired) || last.TurnID != tr.ID {
 		t.Errorf("final event = %+v", last)
 	}
-	if strings.Contains(text(evs[lenUntilTurn(evs, tr.ID):]), "Hello! How can I help you today?") {
-		t.Error("the answer of the accidental new conversation was shown")
+	if strings.Contains(text(evs[lenUntilTurn(evs, tr.ID):]), "secret-marker") {
+		t.Error("the answer of the other session was shown")
 	}
 	if _, _, err := h.svc.Send(context.Background(), alice, c.ID, "three", "m3"); !errors.Is(err, ErrNotResumable) {
 		t.Errorf("err = %v, want ErrNotResumable", err)
@@ -755,7 +765,7 @@ func TestRefreshedCredentialsAreHandedBackToTheHost(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := out(t, "agy-1.4.8-basic.jsonl")
+			res := out(t, "agy-1.6.3-basic.jsonl")
 			res.UpdatedCredentialFiles = map[string]string{"/home/agent/.gemini/creds.json": "NEW-TOKEN"}
 			h := newHarness(t, scripted(res))
 			h.res.saveErr = tt.saveErr
@@ -783,7 +793,7 @@ func TestRefreshedCredentialsAreHandedBackToTheHost(t *testing.T) {
 }
 
 func TestNoCredentialSaveWhenNothingRefreshed(t *testing.T) {
-	h := newHarness(t, scripted(out(t, "agy-1.4.8-basic.jsonl")))
+	h := newHarness(t, scripted(out(t, "agy-1.6.3-basic.jsonl")))
 	c := h.create(alice)
 	h.send(alice, c.ID, "go", "m1")
 	h.settle(c.ID)
@@ -938,7 +948,7 @@ func TestReadsAreAuthorizedAndValidated(t *testing.T) {
 }
 
 func TestExport(t *testing.T) {
-	h := newHarness(t, scripted(out(t, "agy-1.4.8-tools.jsonl")))
+	h := newHarness(t, scripted(out(t, "agy-1.6.3-tools.jsonl")))
 	c := h.create(alice)
 	tr := h.send(alice, c.ID, "read the note", "m1")
 	h.settle(c.ID)
@@ -1155,7 +1165,7 @@ func TestSubscribeUnsubscribesWhenContextEnds(t *testing.T) {
 }
 
 func TestLiveTurnStreamsToASubscriber(t *testing.T) {
-	h := newHarness(t, scripted(out(t, "agy-1.4.8-basic.jsonl")))
+	h := newHarness(t, scripted(out(t, "agy-1.6.3-basic.jsonl")))
 	c := h.create(alice)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

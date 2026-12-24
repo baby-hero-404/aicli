@@ -168,9 +168,12 @@ var authPatterns = []*regexp.Regexp{
 // DetectAuthInvalid implements cli.AuthClassifier.
 func (Adapter) DetectAuthInvalid(window string) bool { return rules.MatchAny(authPatterns, window) }
 
-// probesRecorded reports whether version's answers about a login were recorded with a real file login, on
-// 2026-12-23 and 2026-12-24 (docs/openspecs/aicli-v0.4/evidence.md).
-func probesRecorded(version string) bool { return version == "1.6.1" || version == "1.6.3" }
+// recorded is the only version with a record (docs/openspecs/aicli-v0.4/evidence.md). It is not taken
+// from the profiles' PinnedVersion: a new pin has no record until its runs are made.
+const recorded = "1.6.3"
+
+// probesRecorded reports whether version's answers about a login were recorded with a real file login.
+func probesRecorded(version string) bool { return version == recorded }
 
 // ModelEvidence implements cli.ModelLister. The effort is part of agy's model names, so no level is
 // recorded.
@@ -207,14 +210,10 @@ func (Adapter) Tool() toolchain.ToolSpec {
 	}
 }
 
-// Evidence implements cli.Evidencer: the runs of 2026-12-19 on 1.6.1 (docs/agents.md) and of 2026-12-24 on
-// 1.6.3 (docs/openspecs/aicli-v0.4/evidence.md), with a file login. The text profile used tools in its
-// canary check, so it has no record.
+// Evidence implements cli.Evidencer: the runs of 2026-12-24, with a file login. The text profile used
+// tools in its canary check, so it has no record.
 func (Adapter) Evidence(profileRef, version string) cli.Evidence {
-	switch {
-	case profileRef == "antigravity" && version == "1.6.1":
-		return cli.Evidence{Agent: true, Stream: true}
-	case profileRef == "antigravity" && version == "1.6.3":
+	if profileRef == "antigravity" && version == recorded {
 		return cli.Evidence{Agent: true, Stream: true, Resume: true, ResumeModel: true}
 	}
 	return cli.Evidence{}

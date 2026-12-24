@@ -112,7 +112,7 @@ aicli-auth encrypt
   and policy refuses it): use `--root` or `AICLI_TOOLS_ROOT` outside `$HOME`.
 - With `claude --json-schema`, the answer arrives as a `StructuredOutput` pseudo-tool; aicli hides it and delivers the
   JSON as the final text. It does not validate the answer against your schema.
-- `aicli.Client.Quota` reads the quota of a Codex (0.177.3, 0.180.0) or agy (1.6.1, 1.6.3) login; Claude has no such probe, but its stream
+- `aicli.Client.Quota` reads the quota of a Codex (0.180.0) or agy (1.6.3) login; Claude has no such probe, but its stream
   has `rate_limit_event` lines. aicli does not route on any of them yet.
 
 ## Extending it

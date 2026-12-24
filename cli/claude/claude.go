@@ -182,16 +182,17 @@ func (Adapter) Tool() toolchain.ToolSpec {
 	}
 }
 
-// Evidence implements cli.Evidencer: the runs of 2026-12-19 to 2026-12-24 (docs/agents.md,
-// docs/openspecs/aicli-v0.4/tasks.md and evidence.md), all with a file login. The text profile runs on the version it is
-// pinned to alone, whatever else is recorded here.
+// recorded is the only version with a record (docs/openspecs/aicli-v0.4/evidence.md). It is not taken
+// from the profiles' PinnedVersion: a new pin has no record until its runs are made.
+const recorded = "2.1.357"
+
+// Evidence implements cli.Evidencer: the runs of 2026-12-24, all with a file login.
 func (Adapter) Evidence(profileRef, version string) cli.Evidence {
 	switch {
-	case profileRef == "claude_code_notools" && (version == "2.1.348" || version == "2.1.353" || version == "2.1.357"):
+	case version != recorded:
+	case profileRef == "claude_code_notools":
 		return cli.Evidence{Text: true}
-	case profileRef == "claude_code" && (version == "2.1.348" || version == "2.1.353"):
-		return cli.Evidence{Agent: true, Stream: true, Schema: true}
-	case profileRef == "claude_code" && version == "2.1.357":
+	case profileRef == "claude_code":
 		return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}
 	}
 	return cli.Evidence{}

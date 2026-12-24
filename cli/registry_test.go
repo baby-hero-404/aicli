@@ -584,8 +584,8 @@ func TestInsertBeforeFlag(t *testing.T) {
 	}
 }
 
-// The records of the versions in the base image (docs/openspecs/aicli-v0.4/evidence.md). They must not
-// spread to a neighbouring version, nor claim what was not run.
+// The records of the versions in the base image (docs/openspecs/aicli-v0.4/evidence.md), which are the
+// only ones: a version that is no longer the pin loses its record. They must not claim what was not run.
 func TestEvidenceOfTheBaseImage(t *testing.T) {
 	r := registry(t)
 	for _, tt := range []struct {
@@ -593,20 +593,26 @@ func TestEvidenceOfTheBaseImage(t *testing.T) {
 		want         cli.Evidence
 	}{
 		{"openai_codex_notools", "0.180.0", cli.Evidence{Text: true}},
-		{"openai_codex_notools", "0.178.0", cli.Evidence{}},
+		{"openai_codex_notools", "0.179.0", cli.Evidence{}},
 		{"openai_codex", "0.180.0", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}},
-		{"openai_codex", "0.177.3", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true}},
-		{"openai_codex", "0.178.0", cli.Evidence{}},
+		{"openai_codex", "0.177.3", cli.Evidence{}},
+		{"openai_codex", "0.179.0", cli.Evidence{}},
 		{"claude_code_notools", "2.1.357", cli.Evidence{Text: true}},
-		{"claude_code_notools", "2.1.348", cli.Evidence{}}, // recorded, but no longer the pin
+		{"claude_code_notools", "2.1.353", cli.Evidence{}},
 		{"claude_code", "2.1.357", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}},
-		{"claude_code", "2.1.348", cli.Evidence{Agent: true, Stream: true, Schema: true}},
-		{"claude_code", "2.1.349", cli.Evidence{}},
+		{"claude_code", "2.1.348", cli.Evidence{}},
+		{"claude_code", "2.1.353", cli.Evidence{}},
 		{"antigravity", "1.6.3", cli.Evidence{Agent: true, Stream: true, Resume: true, ResumeModel: true}},
+		{"antigravity", "1.6.1", cli.Evidence{}},
 		{"antigravity_notools", "1.6.3", cli.Evidence{}},
 	} {
 		if got := r.Evidence(tt.ref, tt.version); got != tt.want {
 			t.Errorf("%s on %s: %+v, want %+v", tt.ref, tt.version, got, tt.want)
+		}
+		// The text profile of a CLI holds its pin; agy's has none.
+		p, _, _ := r.Lookup(strings.TrimSuffix(tt.ref, "_notools") + "_notools")
+		if recorded := tt.want != (cli.Evidence{}); recorded && p.PinnedVersion != "" && p.PinnedVersion != tt.version {
+			t.Errorf("%s: the record is of %s, the pin is %q", tt.ref, tt.version, p.PinnedVersion)
 		}
 	}
 }
@@ -644,12 +650,10 @@ func TestRecordedLoginQuestions(t *testing.T) {
 		ref, version  string
 		models, quota bool
 	}{
-		{"antigravity", "1.6.1", true, true},
 		{"antigravity", "1.6.3", true, true},
-		{"antigravity", "1.6.2", false, false},
-		{"openai_codex", "0.177.3", true, true},
+		{"antigravity", "1.6.1", false, false},
 		{"openai_codex", "0.180.0", true, true},
-		{"openai_codex", "0.179.0", false, false},
+		{"openai_codex", "0.177.3", false, false},
 	}
 	for _, tt := range tests {
 		l, err := reg.Models(tt.ref)

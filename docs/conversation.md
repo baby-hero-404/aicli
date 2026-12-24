@@ -46,8 +46,8 @@ login, and can move between them, let `aicli.Client` set up the service: see [ro
 - `SessionDir` must be **stable per conversation** and visible to every instance that may run its
   next turn (a shared volume when you run more than one instance). Use
   `sandbox.SessionDir(root, profile, conversationID)`; generated IDs are valid directory names.
-  If the directory is gone the turn fails with `session_expired` and the conversation becomes
-  read-only; its history stays available.
+  If the directory is gone, or the CLI has no such session any more, the turn fails with
+  `session_expired` and the conversation becomes read-only; its history stays available.
 - Credentials: put the account's login files in `CredentialFiles` (keys relative to HOME). If the
   CLI refreshes a token during a turn, `SaveCredentials` gets the new files before the turn ends;
   store them or the next turn replays an expired token.

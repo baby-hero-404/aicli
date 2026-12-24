@@ -157,3 +157,12 @@ func TestDecode_StringMessageOnAReadLine(t *testing.T) {
 		}
 	}
 }
+
+// Recorded on claude 2.1.357, signed out: asked for a session it does not have, claude repeats the ID
+// beside the error. That is no session, so the event must not name one.
+func TestASessionThatIsGoneIsNotNamed(t *testing.T) {
+	evs := decodeFile(t, "claude-2.1.357-nosession.jsonl")
+	if len(evs) != 1 || evs[0].Kind != stream.KindTurnFailed || evs[0].SessionID != "" {
+		t.Errorf("events = %+v", evs)
+	}
+}

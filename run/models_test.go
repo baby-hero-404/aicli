@@ -272,7 +272,7 @@ func TestListModelsNeedsEvidence(t *testing.T) {
 	for _, tt := range []struct {
 		ref, version string
 		safe         bool
-	}{{"openai_codex", "0.180.0", true}, {"openai_codex", "0.177.3", true}, {"openai_codex", "0.179.0", false}, {"antigravity", "1.6.1", true}, {"antigravity", "1.6.3", true}, {"antigravity", "1.6.2", false}, {"claude_code", "2.1.357", false}} {
+	}{{"openai_codex", "0.180.0", true}, {"openai_codex", "0.177.3", false}, {"antigravity", "1.6.3", true}, {"antigravity", "1.6.1", false}, {"claude_code", "2.1.357", false}} {
 		e, err := (&Runner{}).ModelEvidence(tt.ref, tt.version)
 		if err != nil || e.Safe != tt.safe || e.AliasOnly || len(e.Efforts)+len(e.Models) > 0 {
 			t.Errorf("%s: %+v, %v", tt.ref, e, err)

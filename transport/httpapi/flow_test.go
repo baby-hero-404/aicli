@@ -12,7 +12,7 @@ import (
 )
 
 func TestFullFlow(t *testing.T) {
-	e := newEnv(t, []*sandboxResult{fixture(t, "agy-1.4.8-tools.jsonl")})
+	e := newEnv(t, []*sandboxResult{fixture(t, "agy-1.6.3-tools.jsonl")})
 	id := e.create("alice")
 
 	stream := e.open("alice", id, "")
@@ -74,7 +74,7 @@ func TestFullFlow(t *testing.T) {
 }
 
 func TestStreamResumesFromLastEventIDWithoutGapOrDuplicate(t *testing.T) {
-	e := newEnv(t, []*sandboxResult{fixture(t, "agy-1.4.8-tools.jsonl")})
+	e := newEnv(t, []*sandboxResult{fixture(t, "agy-1.6.3-tools.jsonl")})
 	id := e.create("alice")
 	e.send("alice", id, "go", "m1")
 	e.settle("alice", id)
@@ -88,7 +88,7 @@ func TestStreamResumesFromLastEventIDWithoutGapOrDuplicate(t *testing.T) {
 }
 
 func TestOneStreamSpansConsecutiveTurnsAndHeartbeatsWhileIdle(t *testing.T) {
-	e := newEnv(t, []*sandboxResult{fixture(t, "agy-1.4.8-basic.jsonl"), fixture(t, "agy-1.4.8-resume.jsonl")})
+	e := newEnv(t, []*sandboxResult{fixture(t, "agy-1.6.3-basic.jsonl"), fixture(t, "agy-1.6.3-resume.jsonl")})
 	id := e.create("alice")
 	c := e.open("alice", id, "")
 
@@ -156,7 +156,7 @@ func TestSecondSendWhileRunningIs409(t *testing.T) {
 }
 
 func TestSendRetryIsIdempotent(t *testing.T) {
-	e := newEnv(t, []*sandboxResult{fixture(t, "agy-1.4.8-basic.jsonl")})
+	e := newEnv(t, []*sandboxResult{fixture(t, "agy-1.6.3-basic.jsonl")})
 	id := e.create("alice")
 	a := e.send("alice", id, "go", "same")
 	b := e.send("alice", id, "go", "same")

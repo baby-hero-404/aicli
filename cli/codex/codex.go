@@ -199,10 +199,13 @@ var authPatterns = []*regexp.Regexp{
 // DetectAuthInvalid implements cli.AuthClassifier.
 func (Adapter) DetectAuthInvalid(window string) bool { return rules.MatchAny(authPatterns, window) }
 
-// probesRecorded names the versions whose model list and limits were read with a real file login, on
-// 2026-12-23 and 2026-12-24 (docs/openspecs/aicli-v0.4/evidence.md). Both lists held models that the
-// binary does not know by itself, so they come from the account.
-func probesRecorded(version string) bool { return version == "0.177.3" || version == "0.180.0" }
+// recorded is the only version with a record (docs/openspecs/aicli-v0.4/evidence.md). It is not taken
+// from the profiles' PinnedVersion: a new pin has no record until its runs are made.
+const recorded = "0.180.0"
+
+// probesRecorded reports whether version's model list and limits were read with a real file login. The
+// list held models that the binary does not know by itself, so it comes from the account.
+func probesRecorded(version string) bool { return version == recorded }
 
 // ModelEvidence implements cli.ModelLister. No effort level is recorded: what they change was not measured.
 func (Adapter) ModelEvidence(version string) cli.ModelEvidence {
@@ -229,19 +232,14 @@ func (Adapter) Tool() toolchain.ToolSpec {
 	return toolchain.ToolSpec{Name: "codex", Binary: "codex", NPMPackage: "@openai/codex"}
 }
 
-// Evidence implements cli.Evidencer: the runs of 2026-12-19 on 0.179.0 (docs/agents.md) of 2026-12-23
-// on 0.177.3 and of 2026-12-24 on 0.180.0 (docs/openspecs/aicli-v0.4/evidence.md), all with a file login. The text profile runs on the
-// version it is pinned to alone, whatever else is recorded here.
+// Evidence implements cli.Evidencer: the runs of 2026-12-24, all with a file login.
 func (Adapter) Evidence(profileRef, version string) cli.Evidence {
 	switch {
-	case profileRef == "openai_codex_notools" && (version == "0.177.3" || version == "0.179.0" || version == "0.180.0"):
+	case version != recorded:
+	case profileRef == "openai_codex_notools":
 		return cli.Evidence{Text: true}
-	case profileRef == "openai_codex" && version == "0.177.3":
-		return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true}
-	case profileRef == "openai_codex" && version == "0.180.0":
+	case profileRef == "openai_codex":
 		return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}
-	case profileRef == "openai_codex" && version == "0.179.0":
-		return cli.Evidence{Agent: true, Stream: true, Schema: true}
 	}
 	return cli.Evidence{}
 }

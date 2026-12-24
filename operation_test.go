@@ -11,7 +11,7 @@ import (
 	"github.com/baby-hero-404/aicli/routing"
 )
 
-// A CLI version that is recorded for jobs and not for continuing a session (agy 1.6.1 was one) is offered
+// A CLI version that is recorded for jobs and not for continuing a session is offered
 // for jobs only: a page that lists it for a conversation offers what the conversation then refuses.
 func TestChoicesOfAConversationCanContinue(t *testing.T) {
 	t.Parallel()

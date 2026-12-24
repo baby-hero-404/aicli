@@ -2,7 +2,7 @@
 // `--output-format stream-json` into stream events.
 //
 // The format is not documented by agy; it is pinned by the fixtures in testdata (recorded from
-// agy 1.4.8, and a refused tool call from 1.6.1). Each line is one of:
+// agy 1.6.3; a refused tool call and a dead login from 1.6.1). Each line is one of:
 //
 //	{"event":"init","conversation_id":…,"init":{…}}
 //	{"event":"step_update","step_update":{"conversation_id":…,"step_type":…,"state":…,…}}
@@ -54,24 +54,9 @@ type toolInfo struct {
 	Name       string          `json:"name"`
 	Parameters json.RawMessage `json:"parameters"`
 	Output     string          `json:"output"`
-	Error      toolError       `json:"error"`
-}
-
-// toolError is a tool's error text: agy 1.4.8 was recorded with a string, 1.6.1 sends an object.
-type toolError string
-
-func (e *toolError) UnmarshalJSON(b []byte) error {
-	if len(b) > 0 && b[0] == '{' {
-		var o struct {
-			Message string `json:"message"`
-		}
-		if err := json.Unmarshal(b, &o); err != nil {
-			return err
-		}
-		*e = toolError(o.Message)
-		return nil
-	}
-	return json.Unmarshal(b, (*string)(e))
+	Error      struct {
+		Message string `json:"message"`
+	} `json:"error"`
 }
 
 type result struct {
@@ -155,7 +140,7 @@ func (d *Decoder) tool(s *stepUpdate) []stream.Event {
 	case "DONE", "ERROR":
 		t := &stream.Tool{Name: name, IsError: s.State == "ERROR"}
 		if s.ToolInfo != nil {
-			message := string(s.ToolInfo.Error)
+			message := s.ToolInfo.Error.Message
 			t.Summary = stream.Truncate(s.ToolInfo.Output, d.MaxSummary)
 			t.IsError = t.IsError || message != ""
 			t.Denied = strings.Contains(message, deniedMarker)
@@ -173,6 +158,9 @@ func finished(r *result) stream.Event {
 	if r.Status != "SUCCESS" {
 		ev.Kind = stream.KindTurnFailed
 		ev.Meta["status"] = r.Status
+		if r.Error == fmt.Sprintf(`conversation "%s" not found`, r.ConversationID) {
+			ev.SessionID = "" // agy repeats the ID it was asked for; there is no such session
+		}
 	}
 	if r.Usage != nil {
 		// A resumed conversation goes on counting where it was (recorded on 1.6.1 and 1.6.3).
