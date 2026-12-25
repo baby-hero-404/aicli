@@ -84,6 +84,15 @@ func TestHostConfig_ZeroConfigIsHardened(t *testing.T) {
 	}
 }
 
+func TestHostConfig_ReadonlyRootfs(t *testing.T) {
+	r := &Runtime{config: Config{ReadonlyRootfs: true}}
+	hc := r.hostConfig("none", nil)
+	want := map[string]string{"/tmp": "exec,mode=1777", sandbox.HomeDir: "exec,mode=0777"}
+	if !hc.ReadonlyRootfs || !reflect.DeepEqual(hc.Tmpfs, want) {
+		t.Errorf("ReadonlyRootfs = %v, Tmpfs = %v, want %v", hc.ReadonlyRootfs, hc.Tmpfs, want)
+	}
+}
+
 func TestHostConfig_CopiesSlices(t *testing.T) {
 	caps := []string{"ALL"}
 	opts := []string{"no-new-privileges"}

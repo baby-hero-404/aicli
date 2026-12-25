@@ -63,6 +63,10 @@ type Config struct {
 	// PidsLimit caps the number of processes in every container. Zero means DefaultPidsLimit;
 	// a negative value means no cap.
 	PidsLimit int64
+	// ReadonlyRootfs makes the image's file system read-only. The home directory and /tmp are then
+	// empty file systems in memory, which count towards MemoryBytes; what the image keeps in its
+	// home directory is not visible. Mounts are not affected.
+	ReadonlyRootfs bool
 }
 
 // DefaultPidsLimit is Config.PidsLimit when it is zero.
@@ -166,6 +170,11 @@ func (r *Runtime) hostConfig(networkMode container.NetworkMode, mounts []mount.M
 		hc.Resources.PidsLimit = &limit
 	case limit > 0:
 		hc.Resources.PidsLimit = &limit
+	}
+	if r.config.ReadonlyRootfs {
+		hc.ReadonlyRootfs = true
+		// Docker's own default for these is noexec, which would stop builds and unpacked programs.
+		hc.Tmpfs = map[string]string{"/tmp": "exec,mode=1777", sandbox.HomeDir: "exec,mode=0777"}
 	}
 	return hc
 }
@@ -702,12 +711,21 @@ func (r *Runtime) stopContainer(containerID string, grace time.Duration) {
 // pass over the output.
 func (r *Runtime) streamContainerLogs(ctx context.Context, containerID string, req sandbox.CommandRequest, onExceed func()) (*watch.Capture, *watch.Capture, chan error, func(), *watch.Activity, *watch.LoopDetector, error) {
 	logFilePath, output := req.LogFilePath, req.Output
-	logReader, err := r.client.ContainerLogs(ctx, containerID, client.ContainerLogsOptions{
+	// Once open, the stream outlives ctx: a run that is stopped for its time limit still prints
+	// something on SIGTERM. The closer, or the end of the container, ends it.
+	logCtx, cancelLogs := context.WithCancel(context.WithoutCancel(ctx))
+	opening := context.AfterFunc(ctx, cancelLogs)
+	logReader, err := r.client.ContainerLogs(logCtx, containerID, client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Follow:     true,
 	})
+	if !opening() && err == nil {
+		_ = logReader.Close()
+		err = ctx.Err()
+	}
 	if err != nil {
+		cancelLogs()
 		return nil, nil, nil, nil, nil, nil, fmt.Errorf("read docker container logs: %w", err)
 	}
 
@@ -719,6 +737,7 @@ func (r *Runtime) streamContainerLogs(ctx context.Context, containerID string, r
 	if logFilePath != "" {
 		if err := os.MkdirAll(filepath.Dir(logFilePath), 0o700); err != nil {
 			logReader.Close()
+			cancelLogs()
 			return nil, nil, nil, nil, nil, nil, fmt.Errorf("create run log dir: %w", err)
 		}
 		// O_APPEND, not O_TRUNC: a retried run reusing the same log file
@@ -728,6 +747,7 @@ func (r *Runtime) streamContainerLogs(ctx context.Context, containerID string, r
 		logFile, err = os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			logReader.Close()
+			cancelLogs()
 			return nil, nil, nil, nil, nil, nil, fmt.Errorf("open run log file: %w", err)
 		}
 		fw := watch.NewSyncWriter(logFile) // a full disk must not end the copying
@@ -776,6 +796,7 @@ func (r *Runtime) streamContainerLogs(ctx context.Context, containerID string, r
 	// sink), and sandbox.CommandRequest.Output promises no writes after Run returns.
 	closer := func() {
 		_ = logReader.Close()
+		cancelLogs()
 		select {
 		case <-copyDone:
 		case <-time.After(logDrainTimeout):

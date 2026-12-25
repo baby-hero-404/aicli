@@ -33,6 +33,7 @@ type host struct {
 	accounts account.Store
 	config   string
 	stderr   string
+	tools    map[string]string // host-installed CLIs
 }
 
 const testConfig = `{
@@ -106,6 +107,7 @@ func (h *host) runIn(ctx context.Context, stdin string, line ...string) (int, st
 		newRuntime:       func(dockerrt.Config) (sandbox.Runtime, error) { return &sandboxmock.Runtime{}, nil },
 		openAccountStore: func(dir string) (account.Store, error) { return filestore.New(dir, nil) },
 		newRunner:        func(sandbox.Runtime) aicli.Runner { return h.runner },
+		hostTools:        func() (map[string]string, error) { return h.tools, nil },
 	})
 	h.stderr = stderr.String()
 	return code, stdout.String()
@@ -116,6 +118,24 @@ func (h *host) want(code int, stdout, stderr string, line ...string) {
 	got, out := h.run(line...)
 	if got != code || !strings.Contains(out, stdout) || !strings.Contains(h.stderr, stderr) {
 		h.Errorf("%q: exit %d, stdout %q, stderr %q; want %d, %q, %q", line, got, out, h.stderr, code, stdout, stderr)
+	}
+}
+
+// A CLI installed on the machine replaces the one of the image, and an old one has no record. The error
+// does not know, so the terminal says which ones are used.
+func TestTerminalNamesInstalledTools(t *testing.T) {
+	const note = "note: codex 0.175.0, installed on this machine"
+	h := newHost(t, "true")
+	h.tools = map[string]string{"codex": "0.175.0"}
+	h.want(exitRunFail, "", note, "ask", "hi") // catalog_unavailable
+	h.want(exitUsageErr, "", "invalid_request", "ask", "--effort", "extreme", "hi")
+	if strings.Contains(h.stderr, "note:") {
+		t.Errorf("the note is beside an error that has nothing to do with it: %q", h.stderr)
+	}
+	h.tools = nil
+	h.want(exitRunFail, "", "catalog_unavailable", "ask", "hi")
+	if strings.Contains(h.stderr, "note:") {
+		t.Errorf("a note without an installed tool: %q", h.stderr)
 	}
 }
 

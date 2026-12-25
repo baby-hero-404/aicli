@@ -37,6 +37,7 @@ TMPDIR=$(mktemp -d) bin/aicli-run \
 | `--tool-version tool=version` | Pin a host-installed CLI version for this run (repeatable). Without it the tool's `current` version is used. A version that is not installed fails the run before it starts. |
 | `--timeout`, `--idle-timeout` | Absolute limit (including time waiting for an account) and silence limit. Defaults: `run.DefaultTimeout` and the runtime's. |
 | `--pids-limit` | Process cap in the container. Default 512; `0` means no cap. |
+| `--readonly-rootfs` | Make the image's file system read-only. `HOME` and `/tmp` are then empty and in memory, and count towards `--memory`. Off by default. |
 | `--memory` | Memory limit of the container (`4g`, `512m`, a byte count). Default `4g`; `0` means no limit. |
 | `--cpus` | CPU limit of the container. Default `2`; `0` means no limit. |
 | `--write-back` | See below. Off by default. |

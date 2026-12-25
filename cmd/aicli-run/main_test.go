@@ -544,6 +544,22 @@ func TestParseMemory(t *testing.T) {
 	}
 }
 
+func TestRun_ReadonlyRootfs(t *testing.T) {
+	e := newEnv(t)
+	e.writeLogin(t, loginJSON)
+	var got dockerrt.Config
+	code := runCommand(context.Background(),
+		[]string{"--profile", "openai_codex", "--workspace", e.workspace, "--prompt-file", e.prompt, "--out", e.out, "--readonly-rootfs", "--", "exec", "-"},
+		&e.stdout, &e.stderr, deps{
+			newRuntime: func(c dockerrt.Config) (sandbox.Runtime, error) { got = c; return e.rt, nil },
+			home:       func() (string, error) { return e.home, nil },
+			commit:     func() commitInfo { return commitInfo{} },
+		})
+	if code != exitOK || !got.ReadonlyRootfs {
+		t.Errorf("exit %d, config = %+v", code, got)
+	}
+}
+
 func TestRun_AppliesResourceDefaults(t *testing.T) {
 	e := newEnv(t)
 	e.writeLogin(t, loginJSON)
@@ -555,7 +571,7 @@ func TestRun_AppliesResourceDefaults(t *testing.T) {
 			home:       func() (string, error) { return e.home, nil },
 			commit:     func() commitInfo { return commitInfo{} },
 		})
-	if code != exitOK || got.MemoryBytes != 4<<30 || got.NanoCPUs != 2e9 || got.PidsLimit != 512 {
+	if code != exitOK || got.MemoryBytes != 4<<30 || got.NanoCPUs != 2e9 || got.PidsLimit != 512 || got.ReadonlyRootfs {
 		t.Errorf("exit %d, config = %+v", code, got)
 	}
 	if code := e.run(context.Background(), "--memory", "lots", "--", "exec", "-"); code != exitUsageErr {

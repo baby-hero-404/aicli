@@ -85,11 +85,11 @@ Same image. The source now also holds the agy fixes above.
 | Full turn with a read-only root | `docker run --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges`, writable `HOME` and workspace bind mounts | codex, claude and agy each ran a shell command and finished |
 | Login files during those turns (gate 4, fresh tokens) | hash before and after | unchanged for all three |
 
-The read-only root run used `docker run` directly: `ReadonlyRootfs` is not implemented in `sandbox/docker`. It gives the input for the V23 default.
+The read-only root run used `docker run` directly: `ReadonlyRootfs` was not implemented in `sandbox/docker` then. It gives the input for the V23 default. Since 2026-12-25 it is an option, off by default; with it a container test covers the writable places, a login that is written back and the start of the three CLIs (`--version`). No model turn was run through the option.
 
 Seen while checking, not fixed:
 
-- After a timeout, output the CLI prints on `SIGTERM` is not captured: `sandbox/docker` copies the output before it stops the container.
+- After a timeout, output the CLI prints on `SIGTERM` is not captured: `sandbox/docker` copies the output before it stops the container. Fixed on 2026-12-25: the log stream ended with the time limit of the run, and now ends with the container.
 - `run.json` reports `exit_code: 0` for a timed-out run, including one that was killed. `success` is false and `error_kind` is `timeout`. Fixed later on 2026-12-23: `run.json` now has the real exit code, or `-1`, and a `kill_reason`.
 
 ### Recorded fixtures
@@ -306,6 +306,8 @@ Commit `d84f550`, image `aicli/base:claude2.1.357-codex0.180.0-agy1.6.3-uid1000`
 | `make verify` | pass |
 | `make test-docker` | no failure, 2 skips: `TestDockerCrashWorker` (helper process of another test) and `TestDockerMountedTools` (needs a populated tools root) |
 
+Both passed again later that day on `2fa50b5` with the uncommitted fixes for output on `SIGTERM`, `ReadonlyRootfs` and the note about installed CLIs, with the same two skips.
+
 **`TestRuntime_PruneOrphaned` no longer depends on what else is on the daemon.** With one stopped aicli container of another run it failed (`PruneOrphaned = 2, want 1`) and removed that container. This confirms the cause that was inferred on 2026-12-23. The test now prunes only containers with a label of its own. Five runs beside such a container passed and left it alone.
 
 ## Upgrade and rollback with the released commands (2026-12-25)
@@ -339,7 +341,7 @@ Run with the owner's permission and the stored logins, through `aicli-run` built
 
 The tool-free evidence for this version is the 5/5 run of `verify-notools` on [2026-12-24](#the-newest-cli-versions-2026-12-24); it was not repeated. The login was stored earlier.
 
-- **A tool installed on the host replaces the one of the image.** The first try was refused, because `~/.aicli/tools` had Codex 0.175.0, which has no record. The run above used an empty `AICLI_TOOLS_ROOT`.
+- **A tool installed on the host replaces the one of the image.** The first try was refused, because `~/.aicli/tools` had Codex 0.175.0, which has no record. The run above used an empty `AICLI_TOOLS_ROOT`. The terminal now names the installed versions beside such an error.
 - **Gemini on the agy login whose group rests was not started.** The attempt of 2026-12-24 had set `gemini-helium-low` itself to rest until 2026-12-25 08:43 UTC. `aicli-auth list` showed only the resting group; it shows every rest now. The group rests until 09:44 UTC, so the check is possible between these times.
 
 ## Still open
@@ -349,6 +351,6 @@ The tool-free evidence for this version is the 5/5 run of `verify-notools` on [2
 | 1 | Fixtures for a quota error on Claude and Codex (agy 1.6.3 has them: `agy-1.6.3-quota*.jsonl`); agy stream cut. |
 | 1 | agy: record a `LoginCommand` for a machine with a browser (`agy login --no-browser` is recorded as `RemoteLoginCommand`); record a refused call of a tool other than the shell. `antigravity_notools` stays `NoTools: false`. |
 | 4 | What Claude and Codex write when a token has expired. |
-| All | Maintainer review of this record and approval; maintainer decision on the `ReadonlyRootfs` default. |
+| All | Maintainer review of this record and approval. |
 
 Mismatched host and image UIDs were not run again; [tasks.md](tasks.md) records them as unsupported (2026-12-19).

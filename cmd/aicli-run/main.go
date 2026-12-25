@@ -97,6 +97,9 @@ type deps struct {
 	getenv     func(string) (string, bool)
 	// openAccountStore opens the directory store given with --account-store.
 	openAccountStore func(dir string) (account.Store, error)
+	// hostTools gives the versions of the host-installed CLIs that replace those of the image; nil means
+	// that nobody asks.
+	hostTools func() (map[string]string, error)
 	// newRunner replaces run.Runner under the commands that use a host configuration.
 	newRunner func(rt sandbox.Runtime) aicli.Runner
 }
@@ -109,6 +112,7 @@ func main() {
 		home:       os.UserHomeDir,
 		commit:     buildCommit,
 		getenv:     os.LookupEnv,
+		hostTools:  hostTools,
 		openAccountStore: func(dir string) (account.Store, error) {
 			opts, err := filestore.OptionsFromEnv(os.LookupEnv)
 			if err != nil {
@@ -166,6 +170,29 @@ func newDockerRuntime(cfg dockerrt.Config) (sandbox.Runtime, error) {
 		return nil, err
 	}
 	return toolchain.WrapDefault(docker, reg.Tools()...)
+}
+
+// hostTools lists the installed CLIs that newDockerRuntime mounts over the image's.
+func hostTools() (map[string]string, error) {
+	reg, err := builtin.New()
+	if err != nil {
+		return nil, err
+	}
+	store, err := toolchain.OpenDefault(reg.Tools()...)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, name := range store.Tools() {
+		v, err := store.Current(name)
+		if err != nil {
+			return nil, err
+		}
+		if v != "" {
+			out[name] = v
+		}
+	}
+	return out, nil
 }
 
 type commitInfo struct {
@@ -248,6 +275,7 @@ type options struct {
 	profile, workspace, promptFile, out, image string
 	timeout, idleTimeout                       time.Duration
 	pidsLimit                                  int64
+	readonlyRootfs                             bool
 	memory                                     string
 	cpus                                       float64
 	sessionDir                                 string
@@ -274,6 +302,7 @@ func parseOptions(args []string, stderr io.Writer) (*options, error) {
 	fs.DurationVar(&opt.timeout, "timeout", 0, "absolute time limit (default: run.DefaultTimeout)")
 	fs.DurationVar(&opt.idleTimeout, "idle-timeout", 0, "kill a run that prints nothing for this long (default: the runtime's)")
 	fs.Int64Var(&opt.pidsLimit, "pids-limit", defaultPidsLimit, "process cap in the container; 0 means no cap")
+	fs.BoolVar(&opt.readonlyRootfs, "readonly-rootfs", false, "make the image's file system read-only; HOME and /tmp are then in memory")
 	fs.StringVar(&opt.memory, "memory", defaultMemory, "memory limit of the container, e.g. 4g or 512m; 0 means no limit")
 	fs.Float64Var(&opt.cpus, "cpus", defaultCPUs, "CPU limit of the container; 0 means no limit")
 	fs.BoolVar(&opt.writeBack, "write-back", false, "write a login file the CLI refreshed back to the host, only if the host file is unchanged")
@@ -479,7 +508,9 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 	if opt.cpus < 0 || opt.cpus > 0 && opt.cpus*1e9 < 1 || math.IsNaN(opt.cpus) || opt.cpus*1e9 >= math.MaxInt64 {
 		return fail(errors.New("--cpus must be a finite non-negative CPU limit within range"))
 	}
-	rt, err := d.newRuntime(dockerConfig(opt.image, opt.pidsLimit, memoryBytes, opt.cpus))
+	config := dockerConfig(opt.image, opt.pidsLimit, memoryBytes, opt.cpus)
+	config.ReadonlyRootfs = opt.readonlyRootfs
+	rt, err := d.newRuntime(config)
 	if err != nil {
 		return fail(fmt.Errorf("create runtime: %w", err))
 	}

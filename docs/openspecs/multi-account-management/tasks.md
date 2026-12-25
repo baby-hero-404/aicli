@@ -43,4 +43,4 @@ Gate after each phase: `make lint test` (Go) and, for phases touching `web/`, `m
 ## Phase 5: docs
 - [x] T5.1 docs/accounts.md (scopes, subject, policy, routing, API), docs/conversation.md (model/effort, accounts), docs/cli/README.md (capabilities), docs/migration note for host stores.
 - [x] T5.2 llms.txt / README pointers if they list packages.
-- [ ] T6.4 Owner action: widen the CLAUDE.md rule about what a client may send (see proposal Non-goals).
+- [x] *(2026-12-25, at the owner's request)* T6.4 Owner action: widen the CLAUDE.md rule about what a client may send (see proposal Non-goals).

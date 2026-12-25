@@ -65,6 +65,9 @@ Rerun `storetest` for each. New columns can be nullable; records without them ke
   `LogIncomplete`. `run.json` has the same three and `run_id`.
 - **`openai_codex`** also passes `--disable apps --disable plugins`: jobs no longer load the apps connected to a ChatGPT
   account, nor the plugins that Codex downloads by itself.
+- **Output printed on SIGTERM is kept** in `sandbox/docker` when a run hits its time limit or is cancelled.
+- **`docker.Config.ReadonlyRootfs`** and `aicli-run --readonly-rootfs` are new and off by default: the image's file system
+  is read-only, and `HOME` and `/tmp` are in memory.
 - **Pinned versions.** The base image has Claude Code 2.1.357, Codex 0.180.0 and agy 1.6.3, and the no-tools profiles
   accept only that version of Claude Code and Codex. A host that runs `aicli.Client` on an older CLI has to upgrade it
   or set `AllowUnverifiedJobs`.

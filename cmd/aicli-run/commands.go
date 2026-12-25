@@ -129,7 +129,27 @@ func runTerminal(ctx context.Context, name string, args []string, stdin io.Reade
 	if cerr := t.client.Close(stop); err == nil && cerr != nil {
 		err = cerr
 	}
-	return report(stderr, err)
+	code := report(stderr, err)
+	switch routing.KindOf(err) {
+	case routing.KindUnsupportedCapability, routing.KindCatalogUnavailable:
+		noteHostTools(stderr, d)
+	}
+	return code
+}
+
+// noteHostTools names the installed CLIs that replace those of the image: an old one is a common reason
+// why a CLI has no record or no model list, and the error cannot say so.
+func noteHostTools(stderr io.Writer, d deps) {
+	if d.hostTools == nil {
+		return
+	}
+	tools, err := d.hostTools()
+	if err != nil {
+		return // the run itself reports a store that cannot be read
+	}
+	for _, name := range slices.Sorted(maps.Keys(tools)) {
+		fmt.Fprintf(stderr, "aicli-run: note: %s %s, installed on this machine, replaces the image's (see aicli-tools list)\n", name, tools[name])
+	}
 }
 
 // report prints an error with its kind, and nothing of what is behind it: that may be CLI output.
