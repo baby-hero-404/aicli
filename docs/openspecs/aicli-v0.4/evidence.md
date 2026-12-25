@@ -297,12 +297,57 @@ Asking for another login failed as it should: `login_unavailable` on Claude, whi
 
 Not covered: going on under another login with real logins, because no CLI had two that worked (simulated CLIs only); a summary and `partial` with real CLIs (tests only).
 
+## Release checks (2026-12-25)
+
+Commit `d84f550`, image `aicli/base:claude2.1.357-codex0.180.0-agy1.6.3-uid1000`, Docker server 29.10.2. No real login was used.
+
+| Check | Result |
+| --- | --- |
+| `make verify` | pass |
+| `make test-docker` | no failure, 2 skips: `TestDockerCrashWorker` (helper process of another test) and `TestDockerMountedTools` (needs a populated tools root) |
+
+**`TestRuntime_PruneOrphaned` no longer depends on what else is on the daemon.** With one stopped aicli container of another run it failed (`PruneOrphaned = 2, want 1`) and removed that container. This confirms the cause that was inferred on 2026-12-23. The test now prunes only containers with a label of its own. Five runs beside such a container passed and left it alone.
+
+## Upgrade and rollback with the released commands (2026-12-25)
+
+`aicli-auth` built from the tag `v0.4.1` and from `d84f550`, a private `HOME` and a made-up Codex login.
+
+| Step | Result |
+| --- | --- |
+| `v0.4.1` stores the login in `~/.aicli/accounts` | listed as `ok` |
+| new version, default place | an empty list; it uses `~/.aicli/v2/accounts` |
+| new version pointed at the old store, with `--store` and with `AICLI_ACCOUNT_STORE` | refused, exit 1 |
+| signing in again on the new version | listed as `ok` |
+| back to `v0.4.1` | its login is still listed as `ok` |
+| `v0.4.1` pointed at the new store | an empty list, nothing changed |
+
+The old store had the same files, modes, times and contents after each step of the new version. An old store that is **empty** is not refused: the new version takes it over and marks it.
+
+Not covered: an application that embeds aicli, and conversations (`v0.4.1` has no command that stores them).
+
+## The release gate on the pinned versions (2026-12-25)
+
+Run with the owner's permission and the stored logins, through `aicli-run` built from `d84f550` with uncommitted changes that do not touch these paths. Same image as above. The configuration had the example's `model_rules`, no provider list, no settings, no `allow_unverified_jobs` and **no `static_models`**, and a new state directory.
+
+| Step, Codex 0.180.0 with a file login | Result |
+| --- | --- |
+| `models refresh`, then `models list` | the account's own list; the classified models are offered |
+| `ask "Reply with exactly: pong"` | `pong` from `gpt-6.2-sol`, one attempt |
+| the same with `--tier low` | `pong` from `gpt-6-luna`, one attempt |
+| the same with `--provider agy`, whose model list had just been refreshed | refused before a start: `unsupported_capability` |
+| afterwards | the stored login has the same revision and is usable; no container left |
+
+The tool-free evidence for this version is the 5/5 run of `verify-notools` on [2026-12-24](#the-newest-cli-versions-2026-12-24); it was not repeated. The login was stored earlier.
+
+- **A tool installed on the host replaces the one of the image.** The first try was refused, because `~/.aicli/tools` had Codex 0.175.0, which has no record. The run above used an empty `AICLI_TOOLS_ROOT`.
+- **Gemini on the agy login whose group rests was not started.** The attempt of 2026-12-24 had set `gemini-helium-low` itself to rest until 2026-12-25 08:43 UTC. `aicli-auth list` showed only the resting group; it shows every rest now. The group rests until 09:44 UTC, so the check is possible between these times.
+
 ## Still open
 
 | Gate | Missing |
 | --- | --- |
-| 1 | Fixtures for a quota error on all three; agy stream cut. |
-| 1 | agy: record `LoginCommand`; record a refused call of a tool other than the shell. `antigravity_notools` stays `NoTools: false`. |
+| 1 | Fixtures for a quota error on Claude and Codex (agy 1.6.3 has them: `agy-1.6.3-quota*.jsonl`); agy stream cut. |
+| 1 | agy: record a `LoginCommand` for a machine with a browser (`agy login --no-browser` is recorded as `RemoteLoginCommand`); record a refused call of a tool other than the shell. `antigravity_notools` stays `NoTools: false`. |
 | 4 | What Claude and Codex write when a token has expired. |
 | All | Maintainer review of this record and approval; maintainer decision on the `ReadonlyRootfs` default. |
 

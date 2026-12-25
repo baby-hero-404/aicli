@@ -981,9 +981,15 @@ func (r *Runtime) buildLabels(req sandbox.CommandRequest) map[string]string {
 //
 // It returns how many containers it removed.
 func (r *Runtime) PruneOrphaned(ctx context.Context, minAge time.Duration) (int, error) {
+	return r.pruneOrphaned(ctx, minAge)
+}
+
+// pruneOrphaned is PruneOrphaned limited to the containers that also carry every label of only
+// ("name=value"), so that a test does not remove containers of other runs on the same daemon.
+func (r *Runtime) pruneOrphaned(ctx context.Context, minAge time.Duration, only ...string) (int, error) {
 	list, err := r.client.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
-		Filters: make(client.Filters).Add("label", LabelSandbox+"=true"),
+		Filters: make(client.Filters).Add("label", append([]string{LabelSandbox + "=true"}, only...)...),
 	})
 	if err != nil {
 		return 0, fmt.Errorf("list containers for pruning: %w", err)
@@ -991,7 +997,7 @@ func (r *Runtime) PruneOrphaned(ctx context.Context, minAge time.Duration) (int,
 	// Containers created by another label set (LabelManagedBy only) are rare but allowed.
 	managed, err := r.client.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
-		Filters: make(client.Filters).Add("label", LabelManagedBy+"=true"),
+		Filters: make(client.Filters).Add("label", append([]string{LabelManagedBy + "=true"}, only...)...),
 	})
 	if err != nil {
 		return 0, fmt.Errorf("list containers for pruning: %w", err)

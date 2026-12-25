@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -26,7 +27,8 @@ func TestOrphanState(t *testing.T) {
 }
 
 // PruneOrphaned against a real daemon: only stopped, labeled containers that stopped long enough
-// ago are removed; a running one and one without the label stay.
+// ago are removed; a running one and one without the label stay. The daemon can hold containers of
+// other packages' tests and of interrupted runs, so the test prunes only what carries its own label.
 func TestRuntime_PruneOrphaned(t *testing.T) {
 	requireDockerTests(t)
 	rt, err := New(testConfig())
@@ -38,10 +40,11 @@ func TestRuntime_PruneOrphaned(t *testing.T) {
 		t.Fatalf("prewarm: %v", err)
 	}
 
+	own := strconv.FormatInt(time.Now().UnixNano(), 10)
 	make := func(name string, labels map[string]string, cmd ...string) string {
 		t.Helper()
 		resp, err := rt.client.ContainerCreate(ctx, client.ContainerCreateOptions{
-			Name:   "aicli-orphan-test-" + name,
+			Name:   "aicli-orphan-test-" + own + "-" + name,
 			Config: &container.Config{Image: rt.config.Image, Cmd: cmd, Labels: labels},
 		})
 		if err != nil {
@@ -71,23 +74,30 @@ func TestRuntime_PruneOrphaned(t *testing.T) {
 		}
 	}
 
-	ours := map[string]string{LabelApp: "aicli", LabelSandbox: "true", LabelManagedBy: "true"}
+	const testLabel = "aicli.test.prune"
+	only := testLabel + "=" + own
+	ours := map[string]string{LabelApp: "aicli", LabelSandbox: "true", LabelManagedBy: "true", testLabel: own}
+	leftover := make("leftover", map[string]string{LabelApp: "aicli", LabelSandbox: "true"}, "true")
 	stopped := make("stopped", ours, "true")
 	running := make("running", ours, "sleep", "120")
-	foreign := make("foreign", map[string]string{"app": "someone-else"}, "true")
+	foreign := make("foreign", map[string]string{"app": "someone-else", testLabel: own}, "true")
+	wait(leftover)
 	wait(stopped)
 	wait(foreign)
 
 	// just stopped: protected by minAge
-	if n, err := rt.PruneOrphaned(ctx, time.Hour); err != nil || n != 0 || !exists(stopped) {
+	if n, err := rt.pruneOrphaned(ctx, time.Hour, only); err != nil || n != 0 || !exists(stopped) {
 		t.Fatalf("a container that stopped a moment ago was pruned: n=%d err=%v", n, err)
 	}
 	// old enough: removed; the running and the unlabeled container are not
-	if n, err := rt.PruneOrphaned(ctx, 0); err != nil || n != 1 {
+	if n, err := rt.pruneOrphaned(ctx, 0, only); err != nil || n != 1 {
 		t.Fatalf("PruneOrphaned = %d, %v, want 1", n, err)
 	}
 	if exists(stopped) {
 		t.Error("the stopped aicli container was not removed")
+	}
+	if !exists(leftover) {
+		t.Error("the container of another run was removed")
 	}
 	if !exists(running) || !exists(foreign) {
 		t.Errorf("running kept = %v, foreign kept = %v, want both kept", exists(running), exists(foreign))

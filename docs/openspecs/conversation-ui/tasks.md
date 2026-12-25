@@ -36,12 +36,12 @@ Scope: the `antigravity` and `antigravity_notools` profiles only. Every phase en
 - [x] Write down the event types, where the conversation ID lives and how text arrives (design.md → Key Decisions)
 - [x] Record the decision: streaming, not the json fallback (design.md)
 - [x] Auth error observed end to end in the example server (logged-out container → `auth_invalid`). The raw output was not saved as a fixture; quota output is covered by `rules` tests.
-- [ ] **Manual gate before Phase 2 ends:** resume in a **fresh container** with the same `SessionDir` and workspace path. It needs a login inside the container (via `capture`) and an image with agy ≥1.4.8 (the base image pins 1.4.2). Note whether a project ID or absolute path also has to match.
+- [x] *(Done with agy 1.6.1 on 2026-12-23 and 1.6.3 on 2026-12-24, one container per message, same session directory and workspace path; see [the evidence](../aicli-v0.4/evidence.md#the-newest-cli-versions-2026-12-24). A different path was not tried.)* **Manual gate before Phase 2 ends:** resume in a **fresh container** with the same `SessionDir` and workspace path. It needs a login inside the container (via `capture`) and an image with agy ≥1.4.8 (the base image pins 1.4.2). Note whether a project ID or absolute path also has to match.
 
 **Verify:**
 - [x] Resuming on the host answers with context from the earlier turn (`num_turns: 2`)
 - [x] An unknown ID is observed to start a new conversation with exit 0 (handled by ID comparison)
-- [ ] Resuming in a fresh container answers with context from the earlier turn
+- [x] Resuming in a fresh container answers with context from the earlier turn
 
 ### Event contract and decoder
 
@@ -144,7 +144,7 @@ Scope: the `antigravity` and `antigravity_notools` profiles only. Every phase en
 
 - [ ] _Deferred (agreed):_ OpenTelemetry metrics and the `conversation.send` span (design.md → Observability). Audit logging through `slog` is done; metrics need a decision on the meter wiring first.
 - [ ] _Deferred (agreed):_ Per-principal active-turn limit is per instance (in memory). Fine for MVP; a store-backed count is needed for a hard global limit.
-- [ ] Manual gate: resume in a fresh container (Phase 1).
+- [x] Manual gate: resume in a fresh container (Phase 1).
 
 
 ## Phase 3: HTTP API
@@ -274,7 +274,7 @@ Scope: the `antigravity` and `antigravity_notools` profiles only. Every phase en
 - [x] A router-wide request timeout ends the event stream: documented.
 - [ ] Both consumers wrote the same ~330-line SQL `Store`. A reference `conversation/pgstore` on `database/sql` would remove that; its own tests need a Postgres driver, i.e. a new Go dependency, so it waits for approval.
 - [ ] Neither consumer can merge before aicli is tagged: their `go.mod`, `go.sum` and `vendor/` still point at v0.1.2, and `go.work` is local.
-- [ ] A logged-out agy took about a minute to give up in the sandbox in one run (not timed in the other): the UI shows nothing meanwhile.
+- [x] A logged-out agy took about a minute to give up in the sandbox in one run (not timed in the other): the UI shows nothing meanwhile. *(2026-12-25: after 15 seconds without output the status line says so, next to Cancel.)*
 
 ## Phase 6: Documentation sync
 

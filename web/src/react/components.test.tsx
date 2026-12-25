@@ -4,7 +4,7 @@ import axe from "axe-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient } from "../client";
 import { ev, fakeServer, jsonResponse, type FakeServerOptions } from "../client/testutil";
-import { AicliProvider, Conversation, ConversationList, MessageInput } from "./index";
+import { AicliProvider, Conversation, ConversationList, MessageInput, TurnStatus } from "./index";
 
 afterEach(cleanup);
 
@@ -55,7 +55,56 @@ describe("<MessageInput>", () => {
   });
 });
 
+describe("<TurnStatus>", () => {
+  afterEach(() => vi.useRealTimers());
+
+  const status = () => screen.getByRole("status").textContent;
+  const props = { connection: "open", working: true, cancelling: false, onCancel: vi.fn() } as const;
+
+  it("says so when the CLI has shown nothing for a while", () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<TurnStatus {...props} silent />);
+    act(() => vi.advanceTimersByTime(14_000));
+    expect(status()).toMatch("Working…");
+    act(() => vi.advanceTimersByTime(2_000));
+    expect(status()).toMatch("No output from the CLI yet");
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toBeNull();
+
+    rerender(<TurnStatus {...props} silent={false} />); // the first output arrived
+    expect(status()).toMatch("Working…");
+    rerender(<TurnStatus {...props} silent />); // the next turn starts counting again
+    expect(status()).toMatch("Working…");
+  });
+
+  it("does not say so while output arrives or nothing runs", () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<TurnStatus {...props} />);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(status()).toMatch("Working…");
+    rerender(<TurnStatus {...props} working={false} silent />);
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(status()).toBe("");
+  });
+});
+
 describe("<Conversation>", () => {
+  it("says that the CLI is silent until its first output", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { server } = mount({ history: [ev(1, "user.message", { text: "hi" }), ev(2, "turn.started")] });
+      // Both the turn and the open connection: before that the line says "Connecting…".
+      await waitFor(() => expect(screen.getByRole("status").textContent).toMatch("Working…"));
+      await act(async () => {}); // the line is on the page before the effect that starts its timer
+      act(() => vi.advanceTimersByTime(16_000));
+      expect(screen.getByRole("status").textContent).toMatch("No output from the CLI yet");
+      act(() => server.push(ev(3, "assistant.text", { text: "Hello." })));
+      await screen.findByText("Hello.");
+      expect(screen.getByRole("status").textContent).toMatch("Working…");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("follows new output unless the reader has scrolled up", async () => {
     const { server } = mount();
     await open();

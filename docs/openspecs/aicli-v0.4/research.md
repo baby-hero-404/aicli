@@ -114,7 +114,7 @@ Unlike `omp`, `aicli` supervises an opaque vendor subprocess: "no event received
 
 ### 3.1 Usage sources and quota signals
 
-Per-turn usage answers how much one run consumed. Account quota answers whether the next run fits within a provider's current windows. The existing stream decoders capture token counters from terminal events. [Codex](../../../run/stream/codex/codex.go), [Claude](../../../run/stream/claude/claude.go), [agy](../../../run/stream/agy/agy.go)
+Per-turn usage answers how much one run consumed. Account quota answers whether the next run fits within a provider's current windows. The existing stream decoders capture token counters from terminal events. [Codex](../../../cli/codex/codexstream/codexstream.go), [Claude](../../../cli/claude/claudestream/claudestream.go), [agy](../../../cli/agy/agystream/agystream.go)
 
 OMP exposes provider quota through `omp usage` and `/usage`. Its Codex and Claude paths have collected request rate-limit headers and per-account quota observations, with usage history keyed by provider, account, and limit window. [OMP CLI reference](https://github.com/can1357/oh-my-pi/blob/main/docs/cli-reference.md), [OMP usage data discussion #5017](https://github.com/can1357/oh-my-pi/issues/5017)
 

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -13,7 +15,7 @@ import (
 	"github.com/baby-hero-404/aicli/account/filestore"
 )
 
-// state is the one-word state of an account for list.
+// state is the state of an account for list, with everything on it that rests.
 func state(a account.Account, now time.Time) string {
 	switch {
 	case a.Corrupt:
@@ -27,15 +29,19 @@ func state(a account.Account, now time.Time) string {
 	case now.Before(a.CooldownUntil):
 		return "cooldown until " + a.CooldownUntil.UTC().Format(time.RFC3339)
 	}
-	for group, until := range a.GroupCooldowns {
-		if now.Before(until) {
-			return "ok (" + group + " models cooling until " + until.UTC().Format(time.RFC3339) + ")"
+	// All of them: a run can be refused for a model's own rest while another group rests too.
+	var cooling []string
+	add := func(rests map[string]time.Time, what string) {
+		for _, name := range slices.Sorted(maps.Keys(rests)) {
+			if until := rests[name]; now.Before(until) {
+				cooling = append(cooling, name+what+" cooling until "+until.UTC().Format(time.RFC3339))
+			}
 		}
 	}
-	for model, until := range a.ModelCooldowns {
-		if now.Before(until) {
-			return "ok (" + model + " cooling until " + until.UTC().Format(time.RFC3339) + ")"
-		}
+	add(a.GroupCooldowns, " models")
+	add(a.ModelCooldowns, "")
+	if len(cooling) > 0 {
+		return "ok (" + strings.Join(cooling, ", ") + ")"
 	}
 	return "ok"
 }

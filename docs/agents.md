@@ -126,4 +126,4 @@ A new CLI is a `cli.Adapter` (output format and decoder, resume and schema argum
 
 [aicli-run.md](aicli-run.md) · [accounts.md](accounts.md) · [conversation.md](conversation.md) ·
 [host-runtime.md](host-runtime.md) · [cli-toolchain.md](cli-toolchain.md) · [cli/README.md](cli/README.md) ·
-[migration-v0.4.md](migration-v0.4.md) · [openspecs/aicli-v0.4/](openspecs/aicli-v0.4/)
+[migration-v0.5.md](migration-v0.5.md) · [migration-v0.4.md](migration-v0.4.md) · [openspecs/aicli-v0.4/](openspecs/aicli-v0.4/)

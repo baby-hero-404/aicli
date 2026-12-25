@@ -11,7 +11,7 @@ Start here if you are an agent deciding whether and how to use this repository.
 - [Accounts](docs/accounts.md): account store, access scopes and routing, HTTP account API, aicli-auth, leases, encryption at rest
 - [CLI adapters](docs/cli/adapters.md): adding a CLI
 - [Per-CLI notes](docs/cli/README.md): Codex, Claude Code, Antigravity
-- [Migration to v0.4](docs/migration-v0.4.md): behavior changes and known limits
+- [Migration to v0.5](docs/migration-v0.5.md): breaking changes since v0.4; [to v0.4](docs/migration-v0.4.md): behavior changes and known limits
 - [Spec set](docs/openspecs/aicli-v0.4/proposal.md): decisions, scenarios, evidence status
 
 ## Optional

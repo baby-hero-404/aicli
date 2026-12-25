@@ -323,6 +323,29 @@ func TestListShowsStateAndNoSecrets(t *testing.T) {
 	}
 }
 
+func TestStateShowsEveryCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 25, 5, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		acc  account.Account
+		want string
+	}{
+		{"none", account.Account{}, "ok"},
+		{"over", account.Account{ModelCooldowns: map[string]time.Time{"m": now}}, "ok"},
+		{"a group and models, in a fixed order", account.Account{
+			GroupCooldowns: map[string]time.Time{"g": now.Add(2 * time.Hour)},
+			ModelCooldowns: map[string]time.Time{"b": now.Add(time.Hour), "a": now.Add(3 * time.Hour), "over": now.Add(-time.Hour)},
+		}, "ok (g models cooling until 2026-12-25T07:00:00Z, a cooling until 2026-12-25T08:00:00Z, b cooling until 2026-12-25T06:00:00Z)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := state(tt.acc, now); got != tt.want {
+				t.Errorf("state = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestEnableDisableClearCooldownRemove(t *testing.T) {
 	r := newRig(t)
 	r.addKey("a")

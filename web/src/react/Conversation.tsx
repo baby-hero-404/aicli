@@ -75,6 +75,7 @@ function ConversationView({ conversationId, suggestions, className }: Conversati
   // in the transcript yet; the pending turn id bridges that gap so the box stays disabled.
   const awaitingFirstEvent = pendingTurn !== null && !turns.some((t) => t.id === pendingTurn);
   const working = running !== undefined || awaitingFirstEvent;
+  const silent = !running || (running.assistant === "" && running.tools.length === 0);
   const expired = sessionExpired(turns) || info?.resumable === false;
   const lastFinished = turns.findLast((t) => t.status !== "running")?.id;
   const routed = info?.route !== undefined;
@@ -149,6 +150,7 @@ function ConversationView({ conversationId, suggestions, className }: Conversati
       <TurnStatus
         connection={connection}
         working={working}
+        silent={silent}
         cancelling={cancellingTurn !== null && cancellingTurn === activeTurn}
         onCancel={cancel}
       />

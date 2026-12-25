@@ -57,6 +57,7 @@ function ConversationView({ conversationId, suggestions, className }) {
 	const running = runningTurn(turns);
 	const awaitingFirstEvent = pendingTurn !== null && !turns.some((t) => t.id === pendingTurn);
 	const working = running !== void 0 || awaitingFirstEvent;
+	const silent = !running || running.assistant === "" && running.tools.length === 0;
 	const expired = sessionExpired(turns) || info?.resumable === false;
 	const lastFinished = turns.findLast((t) => t.status !== "running")?.id;
 	const routed = info?.route !== void 0;
@@ -148,6 +149,7 @@ function ConversationView({ conversationId, suggestions, className }) {
 			/* @__PURE__ */ jsx(TurnStatus, {
 				connection,
 				working,
+				silent,
 				cancelling: cancellingTurn !== null && cancellingTurn === activeTurn,
 				onCancel: cancel
 			}),
