@@ -36,6 +36,7 @@ var (
 	_ cli.Evidencer       = Adapter{}
 	_ cli.ModelLister     = Adapter{}
 	_ cli.ModelPolicer    = Adapter{}
+	_ cli.SecretDescriber = Adapter{}
 )
 
 // Name implements cli.Adapter.
@@ -172,9 +173,15 @@ var authPatterns = []*regexp.Regexp{
 // DetectAuthInvalid implements cli.AuthClassifier.
 func (Adapter) DetectAuthInvalid(window string) bool { return rules.MatchAny(authPatterns, window) }
 
-// ModelEvidence implements cli.ModelLister. No version is recorded yet: claude 2.1.348 prints the
-// same kind of list with no login at all.
-func (Adapter) ModelEvidence(string) cli.ModelEvidence { return cli.ModelEvidence{} }
+// ModelEvidence implements cli.ModelLister. No version's list is recorded as an account's own: claude 2.1.348
+// prints the same kind of list with no login at all. The effort levels were seen in the requests of 2.1.357,
+// for the models of the host's list; how much each one changes was not measured.
+func (Adapter) ModelEvidence(version string) cli.ModelEvidence {
+	if version != recorded {
+		return cli.ModelEvidence{}
+	}
+	return cli.ModelEvidence{Efforts: cli.SameEfforts()}
+}
 
 // ModelProbe implements cli.ModelLister: the initialize control request, without a user turn.
 func (Adapter) ModelProbe(version string, _ int) cli.ModelProbe {
@@ -200,7 +207,19 @@ func (Adapter) Evidence(profileRef, version string) cli.Evidence {
 	case profileRef == "claude_code_notools":
 		return cli.Evidence{Text: true}
 	case profileRef == "claude_code":
-		return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}
+		return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true, ResumeEffort: true}
 	}
 	return cli.Evidence{}
+}
+
+// Seen in logins of claude 2.1.357 (2026-12-24): sk-ant-oat01-… and sk-ant-ort01-…; an API key begins with
+// sk-ant-api03-.
+var secretFormats = []*regexp.Regexp{regexp.MustCompile(`\bsk-ant-[a-z]+[0-9]{2}-[A-Za-z0-9_-]{20,}`)}
+
+// SecretFormats implements cli.SecretDescriber.
+func (Adapter) SecretFormats() []*regexp.Regexp { return slices.Clone(secretFormats) }
+
+// LoginSecrets implements cli.SecretDescriber.
+func (Adapter) LoginSecrets(_ string, content []byte) ([]string, bool) {
+	return cli.JSONSecrets(content, "scopes", "subscriptionType", "subscriptionTypeSource", "rateLimitTier", "accountUuid", "organizationUuid")
 }

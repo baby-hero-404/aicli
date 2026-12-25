@@ -37,6 +37,7 @@ type routedTurn struct {
 	target account.Login
 	dir    string
 	next   Binding // of a change
+	told   handover
 
 	mu        sync.Mutex // OnSession comes from the output goroutine
 	state     RouteState
@@ -49,15 +50,15 @@ type routedTurn struct {
 
 func (t *routedTurn) execute(ctx context.Context, usage *turnUsage) outcome {
 	s := t.s
-	s.stopSummary(t.c.ID) // it may hold the login
 	ctx, t.cancel = context.WithCancelCause(ctx)
 	defer t.cancel(nil)
+	s.stopSummary(ctx, t.c.ID)
 
 	res, at, err := t.start(ctx, usage)
 	usage.sessionID = sessionOf(res)
 	out := t.outcome(ctx, res, err)
 	if at.Login != (account.Login{}) && t.dir != "" {
-		out.route = turnRoute(at.Candidate, at.ReportedModel)
+		out.route, out.history = turnRoute(at.Candidate, at.ReportedModel), t.told.history
 	}
 	t.settle(ctx, out.status == TurnCompleted, failedStart(ctx, res, err))
 	return out
@@ -70,11 +71,10 @@ func (t *routedTurn) start(ctx context.Context, usage *turnUsage) (*run.Result, 
 	}
 	t.prompt = t.message
 	if t.step.kind == change {
-		context, err := t.s.transfer(ctx, t.c, t.state)
-		if err != nil {
+		if t.told, err = t.s.transfer(ctx, t.c, t.state); err != nil {
 			return nil, Attempt{}, err
 		}
-		t.prompt = context + t.message
+		t.prompt = t.told.text + t.message
 	}
 	base.OnEvent = func(e stream.Event) {
 		if e.Tool != nil {
@@ -87,7 +87,7 @@ func (t *routedTurn) start(ctx context.Context, usage *turnUsage) (*run.Result, 
 	base.OnSession = t.confirm
 	return t.s.routing.Dispatch.Start(ctx, t.step.plan, func(c routing.Candidate, a account.Account) (run.Request, error) {
 		req := base
-		if t.step.kind == change {
+		if t.step.kind == change && !t.step.login {
 			// The grant was asked for when the turn was planned, and a summary can take minutes.
 			if err := t.s.granted(ctx, t.p, t.c, c.Provider); err != nil {
 				return run.Request{}, err
@@ -130,6 +130,10 @@ func (t *routedTurn) prepare(ctx context.Context, c routing.Candidate, a account
 		t.next = bindingOf(c, routing.Selection{})
 		if t.step.sel != nil {
 			t.next.RawEffort = t.step.sel.RawEffort
+		}
+		if t.step.login {
+			t.next = from
+			t.next.SessionID, t.next.Answered = "", false
 		}
 	}
 	if err := t.save(ctx); err != nil {

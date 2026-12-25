@@ -19,7 +19,7 @@ const (
 	stay   stepKind = iota // the bound login
 	begin                  // the first login
 	move                   // another login of the provider, with the session
-	change                 // another provider, with a new session
+	change                 // another provider or, if asked for, another login, with a new session
 )
 
 // step is how a message is going to run.
@@ -28,11 +28,16 @@ type step struct {
 	plan routing.Plan
 	// sel is what a changed conversation is bound to from now on, or nil to keep what binds it.
 	sel *routing.Selection
+	// login means that a change keeps the provider and everything that binds the conversation.
+	login bool
 }
 
 // decide finds the way for the next message. It starts nothing; the only thing it may save is that a
 // requested switch is no longer permitted.
 func (s *Service) decide(ctx context.Context, p Principal, c Conversation, r *RouteState, sel routing.Selection) (step, error) {
+	if r.Switch != nil && r.Switch.Login {
+		return s.decideLogin(ctx, c, r, sel)
+	}
 	if r.Switch != nil {
 		return s.decideSwitch(ctx, p, c, r, sel)
 	}
@@ -282,7 +287,8 @@ func (s *Service) decideMove(ctx context.Context, r RouteState, q Query, sel rou
 	plan = keep(plan, func(c routing.Candidate, l routing.LoginRef) bool {
 		// Without a confirmed session there is nothing to take along.
 		known := b.SessionID == "" || (keeper != nil && s.routing.Dispatch.Evidence(c.Provider, l.Version).ResumeOtherLogin)
-		return known && ready(l, c)
+		_, free := ready(l, c)
+		return known && free
 	})
 	return step{kind: move, plan: plan}, len(plan.Candidates) > 0, nil
 }
@@ -296,20 +302,23 @@ func ignore(err error) error {
 	return nil
 }
 
-// ready returns a check whether a login could take a run of a candidate but for being in use.
-func (s *Service) ready(ctx context.Context) (func(routing.LoginRef, routing.Candidate) bool, error) {
+// ready returns a check whether a login could take a run of a candidate but for being in use. If only its
+// limit is in the way, the check says until when.
+func (s *Service) ready(ctx context.Context) (func(routing.LoginRef, routing.Candidate) (time.Time, bool), error) {
 	accounts, err := s.routing.Accounts.List(ctx, account.Filter{})
 	if err != nil {
 		return nil, &routing.Error{Kind: routing.KindInternal, Detail: "the logins cannot be read", Err: err}
 	}
 	now := s.cfg.Now()
-	return func(l routing.LoginRef, c routing.Candidate) bool {
+	return func(l routing.LoginRef, c routing.Candidate) (time.Time, bool) {
 		i := slices.IndexFunc(accounts, func(a account.Account) bool { return a.ID == l.AccountID && a.Generation == l.Generation })
-		if i < 0 {
-			return false
+		if i < 0 || accounts[i].Disabled || accounts[i].AuthInvalid || accounts[i].Uncertain {
+			return time.Time{}, false
 		}
-		a := accounts[i]
-		return !a.Disabled && !a.AuthInvalid && !a.Uncertain && !now.Before(a.RestsUntil(c.Model, c.QuotaGroup))
+		if until := accounts[i].RestsUntil(c.Model, c.QuotaGroup); now.Before(until) {
+			return until, false
+		}
+		return time.Time{}, true
 	}, nil
 }
 
@@ -334,7 +343,7 @@ func (s *Service) decideAutomatic(ctx context.Context, p Principal, c Conversati
 		return step{}, false, err
 	}
 	free := func(plan routing.Plan) routing.Plan {
-		return keep(plan, func(c routing.Candidate, l routing.LoginRef) bool { return ready(l, c) })
+		return keep(plan, func(c routing.Candidate, l routing.LoginRef) bool { _, ok := ready(l, c); return ok })
 	}
 	// A login that only strict binding keeps the conversation from is still a reason to stay.
 	q.Except = append([]account.Login{b.Login}, r.Refused...)
@@ -381,11 +390,7 @@ func (s *Service) decideAutomatic(ctx context.Context, p Principal, c Conversati
 func (s *Service) decideSwitch(ctx context.Context, p Principal, c Conversation, r *RouteState, sel routing.Selection) (step, error) {
 	want := cloneSelection(r.Switch.Selection)
 	if err := s.granted(ctx, p, c, want.Provider); err != nil {
-		r.Switch = nil
-		if _, serr := s.routes.SaveRoute(ctx, c.ID, "", *r); serr != nil && !errors.Is(serr, ErrRouteChanged) && !errors.Is(serr, ErrTurnInProgress) {
-			return step{}, fmt.Errorf("conversation: cancel switch: %w", serr)
-		}
-		return step{}, err
+		return step{}, s.cancelSwitch(ctx, c, r, err)
 	}
 	if err := sel.Validate(); err != nil {
 		return step{}, err
@@ -409,4 +414,78 @@ func (s *Service) decideSwitch(ctx context.Context, p Principal, c Conversation,
 	// Under another model the effort of the switch is a default, as in query.
 	plan, err := s.routing.Dispatch.Plan(ctx, Query{Selection: destination(run), Effort: want.Effort})
 	return step{kind: change, plan: plan, sel: &want}, err
+}
+
+// cancelSwitch drops a request that is no longer permitted, and returns why.
+func (s *Service) cancelSwitch(ctx context.Context, c Conversation, r *RouteState, why error) error {
+	r.Switch = nil
+	if _, err := s.routes.SaveRoute(ctx, c.ID, "", *r); err != nil && !errors.Is(err, ErrRouteChanged) && !errors.Is(err, ErrTurnInProgress) {
+		return fmt.Errorf("conversation: cancel switch: %w", err)
+	}
+	return why
+}
+
+// decideLogin carries out a requested change to another login. The message may name a model or an effort for
+// itself, as on the login that is left.
+func (s *Service) decideLogin(ctx context.Context, c Conversation, r *RouteState, sel routing.Selection) (step, error) {
+	plan, err := s.otherLogin(ctx, *r, sel, r.Switch.AccountID)
+	if routing.KindOf(err) == routing.KindForbidden {
+		return step{}, s.cancelSwitch(ctx, c, r, err)
+	}
+	return step{kind: change, plan: plan, login: true}, err
+}
+
+// otherLogin plans a message that names sel on the logins that the conversation is not bound to, or only on
+// the named one, as far as they could take it now.
+func (s *Service) otherLogin(ctx context.Context, r RouteState, sel routing.Selection, accountID string) (routing.Plan, error) {
+	bound := r.Binding.Login
+	if t := s.routing.Transfer; t == nil || !t.Logins {
+		return routing.Plan{}, routing.Fail(routing.KindForbidden, "this conversation may not go to another login")
+	}
+	none := routing.Fail(routing.KindLoginUnavailable, "no other login of this provider can take the conversation")
+	q, err := query(r, sel)
+	if err != nil {
+		return routing.Plan{}, err
+	}
+	q.Except = []account.Login{bound}
+	if accountID != "" {
+		a, _, err := s.routing.Accounts.Get(ctx, accountID)
+		switch {
+		case errors.Is(err, account.ErrNotFound):
+			return routing.Plan{}, none
+		case err != nil:
+			return routing.Plan{}, &routing.Error{Kind: routing.KindInternal, Detail: "the login cannot be read", Err: err}
+		}
+		named := account.Login{AccountID: a.ID, Generation: a.Generation}
+		if named == bound {
+			return routing.Plan{}, routing.Fail(routing.KindSelectionConflict, "the conversation already uses this login")
+		}
+		q.Only = []account.Login{named}
+	}
+	plan, err := s.routing.Dispatch.Plan(ctx, q)
+	if routing.KindOf(err) == routing.KindNoEligibleRoute && !names(sel) {
+		return routing.Plan{}, none
+	}
+	if err != nil {
+		return routing.Plan{}, err
+	}
+	ready, err := s.ready(ctx)
+	if err != nil {
+		return routing.Plan{}, err
+	}
+	var rests time.Time
+	out := keep(plan, func(c routing.Candidate, l routing.LoginRef) bool {
+		until, ok := ready(l, c)
+		if !until.IsZero() && (rests.IsZero() || until.Before(rests)) {
+			rests = until
+		}
+		return ok
+	})
+	switch {
+	case len(out.Candidates) > 0:
+		return out, nil
+	case rests.IsZero():
+		return routing.Plan{}, none
+	}
+	return routing.Plan{}, &routing.Error{Kind: routing.KindQuotaExhausted, Detail: "the other logins of this provider have reached their limits", RetryAfter: rests}
 }

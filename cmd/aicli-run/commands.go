@@ -49,7 +49,7 @@ func commands() map[string]command {
 		"run":                 {"--task KEY [choices] [PROMPT]", taskCommand},
 		"conversation create": {"--task KEY [--title TEXT] [choices]", createCommand},
 		"conversation send":   {"[choices] ID [PROMPT]", sendCommand},
-		"conversation switch": {"--provider NAME [choices] ID", switchCommand},
+		"conversation switch": {"(--provider NAME [choices] | --login ACCOUNT) ID", switchCommand},
 		"models list":         {"[--for ask|jobs|chat]", modelsCommand},
 		"models refresh":      {"ACCOUNT", refreshCommand},
 		"policy show":         {"", showCommand((*aicli.Client).Policy)},
@@ -321,14 +321,18 @@ func createCommand(fs *flag.FlagSet) func(context.Context, *terminal) error {
 func (t *terminal) printRoute(id string, r conversation.RouteView) error {
 	if t.json {
 		return t.printJSON(struct {
-			ID       string                 `json:"id"`
-			Route    conversation.TurnRoute `json:"route"`
-			SwitchTo string                 `json:"switchTo,omitempty"`
-		}{id, r.Now, r.SwitchTo})
+			ID           string                 `json:"id"`
+			Route        conversation.TurnRoute `json:"route"`
+			SwitchTo     string                 `json:"switchTo,omitempty"`
+			AnotherLogin bool                   `json:"anotherLogin,omitempty"`
+		}{id, r.Now, r.SwitchTo, r.AnotherLogin})
 	}
 	fmt.Fprintf(t.stderr, "aicli-run: bound to %s\n", describeTurn(r.Now))
 	if r.SwitchTo != "" {
 		fmt.Fprintf(t.stderr, "aicli-run: the next message goes to %s\n", r.SwitchTo)
+	}
+	if r.AnotherLogin {
+		fmt.Fprintf(t.stderr, "aicli-run: the next message goes to another login of %s\n", r.Now.Provider)
 	}
 	return nil
 }
@@ -337,13 +341,31 @@ func describeTurn(r conversation.TurnRoute) string {
 	return describe(r.Provider, r.Model, r.RawModel, r.Tier, r.Effort, r.RawEffort)
 }
 
+// anyLogin is what --login takes for any login but the one in use.
+const anyLogin = "other"
+
 func switchCommand(fs *flag.FlagSet) func(context.Context, *terminal) error {
 	opts := selection(fs)
+	login := fs.String("login", "", "stay with the provider and go on under this account; \""+anyLogin+"\" takes any other one")
 	return func(ctx context.Context, t *terminal) error {
 		if err := t.only(1, "give one conversation ID"); err != nil {
 			return err
 		}
-		r, err := t.client.Conversation(t.args[0]).SwitchProvider(ctx, opts()...)
+		h := t.client.Conversation(t.args[0])
+		change := func() (conversation.RouteView, error) { return h.SwitchProvider(ctx, opts()...) }
+		if *login != "" {
+			alone := true
+			fs.Visit(func(f *flag.Flag) { alone = alone && slices.Contains([]string{"login", "json", "v"}, f.Name) })
+			if !alone {
+				return invalid("--login keeps the provider and the model, so it takes no other choices")
+			}
+			id := *login
+			if id == anyLogin {
+				id = ""
+			}
+			change = func() (conversation.RouteView, error) { return h.SwitchLogin(ctx, id) }
+		}
+		r, err := change()
 		if err != nil {
 			return err
 		}
@@ -379,7 +401,7 @@ func sendCommand(fs *flag.FlagSet) func(context.Context, *terminal) error {
 			// is there to end the turn once it expired.
 			defer recoverWhile(ctx, t.client.ConversationService())()
 		}
-		text, err := t.follow(ctx, h, turn.ID)
+		text, told, err := t.follow(ctx, h, turn.ID)
 		if ctx.Err() != nil {
 			// The turn runs in this process, so it is ended before the process is.
 			stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
@@ -399,6 +421,9 @@ func sendCommand(fs *flag.FlagSet) func(context.Context, *terminal) error {
 			if turn.Route != nil {
 				out["route"] = turn.Route
 			}
+			if told != "" {
+				out["history"] = told
+			}
 			if turn.Failure != "" {
 				out["error"] = map[string]string{"code": string(turn.Failure), "message": turn.Reason}
 			}
@@ -407,9 +432,25 @@ func sendCommand(fs *flag.FlagSet) func(context.Context, *terminal) error {
 			}
 		} else if r := turn.Route; r != nil {
 			fmt.Fprintf(t.stderr, "aicli-run: answered by %s\n", describeTurn(*r))
+			if s := describeHistory(told); s != "" {
+				fmt.Fprintf(t.stderr, "aicli-run: %s\n", s)
+			}
 		}
 		return aicli.TurnError(turn)
 	}
+}
+
+// describeHistory says what a new session was told about the conversation (conversation.MetaHistory).
+func describeHistory(told string) string {
+	switch told {
+	case conversation.HistoryComplete:
+		return "the new session was told the whole conversation"
+	case conversation.HistorySummary:
+		return "the new session was told the latest messages and a summary of the older ones"
+	case conversation.HistoryPartial:
+		return "the new session was not told everything: older messages did not fit and could not be summarized"
+	}
+	return ""
 }
 
 // recoverEvery is how often a command that waits for another process's turn looks whether it expired.
@@ -436,13 +477,14 @@ func recoverWhile(ctx context.Context, s *conversation.Service) (stop func()) {
 	return func() { cancel(); <-done }
 }
 
-// follow prints a turn's answer while it is written, and returns it.
-func (t *terminal) follow(ctx context.Context, h *aicli.Conversation, turnID string) (string, error) {
+// follow prints a turn's answer while it is written. It returns the answer, and what a new session was told
+// about the conversation (conversation.MetaHistory).
+func (t *terminal) follow(ctx context.Context, h *aicli.Conversation, turnID string) (answer, told string, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	events, err := h.Subscribe(ctx, 0)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var text strings.Builder
 	afterTool := false
@@ -468,10 +510,10 @@ func (t *terminal) follow(ctx context.Context, h *aicli.Conversation, turnID str
 			if !t.json && text.Len() > 0 {
 				fmt.Fprintln(t.stdout)
 			}
-			return text.String(), nil
+			return text.String(), e.Meta[conversation.MetaHistory], nil
 		}
 	}
-	return text.String(), nil
+	return text.String(), "", nil
 }
 
 func modelsCommand(fs *flag.FlagSet) func(context.Context, *terminal) error {

@@ -46,6 +46,7 @@ describe("routing requests", () => {
     await c.settings.get("policy");
     await c.settings.update("preferences", { revision: 3, reset: ["tier"] });
     await c.conversations.switchProvider("c1", { provider: "k" });
+    await c.conversations.switchLogin("c1");
     await c.messages.send("c1", { message: "hi", clientMessageId: "m", selection: {} });
     await c.messages.send("c1", { message: "hi", clientMessageId: "m", selection: { effort: "k" } });
     expect(calls.map((x) => [x.method, x.url, x.body])).toEqual([
@@ -55,6 +56,7 @@ describe("routing requests", () => {
       ["GET", "/api/routing/policy", undefined],
       ["PATCH", "/api/routing/preferences", { revision: 3, reset: ["tier"] }],
       ["POST", "/api/conversations/c1/switch", { selection: { provider: "k" } }],
+      ["POST", "/api/conversations/c1/switch", { anotherLogin: true }],
       ["POST", "/api/conversations/c1/messages", { message: "hi", clientMessageId: "m" }],
       ["POST", "/api/conversations/c1/messages", { message: "hi", clientMessageId: "m", selection: { effort: "k" } }],
     ]);

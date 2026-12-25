@@ -1,6 +1,10 @@
 package cli
 
-import "regexp"
+import (
+	"encoding/json"
+	"regexp"
+	"slices"
+)
 
 // SessionKeeper declares which files under a profile's state directories hold one session, so that it
 // can go on under another login of the same CLI. Login files are never among them.
@@ -61,4 +65,36 @@ func SecretsCovered(a Adapter, files, env map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// JSONSecrets returns every text in a JSON login file but what is under the public fields, for
+// SecretDescriber.LoginSecrets. A field that nobody knew yet thus counts as a secret, and unless it looks
+// like one of the SecretFormats, the login is not covered. It returns false for anything but JSON.
+func JSONSecrets(content []byte, public ...string) ([]string, bool) {
+	var file any
+	if json.Unmarshal(content, &file) != nil {
+		return nil, false
+	}
+	var out []string
+	var walk func(any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case string:
+			if t != "" {
+				out = append(out, t)
+			}
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		case map[string]any:
+			for name, e := range t {
+				if !slices.Contains(public, name) {
+					walk(e)
+				}
+			}
+		}
+	}
+	walk(file)
+	return out, true
 }

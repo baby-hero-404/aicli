@@ -179,3 +179,24 @@ See the [spec set](openspecs/prompt-routing/proposal.md).
 - **`routing.Operation`** is new: `OpAsk`, `OpJob` and `OpChat`, with what each needs from a CLI.
   `Client.ChoiceList` takes one, `GET /models` also accepts `for=chat`, and `aicli-run models list` has `--for`. Ask for
   the choices of a conversation with `chat`: some models can do a job and not continue a session.
+- **`conversation.Transfer`** sends the messages themselves while they fit, and summarizes only the older part of
+  what does not. See [routing.md](routing.md#what-a-new-session-is-told).
+  - `Every` is gone: a summary is made ahead only when the messages no longer fit. Remove it.
+  - `RecentOnly` is gone: sending the latest messages alone, with a note, is the default now. Remove it. A host that
+    relied on the failure `summary_unavailable` sets the new `NeedSummary`.
+  - `MaxBytes` is 64 KiB by default instead of 8,000 bytes, and `MaxTurns` has no limit instead of 5. Set both to keep
+    the old amounts; more text reaches the other provider otherwise.
+  - `Logins` is new and off: it allows `Service.SwitchLogin`. With it `Grant` may be nil, and then no provider may
+    take a conversation.
+  - `IncludeTools` adds one short line for each use of a tool, no longer up to 4 KiB of its result.
+  - `Summarize` can get turns that failed or were cancelled (`Exchange.Unfinished`).
+- **Going on under another login**: `(*aicli.Conversation).SwitchLogin`, `POST /conversations/{id}/switch` with
+  `{"anotherLogin": true}`, `aicli-run conversation switch --login`, and a button in `Conversation` of `@aicli/ui`.
+  `conversation.RouteView` has `AnotherLogin` and `CanSwitchLogin`, and `conversation.Switch` has `Login` and
+  `AccountID`: a `RoutingStore` that keeps its fields in columns needs two more. Rerun `storetest`.
+- **The last event of a turn** has `meta.history` (`complete`, `summary` or `partial`) when a new session was told the
+  history. `TurnView.history` in `@aicli/ui`.
+- **Effort** can be chosen, and changed in an open conversation, on Claude Code 2.1.357 and Codex 0.180.0.
+- **The built-in adapters implement `cli.SecretDescriber`**, so a conversation can leave a login whose token was
+  refreshed. Logins that a conversation used before the upgrade stay recorded as unknown: if one of them is refreshed or
+  deleted later, a switch still fails with `transfer_refused`.

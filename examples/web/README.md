@@ -50,7 +50,7 @@ The sample file [routing.example.json](../go-server/routing.example.json) contai
 With the current pinned image:
 
 - **Conversations** and **jobs** work on `claude`, `codex` and `agy`.
-- **Effort** offers only **Auto**: no effort level of a real CLI has been measured yet. The demo offers all of them.
+- **Effort** offers `low` to `max` on `claude` and `codex`. `agy` has no separate effort: choose a model whose name ends in the one you want.
 - **Ask** (no-tools) works on **Claude** and **Codex**; `agy` has no tool-free mode, and errors are returned as-is.
 
 ## The demo in detail
@@ -69,7 +69,7 @@ Follow **Continue** or jump to any step from the sidebar (the menu on small scre
    - **By quality** selects a model tier without choosing a provider, model or reasoning effort.
    - **Advanced** lets you pick a provider, model or quality, effort and, per fallback, Default, Allow or Never. Try high quality with low effort. Switching back to **Prompt only** keeps the draft but sends none of these settings.
 5. **Run task** — give the CLI a single job in a fresh workspace. Unlike Ask, this allows tools.
-6. **Chat** — choose an optional route and click **New conversation**. Use **Send** or Ctrl/Command+Enter. In the demo a second message should show **Session resumed**. Try the commands below, **Model for the next message**, **Switch provider…**, **Export JSON** and **Export Markdown**. Reopen a conversation from History.
+6. **Chat** — choose an optional route and click **New conversation**. Use **Send** or Ctrl/Command+Enter. In the demo a second message should show **Session resumed**. Try the commands below, **Model for the next message**, **Switch provider…**, **Use another login…**, **Export JSON** and **Export Markdown**. Reopen a conversation from History.
 7. **Routing settings** — edit and reset **My preferences** or view **Routing policy** (only `admin` can change it).
 8. **Feature checks** — run the simulated checks. This step is absent in Docker mode.
 

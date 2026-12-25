@@ -1,5 +1,5 @@
 "use client";
-import { describeRoute, turnFailure } from "./model.js";
+import { describeRoute, historyNote, turnFailure } from "./model.js";
 import { useLayoutEffect, useRef } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 // src/react/MessageList.tsx
@@ -84,6 +84,10 @@ function MessageList({ turns, className }) {
 				t.route && /* @__PURE__ */ jsx("p", {
 					className: "aicli-route",
 					children: describeRoute(t.route)
+				}),
+				historyNote(t) && /* @__PURE__ */ jsx("p", {
+					className: "aicli-history",
+					children: historyNote(t)
 				}),
 				t.status === "completed" && t.usage && /* @__PURE__ */ jsx("p", {
 					className: "aicli-usage",

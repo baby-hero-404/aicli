@@ -45,19 +45,25 @@ type Routing struct {
 // Transfer is what may go to another provider when a conversation is switched, and when.
 type Transfer struct {
 	// Grant says whether a provider may see the conversation and its workspace. It is asked for every
-	// request and again before anything is sent. Required.
+	// request and again before anything is sent. It is not asked about another login of the provider that
+	// has the conversation. Required unless Logins is set; then nil means that no provider may.
 	Grant func(ctx context.Context, p Principal, c Conversation, provider string) (bool, error)
+	// Logins lets a caller ask that a conversation go on under another login of its provider
+	// (Service.SwitchLogin). It never happens without being asked for.
+	Logins bool
 	// Automatic are the reasons for which a conversation may switch by itself, once every login of its
 	// provider has one of them: routing.KindQuotaExhausted, routing.KindAuthFailed. nil means both.
 	// It only happens where the AutoSwitch setting is on.
 	Automatic []routing.Kind
-	// Every is after how many completed turns a summary is made (default 5). MaxTurns and MaxBytes bound
-	// what is sent beside the new message (default 5 exchanges and 8000 bytes, summary and framing
-	// included).
-	Every, MaxTurns, MaxBytes int
-	// RecentOnly sends the latest exchanges alone when no summary can be had, instead of failing.
-	RecentOnly bool
-	// IncludeTools adds tool names and their short results, which can quote files.
+	// MaxBytes bounds what is sent beside the new message, summary and framing included (default 64 KiB),
+	// and MaxTurns how many turns are sent word for word (0: no limit). While the whole conversation fits,
+	// it is sent as it is. Otherwise its oldest part is summarized.
+	MaxTurns, MaxBytes int
+	// NeedSummary fails a turn that needs a summary when none can be had. Without it the latest messages
+	// are sent alone, and both the new session and the caller are told so (MetaHistory).
+	NeedSummary bool
+	// IncludeTools adds one line for each use of a tool: its name, its parameters and its result, all
+	// shortened. They can quote files.
 	IncludeTools bool
 	// Summarize replaces the default, a call without tools to the provider that is left.
 	Summarize func(ctx context.Context, r SummaryRequest) (string, error)
@@ -74,14 +80,23 @@ type SummaryRequest struct {
 	MaxBytes int
 }
 
-// Exchange is one completed turn.
+// Exchange is one turn that has ended.
 type Exchange struct {
 	User, Assistant string
-	// Tools is empty unless Transfer.IncludeTools is set.
+	// Tools has one line for each use of a tool. It is empty unless Transfer.IncludeTools is set.
 	Tools []string
+	// Unfinished means that the turn failed or was cancelled.
+	Unfinished bool
 
 	last      int64 // Seq of its last event
 	afterTool bool  // a tool was used since the last text
+	open      []use // tools without a result yet
+}
+
+// use is a line of Exchange.Tools that waits for its result.
+type use struct {
+	name string
+	line int
 }
 
 // Query asks for the routes of one turn.
@@ -121,12 +136,10 @@ type Dispatcher interface {
 }
 
 const (
-	defaultEvery        = 5
-	defaultMaxTurns     = 5
-	defaultMaxBytes     = 8000
+	defaultMaxBytes     = 64 << 10
 	maxClaimAttempts    = 5
 	summaryTimeout      = 3 * time.Minute
-	maxSummaryInput     = 64 << 10
+	maxSummaryInput     = 256 << 10
 	sessionFormat       = 1
 	defaultSessionBytes = 256 << 20
 )
@@ -146,7 +159,7 @@ func (r *Routing) prepare(store Store) (*Routing, RoutingStore, error) {
 	}
 	if t := r.Transfer; t != nil {
 		c := *t
-		if c.Grant == nil {
+		if c.Grant == nil && !c.Logins {
 			return nil, nil, fmt.Errorf("conversation: Transfer needs Grant")
 		}
 		if c.Automatic == nil {
@@ -157,8 +170,6 @@ func (r *Routing) prepare(store Store) (*Routing, RoutingStore, error) {
 				return nil, nil, fmt.Errorf("conversation: a switch cannot happen by itself for %q", k)
 			}
 		}
-		defaultInt(&c.Every, defaultEvery)
-		defaultInt(&c.MaxTurns, defaultMaxTurns)
 		defaultInt(&c.MaxBytes, defaultMaxBytes)
 		out.Transfer = &c
 	}
@@ -300,7 +311,10 @@ type RouteView struct {
 	Now TurnRoute
 	// SwitchTo is the provider that the next message goes to, if a switch was asked for.
 	SwitchTo string
-	Locks    []routing.Field
+	// AnotherLogin means that the next message goes to another login of the provider. CanSwitchLogin means
+	// that a caller may ask for that, not that there is such a login.
+	AnotherLogin, CanSwitchLogin bool
+	Locks                        []routing.Field
 }
 
 // Route returns where a routed conversation is.
@@ -315,8 +329,9 @@ func (s *Service) Route(ctx context.Context, p Principal, id string) (RouteView,
 	b := r.Binding
 	v := RouteView{Locks: r.Locks, Now: TurnRoute{Provider: b.Provider, Model: b.Model, RawModel: b.RawModel, Tier: b.Tier, Effort: b.Effort, RawEffort: b.RawEffort}}
 	if r.Switch != nil {
-		v.SwitchTo = r.Switch.Selection.Provider
+		v.SwitchTo, v.AnotherLogin = r.Switch.Selection.Provider, r.Switch.Login
 	}
+	v.CanSwitchLogin = s.routing.Transfer != nil && s.routing.Transfer.Logins && b.Login != (account.Login{})
 	return v, nil
 }
 
@@ -418,22 +433,15 @@ func (s *Service) SendRouted(ctx context.Context, p Principal, id string, in Rou
 // SwitchProvider asks that the conversation go on with another provider. Nothing is sent until the next
 // message; until then another request replaces this one. sel must name the provider.
 func (s *Service) SwitchProvider(ctx context.Context, p Principal, id string, sel routing.Selection) (RouteView, error) {
-	c, err := s.loadRouted(ctx, p, id, ActionSwitch)
+	if sel.Provider == "" {
+		sel.Provider = sel.RawProvider
+	}
+	c, r, err := s.idle(ctx, p, id)
 	if err != nil {
 		return RouteView{}, err
 	}
 	if sel.Provider == "" {
-		sel.Provider = sel.RawProvider
-	}
-	if sel.Provider == "" {
 		return RouteView{}, routing.Fail(routing.KindInvalidRequest, "a switch must name the provider")
-	}
-	if c.Running() {
-		return RouteView{}, ErrTurnInProgress
-	}
-	r, err := s.routes.LoadRoute(ctx, id)
-	if err != nil {
-		return RouteView{}, fmt.Errorf("conversation: load route: %w", err)
 	}
 	if sel.Provider == r.Binding.Provider {
 		return RouteView{}, routing.Fail(routing.KindSelectionConflict, "the conversation is already with this provider")
@@ -444,13 +452,51 @@ func (s *Service) SwitchProvider(ctx context.Context, p Principal, id string, se
 	if _, err := s.routing.Dispatch.Plan(ctx, Query{Selection: destination(sel)}); err != nil {
 		return RouteView{}, err
 	}
+	return s.request(ctx, p, r, id, Switch{Selection: sel})
+}
+
+// idle returns a conversation without a running turn, and its route, to someone who may switch it.
+func (s *Service) idle(ctx context.Context, p Principal, id string) (Conversation, RouteState, error) {
+	c, err := s.loadRouted(ctx, p, id, ActionSwitch)
+	if err != nil {
+		return Conversation{}, RouteState{}, err
+	}
+	if c.Running() {
+		return Conversation{}, RouteState{}, ErrTurnInProgress
+	}
+	r, err := s.routes.LoadRoute(ctx, id)
+	if err != nil {
+		return Conversation{}, RouteState{}, fmt.Errorf("conversation: load route: %w", err)
+	}
+	return c, r, nil
+}
+
+// request saves what the next message has to carry out.
+func (s *Service) request(ctx context.Context, p Principal, r RouteState, id string, sw Switch) (RouteView, error) {
 	r.abandon() // else the next message would drop the request along with it
-	r.Switch = &Switch{Selection: sel}
+	r.Switch = &sw
 	if _, err := s.routes.SaveRoute(ctx, id, "", r); err != nil {
 		return RouteView{}, fmt.Errorf("conversation: request switch: %w", err)
 	}
 	s.audit(ctx, p, ActionSwitch, id, "", "requested")
 	return s.Route(ctx, p, id)
+}
+
+// SwitchLogin asks that the conversation go on under another login of its provider, in a new session that is
+// told the history. accountID names the login; "" leaves the choice to the service. Nothing is sent until
+// the next message, and until then another request replaces this one.
+func (s *Service) SwitchLogin(ctx context.Context, p Principal, id, accountID string) (RouteView, error) {
+	_, r, err := s.idle(ctx, p, id)
+	if err != nil {
+		return RouteView{}, err
+	}
+	if r.Binding.Login == (account.Login{}) {
+		return RouteView{}, routing.Fail(routing.KindSelectionConflict, "the conversation has no login yet; the first message chooses one")
+	}
+	if _, err := s.otherLogin(ctx, r, routing.Selection{}, accountID); err != nil {
+		return RouteView{}, err
+	}
+	return s.request(ctx, p, r, id, Switch{Login: true, AccountID: accountID})
 }
 
 // destination keeps a switch at the provider it names.
@@ -462,7 +508,7 @@ func destination(sel routing.Selection) routing.Selection {
 
 func (s *Service) granted(ctx context.Context, p Principal, c Conversation, provider string) error {
 	refused := routing.Fail(routing.KindForbidden, "this conversation may not go to that provider")
-	if s.routing.Transfer == nil {
+	if s.routing.Transfer == nil || s.routing.Transfer.Grant == nil {
 		return refused
 	}
 	ok, err := s.routing.Transfer.Grant(ctx, p, c, provider)

@@ -29,9 +29,10 @@ import (
 // host is a configuration whose CLIs are fakes. Every command opens it again, as another process would.
 type host struct {
 	*testing.T
-	runner *aiclimock.Runner
-	config string
-	stderr string
+	runner   *aiclimock.Runner
+	accounts account.Store
+	config   string
+	stderr   string
 }
 
 const testConfig = `{
@@ -66,13 +67,26 @@ func newHost(t *testing.T, admin string) *host {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, ref := range map[string][2]string{"x": {"cli:codex", "openai_codex"}, "c": {"cli:claude", "claude_code"}} {
-		if _, err := store.Put(t.Context(), account.Account{ID: id, Provider: ref[0], Profile: ref[1]},
-			&account.Credentials{Files: map[string][]byte{"login": []byte(id)}}, account.PutCreate); err != nil {
-			t.Fatal(err)
-		}
-	}
+	h.accounts = store
+	h.put("x", "cli:codex", "openai_codex")
+	h.put("c", "cli:claude", "claude_code")
 	return h
+}
+
+func (h *host) put(id, provider, profile string) {
+	h.Helper()
+	if _, err := h.accounts.Put(h.Context(), account.Account{ID: id, Provider: provider, Profile: profile},
+		&account.Credentials{Files: map[string][]byte{"login": []byte(id)}}, account.PutCreate); err != nil {
+		h.Fatal(err)
+	}
+}
+
+// signIn adds a login with the models of another one.
+func (h *host) signIn(id, provider, profile, like string) {
+	h.Helper()
+	h.runner.Models[id] = h.runner.Models[like]
+	h.put(id, provider, profile)
+	h.want(exitOK, "", "", "models", "refresh", id)
 }
 
 func (h *host) run(line ...string) (int, string) {
@@ -200,6 +214,18 @@ func TestTerminalConversation(t *testing.T) {
 		t.Errorf("sent %+v", last)
 	}
 	h.want(exitRunFail, "", "forbidden", "conversation", "switch", "--provider", "codex", id)
+
+	h.want(exitUsageErr, "", "invalid_request", "conversation", "switch", "--provider", "codex", "--login", "other", id)
+	h.want(exitRunFail, "", "no other login", "conversation", "switch", "--login", "other", id)
+	h.want(exitRunFail, "", "login_unavailable", "conversation", "switch", "--login", "x", id) // of another provider
+	h.signIn("c2", "cli:claude", "claude_code", "c")
+	h.want(exitOK, "", "next message goes to another login of claude", "conversation", "switch", "--login", "c2", id)
+	h.want(exitOK, `"anotherLogin": true`, "", "conversation", "switch", "--json", "--login", "other", id)
+	h.want(exitOK, "", "told the whole conversation", "conversation", "send", id, "on another login")
+	if last := h.runner.Jobs()[3]; string(last.CredentialFiles["login"]) != "c2" || last.ResumeSessionID != "" || !strings.Contains(last.Prompt, "> three\n") {
+		t.Errorf("sent %+v", last)
+	}
+	h.want(exitOK, `"text": "re: again"`, "", "conversation", "send", "--json", id, "again")
 
 	h.runner.Job = func(run.Request) *run.Result {
 		return &run.Result{ErrorKind: run.ErrorKindExit, Error: "secret detail"}

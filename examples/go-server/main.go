@@ -385,6 +385,7 @@ func newServer(cfg serverConfig) (http.Handler, *aicli.Client, *janitor.Janitor,
 			Routing: &conversation.Routing{
 				StateRoot: routedSessions,
 				Transfer: &conversation.Transfer{
+					Logins: true,
 					Grant: func(context.Context, conversation.Principal, conversation.Conversation, string) (bool, error) {
 						return true, nil
 					},

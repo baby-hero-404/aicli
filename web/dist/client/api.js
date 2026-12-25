@@ -26,6 +26,7 @@ function createClient(options) {
 		},
 		conversations: {
 			switchProvider: async (id, selection, signal) => (await json(`/conversations/${enc(id)}/switch`, post({ selection }, signal))).data,
+			switchLogin: async (id, signal) => (await json(`/conversations/${enc(id)}/switch`, post({ anotherLogin: true }, signal))).data,
 			create: async (input, signal) => (await json("/conversations", post(input, signal))).data,
 			list: async (input = {}, signal) => (await json("/conversations" + query({
 				cursor: input.cursor,

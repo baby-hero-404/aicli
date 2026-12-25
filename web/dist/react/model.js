@@ -72,6 +72,7 @@ function buildTurns(events) {
 				if (usage) t.usage = usage;
 				const route = parseRoute(e.meta);
 				if (route) t.route = route;
+				if (e.meta?.history) t.history = e.meta.history;
 				break;
 			}
 			case "turn.cancelled":
@@ -79,6 +80,7 @@ function buildTurns(events) {
 				break;
 			case "turn.failed": {
 				t.status = "failed";
+				if (e.meta?.history) t.history = e.meta.history;
 				if (e.meta?.failure) t.failure = e.meta.failure;
 				if (e.meta?.reason) t.reason = e.meta.reason;
 				const secs = Number(e.meta?.retry_after_seconds);
@@ -110,7 +112,7 @@ const KINDS = {
 	busy: "All accounts are in use right now. Try again in a moment.",
 	catalog_unavailable: "There is no usable list of models yet. Refresh the models of an account, then try again.",
 	summary_unavailable: "The conversation could not be summarized, so it was not moved.",
-	transfer_refused: "This conversation cannot be moved safely. It stays where it is. Start a new conversation to use another provider.",
+	transfer_refused: "This conversation cannot be moved safely. It stays where it is. Start a new conversation to use another provider or login.",
 	auth_failed: "The AI account needs to sign in again.",
 	cli_failed: "The AI tool failed. Its output is not shown here.",
 	output_limit: "The answer was too long and was stopped.",
@@ -137,6 +139,14 @@ function failureMessage(code, retryAfterSeconds) {
 /** Adds the ID that lets an operator find the request in the server's log. */
 function withRequestId(text, requestId) {
 	return requestId ? `${text} (Request ID: ${requestId})` : text;
+}
+/** What the reader should know about a new session that was not told every message word for word. */
+function historyNote(t) {
+	switch (t.history) {
+		case "summary": return "A new session began here. It got a summary of the older messages and the latest ones in full.";
+		case "partial": return "A new session began here. It did not get the older messages: they were too long and could not be summarized.";
+		default: return;
+	}
 }
 /** The sentence for a failed turn. The request ID follows, unless the user is the one who can help. */
 function turnFailure(t) {
@@ -190,4 +200,4 @@ function formatDuration(seconds) {
 	if (seconds < 5400) return `${Math.round(seconds / 60)} minutes`;
 	return `${Math.round(seconds / 3600)} hours`;
 }
-export { addEvent, buildTurns, describeRoute, failureMessage, kindMessage, runningTurn, sessionExpired, turnFailure, withReported, withRequestId };
+export { addEvent, buildTurns, describeRoute, failureMessage, historyNote, kindMessage, runningTurn, sessionExpired, turnFailure, withReported, withRequestId };

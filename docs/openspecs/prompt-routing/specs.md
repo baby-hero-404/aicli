@@ -1,6 +1,8 @@
 # Expected behavior: Choose an authorized CLI and model for each prompt
 Status: approved (maintainer, 2026-12-22). Live Phase 0 checks still need separate permission.
 
+> **Changed later:** [conversation-handover](../conversation-handover/proposal.md) replaces three choices of this set: the limit of 8,000 bytes and five exchanges, the summary after every five turns, and failing without a summary. Where the two differ, that set describes what the code does.
+
 Use these as acceptance scenarios, not claims about installed CLIs. Each row is one check: **When** describes the setup or action; **Then** describes the observable outcome. Unless a row changes it, the host enables Codex before Claude, permits both and has eligible, idle logins. Use a controlled clock and recorded dispatches. Model names and capabilities here are synthetic. Specific operation names, error mappings and optional distribution algorithms were proposed by this spec and approved with it, not chosen separately by the requester.
 
 ## Three ways to ask

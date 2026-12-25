@@ -158,23 +158,31 @@ function ConversationView({ conversationId, suggestions, className }) {
 			}),
 			info?.route && !expired && /* @__PURE__ */ jsxs("details", {
 				className: "aicli-route-options",
-				children: [/* @__PURE__ */ jsx("summary", { children: "Model for the next message" }), info.switchTo ? /* @__PURE__ */ jsxs("p", { children: [
+				children: [/* @__PURE__ */ jsx("summary", { children: "Model for the next message" }), info.switchTo || info.anotherLogin ? /* @__PURE__ */ jsxs("p", { children: [
 					"The next message goes to ",
-					info.switchTo,
+					info.switchTo ?? `another ${info.route.provider} login`,
 					"."
-				] }) : /* @__PURE__ */ jsxs(Fragment, { children: [/* @__PURE__ */ jsx(RoutePicker, {
-					choices,
-					value: choice,
-					onChange: setChoice,
-					provider: info.route.provider,
-					hide: ["fallbacks", ...info.locks ?? []],
-					disabled: working
-				}), /* @__PURE__ */ jsx(SwitchProvider, {
-					info,
-					choices,
-					disabled: working,
-					onSwitched: switched
-				})] })]
+				] }) : /* @__PURE__ */ jsxs(Fragment, { children: [
+					/* @__PURE__ */ jsx(RoutePicker, {
+						choices,
+						value: choice,
+						onChange: setChoice,
+						provider: info.route.provider,
+						hide: ["fallbacks", ...info.locks ?? []],
+						disabled: working
+					}),
+					/* @__PURE__ */ jsx(SwitchProvider, {
+						info,
+						choices,
+						disabled: working,
+						onSwitched: switched
+					}),
+					/* @__PURE__ */ jsx(SwitchLogin, {
+						info,
+						disabled: working,
+						onSwitched: switched
+					})
+				] })]
 			}),
 			/* @__PURE__ */ jsx(MessageInput, {
 				onSend: send,
@@ -188,49 +196,94 @@ function ConversationView({ conversationId, suggestions, className }) {
 /** Asks for another provider, after saying what that provider will be given. */
 function SwitchProvider({ info, choices, disabled, onSwitched }) {
 	const client = useClient();
-	const [open, setOpen] = useState(false);
 	const [choice, setChoice] = useState({});
-	const [error, setError] = useState(null);
-	const [busy, setBusy] = useState(false);
 	const current = info.route?.provider ?? "";
 	if (!choices.list?.providers.some((p) => p.name !== current && !p.unavailable)) return null;
-	if (!open) return /* @__PURE__ */ jsx("button", {
+	async function confirm() {
+		const { selection, missing } = choices.resolve(choice);
+		if (missing.length > 0) return missingMessage(choices, missing);
+		try {
+			onSwitched(await client.conversations.switchProvider(info.id, selection));
+			return null;
+		} catch (err) {
+			if (err instanceof ApiError && err.code === "choice_expired") choices.reload();
+			return err instanceof ApiError && err.code === "forbidden" ? "This conversation may not be shown to that provider." : describe(err);
+		}
+	}
+	return /* @__PURE__ */ jsx(SwitchPanel, {
+		title: "Switch provider",
+		action: "Switch",
+		stay: `Stay with ${current}`,
+		ready: !!choice.provider,
+		disabled,
+		onConfirm: confirm,
+		children: (busy) => /* @__PURE__ */ jsxs(Fragment, { children: [/* @__PURE__ */ jsx(RoutePicker, {
+			legend: "Switch to",
+			choices,
+			value: choice,
+			onChange: setChoice,
+			exclude: [current],
+			hide: ["fallbacks"],
+			disabled: busy
+		}), /* @__PURE__ */ jsxs("p", { children: [
+			choice.provider ?? "The other provider",
+			" will get the messages of this conversation and can work on the same files. ",
+			tooMany
+		] })] })
+	});
+}
+/** Asks for another login of the provider. Which one is up to the server. */
+function SwitchLogin({ info, disabled, onSwitched }) {
+	const client = useClient();
+	const current = info.route?.provider ?? "";
+	if (!info.canSwitchLogin) return null;
+	async function confirm() {
+		try {
+			onSwitched(await client.conversations.switchLogin(info.id));
+			return null;
+		} catch (err) {
+			return err instanceof ApiError && err.code === "login_unavailable" ? `No other ${current} login can take this conversation now.` : describe(err);
+		}
+	}
+	return /* @__PURE__ */ jsx(SwitchPanel, {
+		title: "Use another login",
+		action: "Use another login",
+		stay: "Keep this login",
+		ready: true,
+		disabled,
+		onConfirm: confirm,
+		children: () => /* @__PURE__ */ jsxs("p", { children: [
+			"The next message starts a new session under another ",
+			current,
+			" login. It gets the messages of this conversation. ",
+			tooMany
+		] })
+	});
+}
+const tooMany = "If they are too long, the older ones are summarized.";
+/** A button that first shows what a switch means. */
+function SwitchPanel({ title, action, stay, ready, disabled, onConfirm, children }) {
+	const [open, setOpen] = useState(false);
+	const [error, setError] = useState(null);
+	const [busy, setBusy] = useState(false);
+	if (!open) return /* @__PURE__ */ jsxs("button", {
 		type: "button",
 		disabled,
 		onClick: () => setOpen(true),
-		children: "Switch provider…"
+		children: [title, "…"]
 	});
 	async function confirm() {
-		const { selection, missing } = choices.resolve(choice);
-		if (missing.length > 0) {
-			setError(missingMessage(choices, missing));
-			return;
-		}
 		setBusy(true);
 		setError(null);
-		try {
-			onSwitched(await client.conversations.switchProvider(info.id, selection));
-		} catch (err) {
-			if (err instanceof ApiError && err.code === "choice_expired") choices.reload();
-			setError(err instanceof ApiError && err.code === "forbidden" ? "This conversation may not be shown to that provider." : describe(err));
-			setBusy(false);
-		}
+		setError(await onConfirm());
+		setBusy(false);
 	}
 	return /* @__PURE__ */ jsxs("div", {
 		role: "group",
-		"aria-label": "Switch provider",
+		"aria-label": title,
 		className: "aicli-switch",
 		children: [
-			/* @__PURE__ */ jsx(RoutePicker, {
-				legend: "Switch to",
-				choices,
-				value: choice,
-				onChange: setChoice,
-				exclude: [current],
-				hide: ["fallbacks"],
-				disabled: busy
-			}),
-			/* @__PURE__ */ jsxs("p", { children: [choice.provider ?? "The other provider", " will get a summary of this conversation and the latest messages, and can work on the same files."] }),
+			children(busy),
 			error && /* @__PURE__ */ jsx("p", {
 				role: "alert",
 				className: "aicli-error",
@@ -238,15 +291,15 @@ function SwitchProvider({ info, choices, disabled, onSwitched }) {
 			}),
 			/* @__PURE__ */ jsx("button", {
 				type: "button",
-				disabled: busy || disabled || !choice.provider,
+				disabled: busy || disabled || !ready,
 				onClick: () => void confirm(),
-				children: "Switch"
+				children: action
 			}),
-			/* @__PURE__ */ jsxs("button", {
+			/* @__PURE__ */ jsx("button", {
 				type: "button",
 				disabled: busy,
 				onClick: () => setOpen(false),
-				children: ["Stay with ", current]
+				children: stay
 			})
 		]
 	});

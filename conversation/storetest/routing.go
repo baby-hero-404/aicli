@@ -32,7 +32,7 @@ func route() conversation.RouteState {
 			Revision: 3, Provider: "p", Model: "m", RawModel: "m-1", Tier: model.High, Effort: model.EffortLow,
 			Login: one, SessionID: "native", Dir: "d", Answered: true,
 		},
-		Switch:   &conversation.Switch{Selection: routing.Selection{Provider: "q"}},
+		Switch:   &conversation.Switch{Selection: routing.Selection{Provider: "q"}, Login: true, AccountID: "b"},
 		Pending:  &conversation.Pending{State: conversation.PendingLaunched, Login: one, Dir: "e"},
 		Leaving:  "c",
 		Sessions: []string{"older", "native"},

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ApiError,
   streamEvents,
@@ -160,12 +160,13 @@ function ConversationView({ conversationId, suggestions, className }: Conversati
       {info?.route && !expired && (
         <details className="aicli-route-options">
           <summary>Model for the next message</summary>
-          {info.switchTo ? (
-            <p>The next message goes to {info.switchTo}.</p>
+          {info.switchTo || info.anotherLogin ? (
+            <p>The next message goes to {info.switchTo ?? `another ${info.route.provider} login`}.</p>
           ) : (
             <>
               <RoutePicker choices={choices} value={choice} onChange={setChoice} provider={info.route.provider} hide={["fallbacks", ...(info.locks ?? [])]} disabled={working} />
               <SwitchProvider info={info} choices={choices} disabled={working} onSwitched={switched} />
+              <SwitchLogin info={info} disabled={working} onSwitched={switched} />
             </>
           )}
         </details>
@@ -175,58 +176,115 @@ function ConversationView({ conversationId, suggestions, className }: Conversati
   );
 }
 
+type SwitchProps = { info: ConversationInfo; disabled: boolean; onSwitched: (c: ConversationInfo) => void };
+
 /** Asks for another provider, after saying what that provider will be given. */
-function SwitchProvider({ info, choices, disabled, onSwitched }: { info: ConversationInfo; choices: Choices; disabled: boolean; onSwitched: (c: ConversationInfo) => void }) {
+function SwitchProvider({ info, choices, disabled, onSwitched }: SwitchProps & { choices: Choices }) {
   const client = useClient();
-  const [open, setOpen] = useState(false);
   const [choice, setChoice] = useState<RouteChoice>({});
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const current = info.route?.provider ?? "";
   if (!choices.list?.providers.some((p) => p.name !== current && !p.unavailable)) return null;
+
+  async function confirm(): Promise<string | null> {
+    const { selection, missing } = choices.resolve(choice);
+    if (missing.length > 0) return missingMessage(choices, missing);
+    try {
+      onSwitched(await client.conversations.switchProvider(info.id, selection));
+      return null;
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "choice_expired") choices.reload();
+      return err instanceof ApiError && err.code === "forbidden" ? "This conversation may not be shown to that provider." : describe(err);
+    }
+  }
+
+  return (
+    <SwitchPanel title="Switch provider" action="Switch" stay={`Stay with ${current}`} ready={!!choice.provider} disabled={disabled} onConfirm={confirm}>
+      {(busy) => (
+        <>
+          <RoutePicker legend="Switch to" choices={choices} value={choice} onChange={setChoice} exclude={[current]} hide={["fallbacks"]} disabled={busy} />
+          <p>
+            {choice.provider ?? "The other provider"} will get the messages of this conversation and can work on the same files. {tooMany}
+          </p>
+        </>
+      )}
+    </SwitchPanel>
+  );
+}
+
+/** Asks for another login of the provider. Which one is up to the server. */
+function SwitchLogin({ info, disabled, onSwitched }: SwitchProps) {
+  const client = useClient();
+  const current = info.route?.provider ?? "";
+  if (!info.canSwitchLogin) return null;
+
+  async function confirm(): Promise<string | null> {
+    try {
+      onSwitched(await client.conversations.switchLogin(info.id));
+      return null;
+    } catch (err) {
+      return err instanceof ApiError && err.code === "login_unavailable" ? `No other ${current} login can take this conversation now.` : describe(err);
+    }
+  }
+
+  return (
+    <SwitchPanel title="Use another login" action="Use another login" stay="Keep this login" ready disabled={disabled} onConfirm={confirm}>
+      {() => (
+        <p>
+          The next message starts a new session under another {current} login. It gets the messages of this conversation. {tooMany}
+        </p>
+      )}
+    </SwitchPanel>
+  );
+}
+
+const tooMany = "If they are too long, the older ones are summarized.";
+
+interface SwitchPanelProps {
+  title: string;
+  /** What the button that confirms says, and the one that closes the panel. */
+  action: string;
+  stay: string;
+  ready: boolean;
+  disabled: boolean;
+  /** Returns what went wrong, or null. */
+  onConfirm: () => Promise<string | null>;
+  children: (busy: boolean) => ReactNode;
+}
+
+/** A button that first shows what a switch means. */
+function SwitchPanel({ title, action, stay, ready, disabled, onConfirm, children }: SwitchPanelProps) {
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   if (!open) {
     return (
       <button type="button" disabled={disabled} onClick={() => setOpen(true)}>
-        Switch provider…
+        {title}…
       </button>
     );
   }
 
   async function confirm() {
-    const { selection, missing } = choices.resolve(choice);
-    if (missing.length > 0) {
-      setError(missingMessage(choices, missing));
-      return;
-    }
     setBusy(true);
     setError(null);
-    try {
-      onSwitched(await client.conversations.switchProvider(info.id, selection));
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "choice_expired") choices.reload();
-      setError(err instanceof ApiError && err.code === "forbidden" ? "This conversation may not be shown to that provider." : describe(err));
-      setBusy(false);
-    }
+    setError(await onConfirm());
+    setBusy(false);
   }
 
   return (
-    <div role="group" aria-label="Switch provider" className="aicli-switch">
-      <RoutePicker legend="Switch to" choices={choices} value={choice} onChange={setChoice} exclude={[current]} hide={["fallbacks"]} disabled={busy} />
-      <p>
-        {choice.provider ?? "The other provider"} will get a summary of this conversation and the latest messages, and can work on the same files.
-      </p>
+    <div role="group" aria-label={title} className="aicli-switch">
+      {children(busy)}
       {error && (
         <p role="alert" className="aicli-error">
           {error}
         </p>
       )}
-      <button type="button" disabled={busy || disabled || !choice.provider} onClick={() => void confirm()}>
-        Switch
+      <button type="button" disabled={busy || disabled || !ready} onClick={() => void confirm()}>
+        {action}
       </button>
       <button type="button" disabled={busy} onClick={() => setOpen(false)}>
-        Stay with {current}
+        {stay}
       </button>
     </div>
   );
 }
-

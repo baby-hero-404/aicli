@@ -36,6 +36,7 @@ var (
 	_ cli.ModelLister     = Adapter{}
 	_ cli.QuotaReader     = Adapter{}
 	_ cli.StdinPrompter   = Adapter{}
+	_ cli.SecretDescriber = Adapter{}
 )
 
 // Name implements cli.Adapter.
@@ -207,9 +208,13 @@ const recorded = "0.180.0"
 // list held models that the binary does not know by itself, so it comes from the account.
 func probesRecorded(version string) bool { return version == recorded }
 
-// ModelEvidence implements cli.ModelLister. No effort level is recorded: what they change was not measured.
+// ModelEvidence implements cli.ModelLister. The effort levels were seen in the requests of codex 0.180.0; how
+// much each one changes was not measured. Its own levels (ultra, persistent) are left out.
 func (Adapter) ModelEvidence(version string) cli.ModelEvidence {
-	return cli.ModelEvidence{Safe: probesRecorded(version)}
+	if !probesRecorded(version) {
+		return cli.ModelEvidence{}
+	}
+	return cli.ModelEvidence{Safe: true, Efforts: cli.SameEfforts()}
 }
 
 // ModelProbe implements cli.ModelLister: `codex app-server`, asked for model/list. The no-tools
@@ -239,7 +244,23 @@ func (Adapter) Evidence(profileRef, version string) cli.Evidence {
 	case profileRef == "openai_codex_notools":
 		return cli.Evidence{Text: true}
 	case profileRef == "openai_codex":
-		return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}
+		return cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true, ResumeEffort: true}
 	}
 	return cli.Evidence{}
+}
+
+// Seen in logins of codex 0.180.0 (2026-12-24): signed tokens in three parts, and a refresh token that
+// begins with rt_ or rt.; an API key begins with sk-.
+var secretFormats = []*regexp.Regexp{
+	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`),
+	regexp.MustCompile(`\brt[_.][A-Za-z0-9._-]{20,}`),
+	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`),
+}
+
+// SecretFormats implements cli.SecretDescriber.
+func (Adapter) SecretFormats() []*regexp.Regexp { return slices.Clone(secretFormats) }
+
+// LoginSecrets implements cli.SecretDescriber.
+func (Adapter) LoginSecrets(_ string, content []byte) ([]string, bool) {
+	return cli.JSONSecrets(content, "auth_mode", "last_refresh", "account_id", "login_owner_id", "oauth_provenance")
 }

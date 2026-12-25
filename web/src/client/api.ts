@@ -70,8 +70,10 @@ export interface Client {
   };
   conversations: {
     create(input: NewConversation, signal?: AbortSignal): Promise<Conversation>;
-    /** Asks that the next message go to another provider, which gets a summary and the latest messages. */
+    /** Asks that the next message go to another provider, in a new session that is told the history. */
     switchProvider(id: string, selection: Selection, signal?: AbortSignal): Promise<Conversation>;
+    /** The same, but for another login of the conversation's provider. The server picks it and does not name it. */
+    switchLogin(id: string, signal?: AbortSignal): Promise<Conversation>;
     list(input?: { cursor?: string; limit?: number }, signal?: AbortSignal): Promise<ConversationPage>;
     get(id: string, signal?: AbortSignal): Promise<Conversation>;
   };
@@ -130,6 +132,7 @@ export function createClient(options: ClientOptions): Client {
     conversations: {
       switchProvider: async (id, selection, signal) =>
         (await json<Conversation>(`/conversations/${enc(id)}/switch`, post({ selection }, signal))).data,
+      switchLogin: async (id, signal) => (await json<Conversation>(`/conversations/${enc(id)}/switch`, post({ anotherLogin: true }, signal))).data,
       create: async (input, signal) => (await json<Conversation>("/conversations", post(input, signal))).data,
       list: async (input = {}, signal) =>
         (await json<ConversationPage>("/conversations" + query({ cursor: input.cursor, limit: input.limit }), get(signal))).data,

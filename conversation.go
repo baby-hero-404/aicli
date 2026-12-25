@@ -250,8 +250,8 @@ func (h *Conversation) Send(ctx context.Context, prompt, clientMessageID string,
 	return t, dup, ConversationError(ctx, err)
 }
 
-// SwitchProvider asks that the next message go to another provider, which gets a summary and the latest
-// messages, and nothing of the old session. The options must name the provider.
+// SwitchProvider asks that the next message go to another provider, in a new session that is told the
+// history (see conversation.Transfer) and gets nothing of the old one. The options must name the provider.
 func (h *Conversation) SwitchProvider(ctx context.Context, opts ...Option) (conversation.RouteView, error) {
 	s, p, err := h.c.service(ctx)
 	if err != nil {
@@ -262,6 +262,18 @@ func (h *Conversation) SwitchProvider(ctx context.Context, opts ...Option) (conv
 		return conversation.RouteView{}, err
 	}
 	v, err := s.SwitchProvider(ctx, p, h.id, sel)
+	return v, ConversationError(ctx, err)
+}
+
+// SwitchLogin asks that the next message go to another login of the conversation's provider, in a new session
+// that is told the history. accountID names the login; "" leaves the choice to the client. It is an ID of
+// the account store, so do not take it from someone who may not know the accounts.
+func (h *Conversation) SwitchLogin(ctx context.Context, accountID string) (conversation.RouteView, error) {
+	s, p, err := h.c.service(ctx)
+	if err != nil {
+		return conversation.RouteView{}, err
+	}
+	v, err := s.SwitchLogin(ctx, p, h.id, accountID)
 	return v, ConversationError(ctx, err)
 }
 

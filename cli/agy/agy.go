@@ -38,6 +38,7 @@ var (
 	_ cli.QuotaReader     = Adapter{}
 	_ cli.QuotaScoper     = Adapter{}
 	_ cli.ModelPolicer    = Adapter{}
+	_ cli.SecretDescriber = Adapter{}
 )
 
 // Name implements cli.Adapter.
@@ -245,4 +246,18 @@ func (Adapter) Evidence(profileRef, version string) cli.Evidence {
 		return cli.Evidence{Agent: true, Stream: true, Resume: true, ResumeModel: true}
 	}
 	return cli.Evidence{}
+}
+
+// Seen in logins of agy 1.6.3 (2026-12-24): Google's access and refresh tokens.
+var secretFormats = []*regexp.Regexp{
+	regexp.MustCompile(`\bya29\.[A-Za-z0-9._-]{20,}`),
+	regexp.MustCompile(`\b1//[A-Za-z0-9_-]{20,}`),
+}
+
+// SecretFormats implements cli.SecretDescriber.
+func (Adapter) SecretFormats() []*regexp.Regexp { return slices.Clone(secretFormats) }
+
+// LoginSecrets implements cli.SecretDescriber.
+func (Adapter) LoginSecrets(_ string, content []byte) ([]string, bool) {
+	return cli.JSONSecrets(content, "auth_method", "id_token_email", "tier_display_name", "token_type", "expiry")
 }

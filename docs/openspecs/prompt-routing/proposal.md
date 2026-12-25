@@ -1,6 +1,8 @@
 # Proposal: Let callers choose a quality level or a model, or just send a prompt
 Status: approved (maintainer, 2026-12-22). Live Phase 0 checks still need separate permission.
 
+> **Changed later:** [conversation-handover](../conversation-handover/proposal.md) replaces three choices of this set: the limit of 8,000 bytes and five exchanges, the summary after every five turns, and failing without a summary. Where the two differ, that set describes what the code does.
+
 **Problem:** A text request can already try a fixed list of models, but callers must work out which ones suit the request, which logins can use them and when it is safe to switch.
 
 **Proposal:** Let callers send a prompt alone or specify what they need. One Go client selects a permitted model for the library, terminal, HTTP API and web interface, using lists gathered from installed command-line tools (CLIs).

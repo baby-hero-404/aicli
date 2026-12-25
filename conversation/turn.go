@@ -116,9 +116,10 @@ type outcome struct {
 
 	credsNotSaved bool
 	accountID     string // with Config.Accounts
-	// reason and route are for routed conversations.
-	reason string
-	route  *TurnRoute
+	// reason, route and history (MetaHistory) are for routed conversations.
+	reason  string
+	route   *TurnRoute
+	history string
 }
 
 // runTurn carries out a claimed turn with execute and records how it ended. parent only supplies the
@@ -178,6 +179,9 @@ func (s *Service) runTurn(parent context.Context, p Principal, c Conversation, t
 	}
 	if out.reason != "" {
 		final.Meta["reason"] = out.reason
+	}
+	if out.history != "" {
+		final.Meta[MetaHistory] = out.history
 	}
 	if r := out.route; r != nil {
 		for k, v := range map[string]string{"provider": r.Provider, "model": r.Model, "raw_model": r.RawModel, "tier": string(r.Tier), "effort": r.RawEffort, "reported_model": r.ReportedModel} {

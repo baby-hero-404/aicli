@@ -331,3 +331,54 @@ func TestStreamAndOriginWithAClient(t *testing.T) {
 		}
 	}
 }
+
+// A page asks for another login and is told that the next message uses one, but never which there are.
+func TestSwitchLoginOverHTTP(t *testing.T) {
+	s := newSite(t, func(cfg *aicli.Config) { cfg.Conversations.Routing.Transfer.Logins = true })
+	s.host.Runner.Models["another-codex-login"] = s.host.Runner.Models["x"]
+	if _, err := s.host.Accounts.Put(t.Context(), account.Account{ID: "another-codex-login", Provider: "cli:codex", Profile: "openai_codex"},
+		&account.Credentials{Files: map[string][]byte{"login": []byte("another-codex-login")}}, account.PutCreate); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.host.Models.Refresh(t.Context(), "another-codex-login"); err != nil {
+		t.Fatal(err)
+	}
+	list := s.choices("chat")
+	var c routedDTO
+	if status, body := s.call("alice", "POST", "/conversations", map[string]any{"task": "repo", "selection": map[string]any{"provider": list.Providers[0].Key}}, &c); status != 201 || c.CanSwitchLogin {
+		t.Fatalf("%d %s", status, body)
+	}
+	at, other := "/conversations/"+c.ID, map[string]any{"anotherLogin": true}
+	s.fails("alice", "POST", at+"/switch", other, routing.KindSelectionConflict) // it has none yet
+	send := func(id string) {
+		t.Helper()
+		var turn turnDTO
+		if status, body := s.call("alice", "POST", at+"/messages", map[string]any{"message": id, "clientMessageId": id}, &turn); status != 202 {
+			t.Fatalf("%d %s", status, body)
+		}
+		if _, err := s.host.Client.Conversation(c.ID).Wait(aicli.ContextWithSubject(t.Context(), account.Subject{UserID: "alice"}), turn.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("one")
+	first := string(s.host.Runner.Jobs()[0].CredentialFiles["login"])
+	both := map[string]any{"anotherLogin": true, "selection": map[string]any{"provider": list.Providers[1].Key}}
+	s.fails("alice", "POST", at+"/switch", both, routing.KindInvalidRequest)
+	s.fails("alice", "POST", at+"/switch", map[string]any{"anotherLogin": "another-codex-login"}, routing.KindInvalidRequest)
+	s.fails("mallory", "POST", at+"/switch", other, routing.KindNotFound)
+	c = routedDTO{}
+	status, body := s.call("alice", "POST", at+"/switch", other, &c)
+	if status != 202 || !c.AnotherLogin || !c.CanSwitchLogin || c.SwitchTo != "" || c.Route.Provider != "codex" {
+		t.Errorf("%d %s", status, body)
+	}
+	send("two")
+	if job := s.host.Runner.Jobs()[1]; string(job.CredentialFiles["login"]) == first || job.ResumeSessionID != "" {
+		t.Errorf("the second message ran on the first login: %+v", job)
+	}
+	_, events := s.call("alice", "GET", at+"/export", nil, nil)
+	for _, text := range []string{body, events} {
+		if strings.Contains(text, "another-codex") {
+			t.Errorf("an account is named: %s", text)
+		}
+	}
+}

@@ -25,6 +25,10 @@ export interface Conversation {
   route?: Route;
   /** The provider that the next message goes to, after a switch was asked for. */
   switchTo?: string;
+  /** The next message goes to another login of the same provider, after that was asked for. */
+  anotherLogin?: boolean;
+  /** Whether that can be asked for at all; not whether there is such a login. */
+  canSwitchLogin?: boolean;
   /** What messages may not choose: "model", "effort". */
   locks?: string[];
   /** The conversation's default model and effort; absent means the CLI's own default. */

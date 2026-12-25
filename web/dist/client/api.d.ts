@@ -63,8 +63,10 @@ export interface Client {
   };
   conversations: {
     create(input: NewConversation, signal?: AbortSignal): Promise<Conversation>;
-    /** Asks that the next message go to another provider, which gets a summary and the latest messages. */
+    /** Asks that the next message go to another provider, in a new session that is told the history. */
     switchProvider(id: string, selection: Selection, signal?: AbortSignal): Promise<Conversation>;
+    /** The same, but for another login of the conversation's provider. The server picks it and does not name it. */
+    switchLogin(id: string, signal?: AbortSignal): Promise<Conversation>;
     list(input?: {
       cursor?: string;
       limit?: number;

@@ -446,7 +446,7 @@ describe("routed conversations", () => {
     expect(panel.getByRole("combobox", { name: "Provider" }).textContent).not.toMatch("codex");
     expect(panel.getByRole<HTMLButtonElement>("button", { name: "Switch" }).disabled).toBe(true);
     await user.selectOptions(panel.getByRole("combobox", { name: "Provider" }), "claude");
-    expect(panel.getByText(/claude will get a summary/)).toBeTruthy();
+    expect(panel.getByText(/claude will get the messages of this conversation/)).toBeTruthy();
     // It is told apart from the choice for the next message.
     expect(panel.getByRole("group", { name: "Switch to" })).toBeTruthy();
     expect(screen.getAllByRole("group", { name: "Model choice" })).toHaveLength(1);
@@ -483,6 +483,45 @@ describe("routed conversations", () => {
     await waitFor(() => expect(server.callsTo("/messages")).toHaveLength(1));
     expect(server.callsTo("/messages")[0]?.body).toMatchObject({ message: "go" });
     expect(server.callsTo("/messages")[0]?.body).not.toHaveProperty("selection");
+  });
+
+  it("moves to another login of the provider only when asked to, and says what a new session was told", async () => {
+    const base = { id: "c1", resumable: true, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
+    let now: object = { ...info, canSwitchLogin: true };
+    let refuse = true;
+    const { server, user } = mount(<Conversation conversationId="c1" />, {
+      on: {
+        "GET /conversations/c1": () => jsonResponse({ ...base, ...now }),
+        "POST /conversations/c1/switch": () =>
+          refuse ? failure("login_unavailable", 409) : jsonResponse({ ...base, ...(now = { ...info, canSwitchLogin: true, anotherLogin: true }) }, 202),
+      },
+    });
+    await user.click(await screen.findByText("Model for the next message"));
+    await user.click(await screen.findByRole("button", { name: "Use another login…" }));
+    const panel = within(screen.getByRole("group", { name: "Use another login" }));
+    expect(panel.getByText(/new session under another codex login/)).toBeTruthy();
+    expect(server.callsTo("/switch")).toHaveLength(0);
+    await user.click(panel.getByRole("button", { name: "Use another login" }));
+    expect(await alertText()).toMatch(/No other codex login can take this conversation/);
+    refuse = false;
+    await user.click(panel.getByRole("button", { name: "Use another login" }));
+    await screen.findByText("The next message goes to another codex login.");
+    expect(server.callsTo("/switch")[1]?.body).toEqual({ anotherLogin: true });
+
+    now = { ...info, canSwitchLogin: true };
+    act(() => {
+      server.push(ev(1, "user.message", { text: "go" }));
+      server.push(ev(2, "turn.completed", { meta: { provider: "codex", raw_model: "brook", history: "partial" } }));
+    });
+    await screen.findByText(/did not get the older messages/);
+    await screen.findByRole("button", { name: "Use another login…" });
+  });
+
+  it("offers no other login where the server allows none", async () => {
+    const { user } = mount(<Conversation conversationId="c1" />, { info });
+    await user.click(await screen.findByText("Model for the next message"));
+    await screen.findByRole("button", { name: "Switch provider…" });
+    expect(screen.queryByRole("button", { name: "Use another login…" })).toBeNull();
   });
 
   it("keeps the conversation where it is when the switch is refused", async () => {

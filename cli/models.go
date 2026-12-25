@@ -21,13 +21,22 @@ type ModelEvidence struct {
 	// Safe means the probe was seen to run no model and to leave the login usable. Without it the
 	// probe only runs when the host asks for that explicitly.
 	Safe bool
-	// Efforts maps the CLI's effort levels that were seen to change reasoning depth to the canonical
-	// scale. A level that is not listed keeps only its own name.
+	// Efforts maps the CLI's effort levels that were seen to reach the model's request to the canonical
+	// scale. A level that is not listed keeps only its own name. Which ones a model has is up to its entry.
 	Efforts map[string]model.Effort
 	// Models holds verified facts by model ID. They fill in what the CLI does not report.
 	Models map[string]model.Entry
 	// AliasOnly means this version accepts only the aliases of its models.
 	AliasOnly bool
+}
+
+// SameEfforts is ModelEvidence.Efforts of a CLI whose levels have the names of the canonical scale.
+func SameEfforts() map[string]model.Effort {
+	out := map[string]model.Effort{}
+	for _, e := range model.Efforts() {
+		out[string(e)] = e
+	}
+	return out
 }
 
 // ModelProbe is one run of a CLI that answers which models there are.

@@ -23,8 +23,8 @@ Status: pending approval (the direction below was agreed in chat on 2026-12-24; 
 | Unfinished turns | Left out | Sent too, marked as not finished: a limit usually ends a turn halfway, and its question would be lost. | Leaving them out. |
 | Tools | Name and up to 4 KiB of result, if the host allows it | One short line for each use, still only if the host allows it | Full results: they quote files. |
 | Summaries ahead of time | After every 5 turns | Only once the messages no longer fit | A fixed interval: most conversations never leave their provider. |
-| Another login | Impossible | `SwitchLogin` in Go, `--login` in the terminal, a button on the page. It starts a new session with the history above. A page never learns which logins exist. | Showing account names to the page. |
-| Refreshed logins | A switch is refused once the CLI refreshed its token, because the old one cannot be recognized in the text any more | The adapters of Claude and Codex declare what their tokens look like, so an old one is found and removed. A login with anything unknown in it is refused as today. | Dropping the check. |
+| Another login | Impossible | `SwitchLogin` in Go, `--login` in the terminal, `{"anotherLogin": true}` over HTTP, a button on the page. It starts a new session with the history above. A page never learns which logins exist. | Showing account names to the page. |
+| Refreshed logins | A switch is refused once the CLI refreshed its token, because the old one cannot be recognized in the text any more | The adapters of all three CLIs declare what their tokens look like, so an old one is found and removed. A login with anything unknown in it is refused as today. | Dropping the check. |
 | Effort | "Not recorded" for Codex and Claude | The levels low to max are recorded, and an open conversation may change them | – |
 
 This replaces three earlier choices of [prompt routing](../prompt-routing/proposal.md): 8,000 bytes, a summary every five turns, and failing without a summary.

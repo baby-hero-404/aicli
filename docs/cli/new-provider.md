@@ -96,7 +96,7 @@ note its exact version. `--help` (including subcommands such as `exec resume`, `
 | Does its own sandbox work inside a container? | `Profile.Args` | tool calls fail |
 | Does the account bring connected apps, plugins or tool servers along? | `Profile.Args` (switch them off) | actions outside the sandbox |
 | Flag for the model, and exact spelling of the names | `ModelSelector` | default model only |
-| Flag and levels for effort, and whether each level changes anything | `EffortSelector`, `ModelEvidence.Efforts` | no effort choice |
+| Flag and levels for effort, and whether each level reaches the request of a first and of a resumed run | `EffortSelector`, `ModelEvidence.Efforts` | no effort choice |
 | Flag for a JSON Schema: a file or inline text? | `OutputSchemaFlag`, `OutputSchemaMode`, `SchemaDeliverer` | no structured answers |
 
 ### D. Output and conversations
@@ -111,7 +111,8 @@ note its exact version. `--help` (including subcommands such as `exec resume`, `
 | Where the session ID is, how to continue one, and which flags `resume` rejects | `Resumer` | every message starts anew |
 | What happens with an unknown session ID? Some CLIs silently start a new one. | the decoder (session ID) | lost context goes unnoticed |
 | Can a session continue with another model or effort? | `Evidence.ResumeModel`, `ResumeEffort` | refused |
-| Which files hold a session, and what the login's secrets look like | `SessionKeeper`, `SecretDescriber` | no move to another login |
+| What the secrets in the login file look like, and which of its fields are not secret | `SecretDescriber` (`cli.JSONSecrets` reads a JSON file) | a conversation cannot leave a login that was refreshed |
+| Which files hold a session | `SessionKeeper` | the CLI's own session stays with its login; another one is told the history instead |
 | Can one process serve several turns? | `WarmStarter`, `ReadySignaler`, `SessionArgs` | a new process per turn |
 
 ### E. The account: plan, models and quota

@@ -23,7 +23,7 @@ func TestAnswersMatchTheExamples(t *testing.T) {
 		Provider: "codex", Model: "vendor/big", RawModel: "big-2", Tier: "high", Effort: model.EffortHigh, RawEffort: "xhigh", ReportedModel: "big-2-0101",
 	}
 	conv := conversation.Conversation{ID: "conv-1", Title: "Fix the tests", Task: "task-7", Resumable: true, ActiveTurnID: "turn-2", CreatedAt: at, UpdatedAt: at.Add(time.Minute)}
-	info := aicli.ConversationInfo{Conversation: conv, Route: conversation.RouteView{Now: route, SwitchTo: "claude", Locks: []routing.Field{routing.FieldModel, routing.FieldEffort}}}
+	info := aicli.ConversationInfo{Conversation: conv, Route: conversation.RouteView{Now: route, SwitchTo: "claude", AnotherLogin: true, CanSwitchLogin: true, Locks: []routing.Field{routing.FieldModel, routing.FieldEffort}}}
 	attempts := []aicli.Attempt{
 		{Provider: "claude", RawModel: "large-5", Reason: routing.KindQuotaExhausted, Started: at, Elapsed: 1200 * time.Millisecond},
 		{Provider: "codex", RawModel: "big-2", Started: at.Add(2 * time.Second), Elapsed: 3 * time.Second},
@@ -98,7 +98,7 @@ func TestTheStreamMatchesTheExample(t *testing.T) {
 		{TurnID: "turn-1", Kind: stream.KindToolResult, Tool: &stream.Tool{Name: "Bash", Summary: "exit 1", IsError: true, Denied: true}},
 		{TurnID: "turn-1", Kind: stream.KindTurnCompleted, Meta: map[string]string{
 			"provider": "codex", "model": "vendor/big", "raw_model": "big-2", "tier": "high", "effort": "xhigh", "reported_model": "big-2-0101",
-			"input_tokens": "100", "output_tokens": "20", "total_tokens": "120",
+			"history": conversation.HistoryPartial, "input_tokens": "100", "output_tokens": "20", "total_tokens": "120",
 		}},
 		{TurnID: "turn-2", Kind: stream.KindUserMessage, Text: "Again"},
 		{TurnID: "turn-2", Kind: stream.KindTurnFailed, Meta: map[string]string{

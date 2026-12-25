@@ -9,8 +9,12 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli"
+	"github.com/baby-hero-404/aicli/cli/agy"
 	"github.com/baby-hero-404/aicli/cli/builtin"
+	"github.com/baby-hero-404/aicli/cli/claude"
+	"github.com/baby-hero-404/aicli/cli/codex"
 	"github.com/baby-hero-404/aicli/internal/sealed"
+	"github.com/baby-hero-404/aicli/model"
 	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/rules"
 )
@@ -595,12 +599,12 @@ func TestEvidenceOfTheBaseImage(t *testing.T) {
 	}{
 		{"openai_codex_notools", "0.180.0", cli.Evidence{Text: true}},
 		{"openai_codex_notools", "0.179.0", cli.Evidence{}},
-		{"openai_codex", "0.180.0", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}},
+		{"openai_codex", "0.180.0", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true, ResumeEffort: true}},
 		{"openai_codex", "0.177.3", cli.Evidence{}},
 		{"openai_codex", "0.179.0", cli.Evidence{}},
 		{"claude_code_notools", "2.1.357", cli.Evidence{Text: true}},
 		{"claude_code_notools", "2.1.353", cli.Evidence{}},
-		{"claude_code", "2.1.357", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true}},
+		{"claude_code", "2.1.357", cli.Evidence{Agent: true, Stream: true, Schema: true, Resume: true, ResumeModel: true, ResumeEffort: true}},
 		{"claude_code", "2.1.348", cli.Evidence{}},
 		{"claude_code", "2.1.353", cli.Evidence{}},
 		{"antigravity", "1.6.3", cli.Evidence{Agent: true, Stream: true, Resume: true, ResumeModel: true}},
@@ -615,6 +619,42 @@ func TestEvidenceOfTheBaseImage(t *testing.T) {
 		if recorded := tt.want != (cli.Evidence{}); recorded && p.PinnedVersion != "" && p.PinnedVersion != tt.version {
 			t.Errorf("%s: the record is of %s, the pin is %q", tt.ref, tt.version, p.PinnedVersion)
 		}
+	}
+}
+
+// Every level of the shared scale is recorded for the CLIs with an effort of their own, and it is part of the
+// command of a first and of a resumed run. agy names it in its models instead.
+func TestEffortsOfTheBaseImage(t *testing.T) {
+	reg := registry(t)
+	for ref, tt := range map[string]struct {
+		version string
+		adapter cli.Adapter
+		in      func(level string) string
+	}{
+		"openai_codex": {"0.180.0", codex.Adapter{}, func(l string) string { return `model_reasoning_effort="` + l + `"` }},
+		"claude_code":  {"2.1.357", claude.Adapter{}, func(l string) string { return l }},
+	} {
+		efforts := tt.adapter.(cli.ModelLister).ModelEvidence(tt.version).Efforts
+		if other := tt.adapter.(cli.ModelLister).ModelEvidence("0.0.1").Efforts; len(efforts) != len(model.Efforts()) || len(other) != 0 {
+			t.Errorf("%s: %v, and %v on another version", ref, efforts, other)
+		}
+		p, _, _ := reg.Lookup(ref)
+		for level, canonical := range efforts {
+			if string(canonical) != level {
+				t.Errorf("%s: %q means %q", ref, level, canonical)
+			}
+			args, err := tt.adapter.(cli.EffortSelector).WithEffort(p.Args, level)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resumed, err := reg.ResumeInvocation(ref, "T1", args)
+			if err != nil || !slices.Contains(args, tt.in(level)) || !slices.Contains(resumed, tt.in(level)) {
+				t.Errorf("%s, %s: %q, resumed %q, %v", ref, level, args, resumed, err)
+			}
+		}
+	}
+	if e := (agy.Adapter{}).ModelEvidence("1.6.3"); len(e.Efforts) != 0 {
+		t.Errorf("agy: %v", e.Efforts)
 	}
 }
 

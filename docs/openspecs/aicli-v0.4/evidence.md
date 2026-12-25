@@ -249,7 +249,7 @@ Found and fixed, tests first:
 
 Corrected in the guides after trying the flags on the binaries: `claude auth status` exits 1 when signed out, on 2.1.348 too (it was recorded as always 0); `claude` has no `-s`; `codex exec --effort high` and `-c model_reasoning_effort="high"` send the same request.
 
-Not covered: effort levels of real models, moving a conversation to another provider or login on these versions, API keys, an exhausted quota. `codex login status` still answers "logged in" after the server revoked the token; only a run shows it.
+Not covered then: effort levels and moving a conversation to another provider or login ([later that day](#handing-a-conversation-over-2026-12-24)), API keys, an exhausted quota. `codex login status` still answers "logged in" after the server revoked the token; only a run shows it.
 
 ## Old versions taken out (2026-12-24)
 
@@ -273,6 +273,29 @@ Found and fixed, tests first:
 - **A dead login while resuming looked like a lost session** where the CLI names no session then (agy, recorded on 1.6.1): the conversation was closed although a new sign-in would have been enough. A run that failed for a reason of its own no longer counts as a lost session.
 
 Not covered: a lost session with a login (Claude and Codex were asked without one), and the same with a login that was refused.
+
+## Handing a conversation over (2026-12-24)
+
+Same image and versions as above. The behavior is described in [conversation-handover](../conversation-handover/specs.md).
+
+**Effort levels.** Claude Code 2.1.357 (`claude-opus-5-6`, `claude-sonnet-5-6`, `claude-haiku-5-5`) and Codex 0.180.0 (`gpt-6-luna`) were run against a stand-in server without a network. Each of `low`, `medium`, `high`, `xhigh` and `max` was in the request of the first run and of a resumed one. A resumed run without an effort sent `medium` again. How much a level changes an answer was not measured.
+
+**Login formats.** For the five logins of the example's store, a program printed field names and yes or no, never a value: every secret matched a format that its adapter declares.
+
+**One conversation with real logins**, through the HTTP API of the example:
+
+| Message | Ran on | `history` | Result |
+| --- | --- | --- | --- |
+| Remember a word and a file name | Codex, `gpt-6-luna`, `low` | – | done |
+| An arithmetic question | the same session, `high` | – | done |
+| Which word? | the same session, `low` again | – | the right word |
+| Which word, file and question? | Claude Code, `claude-haiku-5-5`, `low` | `complete` | all three right |
+| Which word and file? | agy, `gemini-helium-low` | `complete` | both right |
+| Which word? | the same agy session | – | right |
+
+Asking for another login failed as it should: `login_unavailable` on Claude, which has only one, and `quota_exhausted` on agy, whose other login had used up its quota. No answer, event or export named an account.
+
+Not covered: going on under another login with real logins, because no CLI had two that worked (simulated CLIs only); a summary and `partial` with real CLIs (tests only).
 
 ## Still open
 

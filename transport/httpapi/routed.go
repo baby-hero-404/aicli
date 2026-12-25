@@ -59,7 +59,7 @@ func (a *api) routed(mux *http.ServeMux) {
 	mux.HandleFunc("GET /conversations", a.route(a.listRouted))
 	mux.HandleFunc("GET /conversations/{id}", a.route(a.getRouted))
 	mux.HandleFunc("POST /conversations/{id}/messages", a.route(a.sendRouted))
-	mux.HandleFunc("POST /conversations/{id}/switch", a.route(a.switchProvider))
+	mux.HandleFunc("POST /conversations/{id}/switch", a.route(a.switchRoute))
 }
 
 // clientError answers with the kind and the safe sentence of a *routing.Error.
@@ -329,15 +329,17 @@ type routedDTO struct {
 	ID    string `json:"id"`
 	Title string `json:"title,omitempty"`
 	Task  string `json:"task,omitempty"`
-	// Route is what the next message uses if it names nothing, and SwitchTo the provider it goes to if a
-	// switch was asked for. Both are left out of lists.
-	Route        *routeDTO       `json:"route,omitempty"`
-	SwitchTo     string          `json:"switchTo,omitempty"`
-	Locks        []routing.Field `json:"locks,omitempty"`
-	Resumable    bool            `json:"resumable"`
-	ActiveTurnID string          `json:"activeTurnId,omitempty"`
-	CreatedAt    time.Time       `json:"createdAt"`
-	UpdatedAt    time.Time       `json:"updatedAt"`
+	// Route is what the next message uses if it names nothing. If a switch was asked for, SwitchTo is the
+	// provider that it goes to, or AnotherLogin says that only the login changes. Lists leave them out.
+	Route          *routeDTO       `json:"route,omitempty"`
+	SwitchTo       string          `json:"switchTo,omitempty"`
+	AnotherLogin   bool            `json:"anotherLogin,omitempty"`
+	CanSwitchLogin bool            `json:"canSwitchLogin,omitempty"`
+	Locks          []routing.Field `json:"locks,omitempty"`
+	Resumable      bool            `json:"resumable"`
+	ActiveTurnID   string          `json:"activeTurnId,omitempty"`
+	CreatedAt      time.Time       `json:"createdAt"`
+	UpdatedAt      time.Time       `json:"updatedAt"`
 }
 
 func toRouted(c conversation.Conversation) routedDTO {
@@ -364,6 +366,7 @@ func (a *api) info(w http.ResponseWriter, r *http.Request, h *aicli.Conversation
 func toInfo(in aicli.ConversationInfo) routedDTO {
 	d := toRouted(in.Conversation)
 	d.Route, d.SwitchTo, d.Locks = toTurnRoute(in.Route.Now), in.Route.SwitchTo, in.Route.Locks
+	d.AnotherLogin, d.CanSwitchLogin = in.Route.AnotherLogin, in.Route.CanSwitchLogin
 	return d
 }
 
@@ -476,20 +479,33 @@ func toSent(t conversation.Turn) sentDTO {
 	return d
 }
 
+// switchRequest names another provider, or asks for another login of the same one. The server picks that login:
+// a client never learns which there are.
 type switchRequest struct {
-	Profile   string       `json:"profile"`
-	Selection selectionDTO `json:"selection"`
+	Profile      string       `json:"profile"`
+	Selection    selectionDTO `json:"selection"`
+	AnotherLogin bool         `json:"anotherLogin"`
 }
 
-// switchProvider records the request; the next message carries it out.
-func (a *api) switchProvider(w http.ResponseWriter, r *http.Request, _ conversation.Principal) {
+// switchRoute records the request; the next message carries it out.
+func (a *api) switchRoute(w http.ResponseWriter, r *http.Request, _ conversation.Principal) {
 	var req switchRequest
 	id, ok := a.pathID(w, r, "id")
 	if !ok || !a.decode(w, r, &req) {
 		return
 	}
-	h := a.cfg.Client.Conversation(id)
-	if _, err := h.SwitchProvider(r.Context(), req.Selection.options(req.Profile)...); err != nil {
+	h, to := a.cfg.Client.Conversation(id), req.Selection.options(req.Profile)
+	var err error
+	switch {
+	case req.AnotherLogin && len(to) > 0:
+		a.fail(w, http.StatusBadRequest, string(routing.KindInvalidRequest), "ask for another login or for another provider, not both")
+		return
+	case req.AnotherLogin:
+		_, err = h.SwitchLogin(r.Context(), "")
+	default:
+		_, err = h.SwitchProvider(r.Context(), to...)
+	}
+	if err != nil {
 		a.clientError(w, err)
 		return
 	}

@@ -32,6 +32,8 @@ export interface TurnView {
   usage?: TurnUsage;
   /** What answered, on a routed conversation. */
   route?: Route;
+  /** What a session that began with this turn was told of the conversation: "complete", "summary" or "partial". */
+  history?: string;
 }
 /**
  * Appends an event to an ordered list. An event whose seq is not above the last one is a
@@ -50,6 +52,8 @@ export declare function kindMessage(code: string): string | undefined;
 export declare function failureMessage(code: string | undefined, retryAfterSeconds?: number): string;
 /** Adds the ID that lets an operator find the request in the server's log. */
 export declare function withRequestId(text: string, requestId: string | undefined): string;
+/** What the reader should know about a new session that was not told every message word for word. */
+export declare function historyNote(t: TurnView): string | undefined;
 /** The sentence for a failed turn. The request ID follows, unless the user is the one who can help. */
 export declare function turnFailure(t: TurnView): string;
 /** Adds the model the CLI said it ran to name, when that is not the one it was asked for. */

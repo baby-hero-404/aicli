@@ -142,6 +142,7 @@ describe("the examples of the server", () => {
         requestId: "req-1",
         usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
         route: { provider: "codex", model: "vendor/big", rawModel: "big-2", tier: "high", rawEffort: "xhigh", reportedModel: "big-2-0101" },
+        history: "partial",
       },
       { id: "turn-2", user: "Again", assistant: "", tools: [], status: "failed", failure: "quota_exhausted", reason: "the quota is used up", retryAfterSeconds: 90 },
       { id: "turn-3", user: "Stop", assistant: "", tools: [], status: "cancelled" },

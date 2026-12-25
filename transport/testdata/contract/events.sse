@@ -22,7 +22,7 @@ data: {"seq":5,"turnId":"turn-1","time":"2026-01-02T03:04:09Z","kind":"tool.resu
 
 id: 6
 event: turn.completed
-data: {"seq":6,"turnId":"turn-1","time":"2026-01-02T03:04:10Z","kind":"turn.completed","meta":{"effort":"xhigh","input_tokens":"100","model":"vendor/big","output_tokens":"20","provider":"codex","raw_model":"big-2","reported_model":"big-2-0101","tier":"high","total_tokens":"120"}}
+data: {"seq":6,"turnId":"turn-1","time":"2026-01-02T03:04:10Z","kind":"turn.completed","meta":{"effort":"xhigh","history":"partial","input_tokens":"100","model":"vendor/big","output_tokens":"20","provider":"codex","raw_model":"big-2","reported_model":"big-2-0101","tier":"high","total_tokens":"120"}}
 
 id: 7
 event: user.message

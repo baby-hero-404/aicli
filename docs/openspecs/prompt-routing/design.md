@@ -1,6 +1,8 @@
 # Design: Resolve a route once in Go and give the CLI only authorized inputs
 Status: approved (maintainer, 2026-12-22). Live Phase 0 checks still need separate permission.
 
+> **Changed later:** [conversation-handover](../conversation-handover/proposal.md) replaces three choices of this set: the limit of 8,000 bytes and five exchanges, the summary after every five turns, and failing without a summary. Where the two differ, that set describes what the code does.
+
 ## Approach
 
 The requester chose a new public API, new storage, a full reorganization by responsibility and only three built-in CLIs. This design proposes the package names, operations, ordering details and storage protocols below. They describe the target, not today's API. [Observable behavior](specs.md) is the acceptance contract.

@@ -22,6 +22,20 @@ type TurnRoute struct {
 	ReportedModel string `json:"reportedModel,omitempty"`
 }
 
+// MetaHistory is the event metadata, at the end of a turn that began a session in the middle of a
+// conversation, that says how much of the conversation the session was told.
+const MetaHistory = "history"
+
+// Values of MetaHistory.
+const (
+	// HistoryComplete: every message, word for word.
+	HistoryComplete = "complete"
+	// HistorySummary: a summary of the older messages, and the rest word for word.
+	HistorySummary = "summary"
+	// HistoryPartial: some messages are missing, because they did not fit and could not be summarized.
+	HistoryPartial = "partial"
+)
+
 func turnRoute(c routing.Candidate, reported string) *TurnRoute {
 	return &TurnRoute{Provider: c.Provider, Model: c.Canonical, RawModel: c.Model, Tier: c.Tier, Effort: c.Effort, RawEffort: c.CLIEffort, ReportedModel: reported}
 }
@@ -63,9 +77,14 @@ type Pending struct {
 	Dir   string
 }
 
-// Switch is a request for another provider. The next message carries it out.
+// Switch is a request for another provider, or for another login of the bound one. The next message carries
+// it out.
 type Switch struct {
 	Selection routing.Selection
+	// Login asks for another login, and Selection is empty then. AccountID names the login; without it any
+	// other one will do.
+	Login     bool
+	AccountID string
 }
 
 // LoginUse is one state of a login that the conversation ran with. It holds no secret.
@@ -106,7 +125,9 @@ func (r RouteState) Clone() RouteState {
 	r.Selection = cloneSelection(r.Selection)
 	r.Locks, r.Sessions, r.Logins, r.Refused = slices.Clone(r.Locks), slices.Clone(r.Sessions), slices.Clone(r.Logins), slices.Clone(r.Refused)
 	if r.Switch != nil {
-		r.Switch = &Switch{Selection: cloneSelection(r.Switch.Selection)}
+		sw := *r.Switch
+		sw.Selection = cloneSelection(sw.Selection)
+		r.Switch = &sw
 	}
 	if r.Pending != nil {
 		p := *r.Pending

@@ -236,12 +236,10 @@ func openClient(c *hostConfig, d deps, logger *slog.Logger) (*aicli.Client, erro
 	if err != nil {
 		return nil, err
 	}
-	var transfer *conversation.Transfer
-	if len(c.SwitchTo) > 0 {
-		transfer = &conversation.Transfer{Grant: func(_ context.Context, _ conversation.Principal, _ conversation.Conversation, provider string) (bool, error) {
-			return slices.Contains(c.SwitchTo, provider), nil
-		}}
-	}
+	// The accounts are the user's own, so going on under another one is for them to decide.
+	transfer := &conversation.Transfer{Logins: true, Grant: func(_ context.Context, _ conversation.Principal, _ conversation.Conversation, provider string) (bool, error) {
+		return slices.Contains(c.SwitchTo, provider), nil
+	}}
 	var providers []aicli.Provider
 	for _, p := range c.Providers {
 		providers = append(providers, aicli.Provider{Name: p.Name, Text: p.Text, Agent: p.Agent})

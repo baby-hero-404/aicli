@@ -28,7 +28,7 @@ This directory is formatted as a **skill suite** covering the three built-in age
 | --- | --- | --- | --- |
 | Direct headless command | `agy -p "Summarize README.md"` | `claude -p --permission-mode plan "Summarize README.md"` | `codex exec --sandbox read-only "Summarize README.md"` |
 | Model flag | `--model` (before `-p`; list with `agy models`) | `--model` (alias or full ID) | `-m` / `--model` (after `exec`) |
-| Effort flag & levels | `--effort` (before `-p`): `low`, `medium`, `high`, `xhigh`, `max` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max` (`aicli` offers the first three) | `--effort` (since `0.180.0`) or `-c model_reasoning_effort="…"`, after `exec`: levels depend on the model (`aicli` offers `low`, `medium`, `high`) |
+| Effort flag & levels | `--effort` (before `-p`): `low`, `medium`, `high`, `xhigh`, `max` | `--effort`: `low`, `medium`, `high`, `xhigh`, `max` | `--effort` (since `0.180.0`) or `-c model_reasoning_effort="…"`, after `exec`: levels depend on the model (`low` to `max` are recorded) |
 | Machine-readable output | `--output-format json` or `stream-json` | `--output-format json` or `stream-json` (needs `--verbose`) | `--json` (JSON Lines) |
 | Schema flag | `--json-schema ./schema.json` | `--json-schema '<json>'` | `--output-schema ./schema.json` |
 | Resume flag | `--conversation "$id"` | `--resume "$id"` | `exec resume "$id"` |
@@ -75,7 +75,7 @@ Without `PromptViaStdin: true`, the standard [profiles](../../profile/profile.go
 
 ### Model and reasoning effort
 
-`run.Request.Model` and `run.Request.Effort` go through the adapter (`WithModel`, `WithEffort`); an effort the CLI does not list in `Capabilities().Efforts` is refused before anything starts. Clients pick from these through the conversation API (`GET /profiles`); they never pass raw flags.
+`run.Request.Model` and `run.Request.Effort` go through the adapter (`WithModel`, `WithEffort`); an effort the CLI does not list in `Capabilities().Efforts` is refused before anything starts, unless it comes from the model list of the CLI (`EffortListed`, set by `aicli.Client`). Clients pick from these through the conversation API (`GET /profiles`); they never pass raw flags.
 
 ## Credentials, output verification and hygiene
 

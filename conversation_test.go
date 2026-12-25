@@ -2,6 +2,7 @@ package aicli
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -165,7 +166,11 @@ func (c *chat) open(opts ...Option) *Conversation {
 
 func (c *chat) send(h *Conversation, text string, opts ...Option) conversation.Turn {
 	c.Helper()
-	turn, dup, err := h.Send(c.Context(), text, "m-"+strings.ReplaceAll(text, " ", "-"), opts...)
+	id := "m-" + strings.ReplaceAll(text, " ", "-")
+	if len(id) > 64 || strings.Contains(id, ":") {
+		id = fmt.Sprintf("m-%x", sha256.Sum256([]byte(text)))[:64]
+	}
+	turn, dup, err := h.Send(c.Context(), text, id, opts...)
 	if err != nil || dup {
 		c.Fatalf("send %q: %v, duplicate %v", text, err, dup)
 	}
@@ -241,6 +246,25 @@ func (c *chat) provider(id string) string {
 	return a.Provider
 }
 
+// restart ends the client with all that it does in the background, and returns h in a new one over the same
+// stores.
+func (c *chat) restart(h *Conversation) *Conversation {
+	c.Helper()
+	cfg := c.client.cfg
+	if err := c.client.Close(c.Context()); err != nil {
+		c.Fatal(err)
+	}
+	again, err := NewClient(cfg)
+	if err != nil {
+		c.Fatal(err)
+	}
+	c.client = again
+	if h, err = again.OpenConversation(c.Context(), h.ID()); err != nil {
+		c.Fatal(err)
+	}
+	return h
+}
+
 // second adds another Codex login, y, with the same models.
 func (c *chat) second() {
 	c.runner.models["y"] = c.runner.models["x"]
@@ -268,19 +292,7 @@ func TestConversationKeepsItsRoute(t *testing.T) {
 	}
 
 	// Another client over the same stores goes on with the same session.
-	cfg := c.client.cfg
-	if err := c.client.Close(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	again, err := NewClient(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.client = again
-	h, err = again.OpenConversation(t.Context(), h.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
+	h = c.restart(h)
 	c.ok(h, "two")
 	if req := c.lastJob(); req.ResumeSessionID != "native-session-1" || req.Prompt != "two" || req.Model != "brook" || !req.PromptViaStdin || !strings.HasSuffix(req.SessionDir, bound.Dir+"/home") {
 		t.Errorf("request = %+v", req)
@@ -288,6 +300,11 @@ func TestConversationKeepsItsRoute(t *testing.T) {
 	if after := c.route(h).Binding; after != bound {
 		t.Errorf("binding changed: %+v", after)
 	}
+}
+
+// effortEvidence records that an open session can change its model and its effort.
+func effortEvidence(string) cli.Evidence {
+	return cli.Evidence{Agent: true, Stream: true, Resume: true, ResumeModel: true, ResumeEffort: true}
 }
 
 func TestConversationOverrides(t *testing.T) {
@@ -304,9 +321,7 @@ func TestConversationOverrides(t *testing.T) {
 	// Nothing is recorded about changing an open session.
 	_, _, err := h.Send(t.Context(), "x", "k1", WithModel("brook"))
 	kind(t, err, routing.KindUnsupportedCapability)
-	c.runner.evidence = func(string) cli.Evidence {
-		return cli.Evidence{Agent: true, Stream: true, Resume: true, ResumeModel: true, ResumeEffort: true}
-	}
+	c.runner.evidence = effortEvidence
 	if turn := c.ok(h, "medium", WithTier(model.Medium)); turn.Route.RawModel != "brook" {
 		t.Errorf("route = %+v", turn.Route)
 	}

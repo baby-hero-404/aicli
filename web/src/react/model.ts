@@ -34,6 +34,8 @@ export interface TurnView {
   usage?: TurnUsage;
   /** What answered, on a routed conversation. */
   route?: Route;
+  /** What a session that began with this turn was told of the conversation: "complete", "summary" or "partial". */
+  history?: string;
 }
 
 /**
@@ -105,6 +107,7 @@ export function buildTurns(events: readonly ConversationEvent[]): TurnView[] {
         if (usage) t.usage = usage;
         const route = parseRoute(e.meta);
         if (route) t.route = route;
+        if (e.meta?.history) t.history = e.meta.history;
         break;
       }
       case "turn.cancelled":
@@ -112,6 +115,7 @@ export function buildTurns(events: readonly ConversationEvent[]): TurnView[] {
         break;
       case "turn.failed": {
         t.status = "failed";
+        if (e.meta?.history) t.history = e.meta.history;
         if (e.meta?.failure) t.failure = e.meta.failure;
         if (e.meta?.reason) t.reason = e.meta.reason;
         const secs = Number(e.meta?.retry_after_seconds);
@@ -148,7 +152,7 @@ const KINDS: Record<string, string> = {
   busy: "All accounts are in use right now. Try again in a moment.",
   catalog_unavailable: "There is no usable list of models yet. Refresh the models of an account, then try again.",
   summary_unavailable: "The conversation could not be summarized, so it was not moved.",
-  transfer_refused: "This conversation cannot be moved safely. It stays where it is. Start a new conversation to use another provider.",
+  transfer_refused: "This conversation cannot be moved safely. It stays where it is. Start a new conversation to use another provider or login.",
   auth_failed: "The AI account needs to sign in again.",
   cli_failed: "The AI tool failed. Its output is not shown here.",
   output_limit: "The answer was too long and was stopped.",
@@ -187,6 +191,18 @@ export function failureMessage(code: string | undefined, retryAfterSeconds?: num
 /** Adds the ID that lets an operator find the request in the server's log. */
 export function withRequestId(text: string, requestId: string | undefined): string {
   return requestId ? `${text} (Request ID: ${requestId})` : text;
+}
+
+/** What the reader should know about a new session that was not told every message word for word. */
+export function historyNote(t: TurnView): string | undefined {
+  switch (t.history) {
+    case "summary":
+      return "A new session began here. It got a summary of the older messages and the latest ones in full.";
+    case "partial":
+      return "A new session began here. It did not get the older messages: they were too long and could not be summarized.";
+    default:
+      return undefined;
+  }
 }
 
 /** The sentence for a failed turn. The request ID follows, unless the user is the one who can help. */
