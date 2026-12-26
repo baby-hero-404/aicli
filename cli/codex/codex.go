@@ -124,6 +124,22 @@ func (Adapter) WithEffort(args []string, effort string) ([]string, error) {
 	return append([]string{"exec", "-c", `model_reasoning_effort="` + effort + `"`}, args[1:]...), nil
 }
 
+// WithPictures implements cli.PictureTaker: --image <path> right after exec, once for every picture. The flag takes every
+// value up to the next flag and splits them at commas, so it never stands before the prompt.
+func (Adapter) WithPictures(args []string, paths []string) ([]string, error) {
+	if len(args) < 2 || args[0] != "exec" || !strings.HasPrefix(args[1], "-") || args[1] == "-" {
+		return nil, fmt.Errorf("%w: codex pictures need arguments that start with exec and a flag", cli.ErrInvalidArgs)
+	}
+	out := []string{"exec"}
+	for _, p := range paths {
+		if strings.Contains(p, ",") {
+			return nil, fmt.Errorf("%w: codex splits the picture path %q at its comma", cli.ErrInvalidArgs, p)
+		}
+		out = append(out, "--image", p)
+	}
+	return append(out, args[1:]...), nil
+}
+
 // Efforts implements cli.EffortSelector: levels every reasoning codex model accepts
 // (docs/cli/codex.md).
 func (Adapter) Efforts() []string { return []string{"low", "medium", "high"} }

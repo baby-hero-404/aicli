@@ -320,3 +320,46 @@ func TestOneShot_Effort(t *testing.T) {
 		})
 	}
 }
+
+// Pictures go to the CLI as files that aicli names, in their order, and only to a profile that makes pictures.
+func TestOneShot_InputImages(t *testing.T) {
+	const ref = "openai_codex_image"
+	png, jpg := []byte("\x89PNG\r\n\x1a\nfirst"), []byte("\xff\xd8\xffsecond")
+	var got [][]byte
+	rt := &sandboxmock.Runtime{Results: []*sandbox.CommandResult{{Stdout: "codex-cli " + pintest.Version(ref)}, {
+		Stdout: `{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}` + "\n", Collected: [][]byte{[]byte("made")}}},
+		OnRun: func(req sandbox.CommandRequest) {
+			for i, arg := range req.Command {
+				if arg != "--image" {
+					continue
+				}
+				b, err := os.ReadFile(filepath.Join(req.StateDir, filepath.Base(req.Command[i+1])))
+				if err != nil {
+					t.Error(err)
+				}
+				got = append(got, b)
+			}
+		}}
+	res, err := (&Runner{Runtime: rt}).OneShot(context.Background(), OneShotRequest{Profile: ref, Prompt: "another pose", InputImages: [][]byte{png, jpg}})
+	if err != nil || !res.Success {
+		t.Fatalf("OneShot = %+v, %v", res, err)
+	}
+	if len(got) != 2 || string(got[0]) != string(png) || string(got[1]) != string(jpg) {
+		t.Errorf("the CLI got %q", got)
+	}
+	if cmd := rt.Requests()[1].Command; cmd[len(cmd)-1] != "-" || cmd[1] != "exec" {
+		t.Errorf("command = %q", cmd)
+	}
+
+	for name, req := range map[string]OneShotRequest{
+		"a profile without pictures": {Profile: "openai_codex_notools", InputImages: [][]byte{png}},
+		"not a picture":              {Profile: ref, InputImages: [][]byte{[]byte("#!/bin/sh")}},
+		"too many":                   {Profile: ref, InputImages: [][]byte{png, png, png, png, png}},
+		"too large":                  {Profile: ref, InputImages: [][]byte{append(png[:len(png):len(png)], make([]byte, MaxInputImageBytes)...)}},
+	} {
+		req.Prompt = "x"
+		if _, err, rt := oneShot(t, nil, req); !errors.Is(err, ErrInvalidRequest) || len(rt.Requests()) != 0 {
+			t.Errorf("%s: %v after %d commands", name, err, len(rt.Requests()))
+		}
+	}
+}

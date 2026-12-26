@@ -1,6 +1,7 @@
 package run
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -123,6 +124,9 @@ type Request struct {
 	// EffortListed says that the CLI itself lists Effort for Model, so it need not be one of the
 	// adapter's own levels.
 	EffortListed bool
+	// InputImages are pictures that go to the CLI with the prompt, in this order; only a profile with
+	// profile.RoleImage takes them. See OneShotRequest.InputImages.
+	InputImages [][]byte
 	// CLIVersion, when set, is the only CLI version that may get the prompt: any other fails with
 	// ErrVersionMismatch before anything is sent.
 	CLIVersion string
@@ -219,6 +223,9 @@ func (r *Runner) validate(req Request) (*call, error) {
 			return nil, fmt.Errorf("%w: OutputSchema must be a JSON object", ErrInvalidRequest)
 		}
 	}
+	if err := checkInputImages(c, req.InputImages); err != nil {
+		return nil, err
+	}
 	c.redactor = newValueRedactor(req.CredentialEnv, req.CredentialFiles)
 	if req.OnDecodedEvent != nil && req.OnEvent != nil {
 		return nil, fmt.Errorf("%w: OnEvent and OnDecodedEvent cannot both be set", ErrInvalidRequest)
@@ -240,6 +247,42 @@ func (r *Runner) validate(req Request) (*call, error) {
 		return nil, fmt.Errorf("%w: the runtime has no state directory", ErrInvalidRequest)
 	}
 	return c, nil
+}
+
+// Limits of Request.InputImages.
+const (
+	MaxInputImages     = 4
+	MaxInputImageBytes = 20 << 20
+)
+
+// checkInputImages refuses pictures that the profile does not take or that are none.
+func checkInputImages(c *call, images [][]byte) error {
+	if len(images) == 0 {
+		return nil
+	}
+	if _, ok := c.adapter.(cli.PictureTaker); !ok || c.prof.Role != profile.RoleImage {
+		return fmt.Errorf("%w: profile %q takes no pictures", ErrInvalidRequest, c.req.Profile)
+	}
+	if len(images) > MaxInputImages {
+		return fmt.Errorf("%w: %d pictures, at most %d", ErrInvalidRequest, len(images), MaxInputImages)
+	}
+	for i, b := range images {
+		if len(b) > MaxInputImageBytes || imageExt(b) == "" {
+			return fmt.Errorf("%w: picture %d is not a PNG or JPEG of at most %d bytes", ErrInvalidRequest, i+1, MaxInputImageBytes)
+		}
+	}
+	return nil
+}
+
+// imageExt tells a PNG and a JPEG by how they begin, and returns "" for anything else.
+func imageExt(b []byte) string {
+	switch {
+	case bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n")):
+		return ".png"
+	case bytes.HasPrefix(b, []byte("\xff\xd8\xff")):
+		return ".jpg"
+	}
+	return ""
 }
 
 // registryRun returns req.Profile when the CLI invocation Run builds is exactly the built-in

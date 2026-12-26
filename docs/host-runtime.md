@@ -36,7 +36,7 @@ environment variables, CLI arguments, session paths or shell snippets from clien
 |---|---|
 | `openai_codex_notools` | Text on stdin (`-`); JSONL events, not `OnEvent`. Use the final completed `agent_message` from a successful turn, not the combined log as text. |
 | `claude_code_notools` | Text on stdin with `-p` and no file prompt; JSON result. |
-| `openai_codex_image` | Text on stdin; pictures in `OneShotResult.Images`. Needs `Config.AllowImageTool`; see [Pictures](#pictures). |
+| `openai_codex_image` | Text on stdin, pictures to start from in `OneShotRequest.InputImages`; pictures in `OneShotResult.Images`. Needs `Config.AllowImageTool`; see [Pictures](#pictures). |
 | `antigravity_notools` | Not host-eligible: `NoTools` is `false` because no probe proves it tool-free, so `AllowTools: false` refuses it. It is a regular Docker-sandbox profile. |
 
 The Codex profile requires **codex-cli 0.180.0** and uses `gpt-6.2-astra` in a private
@@ -73,10 +73,14 @@ res, err := (&run.Runner{Runtime: rt}).OneShot(ctx, run.OneShotRequest{Profile: 
 // res.Images: what the CLI wrote, the newest last
 ```
 
+- To start from pictures, for example to draw the same character in another pose, pass them in `InputImages`: at most
+  4 PNG or JPEG files of 20 MiB each (`run.MaxInputImages`, `run.MaxInputImageBytes`). The prompt calls them image 1,
+  image 2 and so on. aicli names the files, hands them to codex with `--image`, and removes them after the call. Any
+  other profile refuses them with `ErrInvalidRequest`. `account.OneShotRequest.InputImages` does the same through a pool.
 - A run that uses any other tool fails, and so does one that leaves no picture. Neither returns `Images`.
 - The runtime reads the pictures from the run's own HOME before it removes it: at most the 8 newest files and 32 MiB,
   without following links. Nothing checks that they are pictures, so decode them before use.
-- **The tool also accepts paths of pictures to start from, and codex reads those itself.** A prompt from outside can
+- **The tool also accepts paths of pictures in the prompt, and codex reads those itself.** A prompt from outside can
   name any picture that the server's user may read. Offer this profile only to people you trust with that.
 - `verify-notools` does not cover this profile. Recheck its tools when the codex pin moves.
 - The Docker runtime refuses it: it does not hand files from HOME back.

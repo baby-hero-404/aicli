@@ -74,7 +74,8 @@ func All() map[string]profile.Profile {
 			ImageDir:      ".codex/generated_images",
 			PinnedVersion: "0.180.0",
 			// The tool also takes paths of pictures to start from, which codex reads itself: a prompt from
-			// outside can name any picture that the user of the process may read.
+			// outside can name any picture that the user of the process may read. Pictures that the caller
+			// means to send go in with run.OneShotRequest.InputImages.
 			Args:               lockedArgs(imageTool),
 			AuthCheckCommand:   "codex login status",
 			TimeoutMinutes:     profile.DefaultTimeoutMinutes,

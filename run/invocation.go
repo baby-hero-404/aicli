@@ -81,7 +81,7 @@ func (c *call) buildInvocation() error {
 	return nil
 }
 
-// arguments completes the CLI's arguments: placeholders, model, effort, schema, streaming, resuming and the
+// arguments completes the CLI's arguments: placeholders, model, effort, schema, pictures, streaming, resuming and the
 // caller's own, in this order.
 func (c *call) arguments(baseArgs []string) ([]string, error) {
 	args := make([]string, 0, len(baseArgs)+len(c.req.ExtraArgs)+2)
@@ -128,6 +128,20 @@ func (c *call) arguments(baseArgs []string) ([]string, error) {
 				return nil, fmt.Errorf("%w: output schema: %v", ErrInvalidRequest, err)
 			}
 			c.schemaApplied = true
+		}
+	}
+	if len(c.req.InputImages) > 0 {
+		var paths []string
+		for i, b := range c.req.InputImages {
+			name := fmt.Sprintf("input-%d%s", i+1, imageExt(b))
+			if err := os.WriteFile(filepath.Join(c.hostState, name), b, 0o644); err != nil {
+				return nil, fmt.Errorf("run: write picture: %w", err)
+			}
+			paths = append(paths, c.layout.State+"/"+name)
+		}
+		var err error
+		if args, err = c.adapter.(cli.PictureTaker).WithPictures(args, paths); err != nil { // checked by validate
+			return nil, fmt.Errorf("%w: pictures: %v", ErrInvalidRequest, err)
 		}
 	}
 	if c.req.OnEvent != nil {

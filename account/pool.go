@@ -289,6 +289,8 @@ type OneShotRequest struct {
 	Env            map[string]string
 	Timeout        time.Duration // the budget of the whole call including waits and failovers
 	MaxOutputBytes int64
+	// InputImages are pictures that an image profile starts from (run.OneShotRequest.InputImages).
+	InputImages [][]byte
 	// Effort is the reasoning effort (run.OneShotRequest.Effort); every target's profile must
 	// accept it.
 	Effort string
@@ -320,7 +322,7 @@ func (p *Pool) OneShot(ctx context.Context, req OneShotRequest) (*run.OneShotRes
 			return p.exhausted(ctx, err, start)
 		}
 		res, err := p.OneShotOn(ctx, lease, target.Model, run.OneShotRequest{
-			Profile: target.Profile, Prompt: req.Prompt, Model: target.Model, Effort: req.Effort, OutputSchema: req.OutputSchema,
+			Profile: target.Profile, Prompt: req.Prompt, Model: target.Model, Effort: req.Effort, OutputSchema: req.OutputSchema, InputImages: req.InputImages,
 			Env: req.Env, Timeout: time.Until(deadline), MaxOutputBytes: req.MaxOutputBytes,
 		})
 		if err != nil {

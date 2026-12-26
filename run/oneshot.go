@@ -46,6 +46,9 @@ type OneShotRequest struct {
 	OutputSchema json.RawMessage
 	// Effort is the reasoning effort; see Request.Effort.
 	Effort string
+	// InputImages are pictures that an image profile starts from, at most MaxInputImages PNG or JPEG files. The
+	// prompt calls them image 1, image 2 and so on. aicli names the files; they are gone after the call.
+	InputImages [][]byte
 	// EffortListed and CLIVersion are as in Request.
 	EffortListed bool
 	CLIVersion   string
@@ -169,7 +172,7 @@ func (r *Runner) OneShot(ctx context.Context, req OneShotRequest) (*OneShotResul
 		Profile: req.Profile, Command: p.Command, Args: p.Args, Prompt: req.Prompt, PromptViaStdin: true,
 		Workspace: workspace, TaskID: "oneshot-" + hex.EncodeToString(idBytes[:]), Timeout: timeout,
 		LeaseID: req.LeaseID, CredentialFiles: files, CredentialEnv: req.CredentialEnv, Env: env,
-		Model: req.Model, Effort: req.Effort, EffortListed: req.EffortListed, CLIVersion: req.CLIVersion, OutputSchema: req.OutputSchema, MaxOutputBytes: maxOutput,
+		Model: req.Model, Effort: req.Effort, EffortListed: req.EffortListed, CLIVersion: req.CLIVersion, OutputSchema: req.OutputSchema, InputImages: req.InputImages, MaxOutputBytes: maxOutput,
 		OnEvent: func(e stream.Event) {
 			if (e.Kind == stream.KindToolUse || e.Kind == stream.KindToolResult) && (e.Tool == nil || !slices.Contains(p.OnlyTools, e.Tool.Name)) {
 				toolEvents = true

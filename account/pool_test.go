@@ -32,6 +32,7 @@ type fakeRunner struct {
 	calls    []string
 	gotFiles []map[string]string
 	gotReqs  []run.Request
+	gotShots []run.OneShotRequest
 }
 
 func (f *fakeRunner) key(env map[string]string) string {
@@ -45,6 +46,7 @@ func (f *fakeRunner) OneShot(ctx context.Context, req run.OneShotRequest) (*run.
 	f.mu.Lock()
 	k := f.key(req.CredentialEnv)
 	f.calls = append(f.calls, k)
+	f.gotShots = append(f.gotShots, req)
 	res := f.oneShot[k]
 	block := f.block
 	f.mu.Unlock()
@@ -170,6 +172,24 @@ func TestOneShot_QuotaFailsOverAndRecordsTheCooldown(t *testing.T) {
 	}
 	if r.account("a").ActiveLeases != 0 || r.account("b").ActiveLeases != 0 {
 		t.Error("a lease was left open")
+	}
+}
+
+// The next account must start from the same pictures as the one that ran out of quota.
+func TestOneShot_InputImagesReachEveryAccountTried(t *testing.T) {
+	r := newRig(t)
+	r.addKey("a", "cli:codex", "k1", prio(1))
+	r.addKey("b", "cli:codex", "k2", prio(2))
+	r.run.oneShot["k1"] = &run.OneShotResult{ErrorKind: run.ErrorKindQuota, SafeError: "limit"}
+
+	res, err := r.pool.OneShot(r.ctx, account.OneShotRequest{Prompt: "hi", Timeout: 2 * time.Second, InputImages: [][]byte{[]byte("one"), []byte("two")}})
+	if err != nil || !res.Success || len(r.run.gotShots) != 2 {
+		t.Fatalf("res = %+v, err = %v after %d calls", res, err, len(r.run.gotShots))
+	}
+	for i, req := range r.run.gotShots {
+		if len(req.InputImages) != 2 || string(req.InputImages[0]) != "one" || string(req.InputImages[1]) != "two" {
+			t.Errorf("call %d got %q", i+1, req.InputImages)
+		}
 	}
 }
 

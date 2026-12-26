@@ -22,7 +22,7 @@ can point an untrusted model at without the limits below.
 | One agent turn in a script, with files in a workspace | `aicli-run` | exit code + `run.json` + logs |
 | A prompt, job or conversation on whichever CLI and login can serve it | `aicli.Client`, or `aicli-run ask`, `run`, `conversation` | [routing.md](routing.md); read what works with a real CLI today |
 | A stateless text answer, no tools, from Go code, on a profile you name | `run.Runner.OneShot` with a `*_notools` profile | strict limits, sanitized result, failover through `account.Pool.OneShot` |
-| A picture from a prompt, from Go code | `run.Runner.OneShot` with `openai_codex_image` on the host runtime | off until `host.Config.AllowImageTool`; read [Pictures](host-runtime.md#pictures) first |
+| A picture from a prompt, and from other pictures (`InputImages`), from Go code | `run.Runner.OneShot` with `openai_codex_image` on the host runtime | off until `host.Config.AllowImageTool`; read [Pictures](host-runtime.md#pictures) first |
 | A multi-turn chat service with HTTP/SSE and a UI | `conversation` + `transport/httpapi` (+ `web/`, `examples/`) | owner-only, resumable sessions |
 | Several logins used in turn, quota failover | `account` + `aicli-auth` | leases; never replays a started agentic turn |
 | Pin or upgrade the CLI versions runs use | `aicli-tools` | read-only mounts into the container |

@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,5 +67,22 @@ func TestPrepareStateWritesTheCatalogOfTheProfile(t *testing.T) {
 				t.Errorf("model = %+v", m)
 			}
 		})
+	}
+}
+
+func TestWithPicturesStandsBeforeTheOtherFlags(t *testing.T) {
+	args := codexprofile.All()["openai_codex_image"].Args
+	got, err := (Adapter{}).WithPictures(args, []string{"/s/input-1.png", "/s/input-2.jpg"})
+	if want := append([]string{"exec", "--image", "/s/input-1.png", "--image", "/s/input-2.jpg"}, args[1:]...); err != nil || !slices.Equal(got, want) {
+		t.Errorf("%q, %v", got, err)
+	}
+	for name, c := range map[string]struct{ args, paths []string }{
+		"the prompt would be taken for a picture": {[]string{"exec", "-"}, []string{"/a.png"}},
+		"no exec":       {[]string{"login", "--x"}, []string{"/a.png"}},
+		"a path in two": {args, []string{"/a,b.png"}},
+	} {
+		if _, err := (Adapter{}).WithPictures(c.args, c.paths); !errors.Is(err, cli.ErrInvalidArgs) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

@@ -133,7 +133,7 @@ codex exec resume [flags] <thread_id> <prompt|->
 | --- | --- |
 | `openai_codex` | `exec --dangerously-bypass-approvals-and-sandbox --disable apps --disable plugins <prompt_file_instruction>` |
 | `openai_codex_notools` | `exec --sandbox read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --strict-config --json -C {state_dir} -c model_catalog_json="catalog.json" -c project_root_markers=["catalog.json"] -c approval_policy="never" -c web_search="disabled" -c mcp_servers={} -c project_doc_max_bytes=0 -c skills.bundled.enabled=false -c skills.include_instructions=false -c tools.update_plan.enabled=false -c tools.experimental_request_user_input.enabled=false --disable shell_tool --disable unified_exec --disable exec_permission_approvals --disable goals --disable image_generation --disable view_image --disable multi_agent --disable multi_agent_v2 --disable apps --disable plugins --disable hooks --disable code_mode -` |
-| `openai_codex_image` | As `openai_codex_notools`, without `--disable image_generation`. Its private `catalog.json` also declares `image` input. See [Pictures](../host-runtime.md#pictures). |
+| `openai_codex_image` | As `openai_codex_notools`, without `--disable image_generation`. Its private `catalog.json` also declares `image` input. `InputImages` add `--image {state_dir}/input-N.png` (or `.jpg`) right after `exec`: the flag takes every value up to the next flag and splits them at commas. See [Pictures](../host-runtime.md#pictures). |
 
 ## Provider research sheet summary (A–G, per [new-provider.md](new-provider.md))
 

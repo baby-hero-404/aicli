@@ -73,6 +73,12 @@ type EffortSelector interface {
 	WithEffort(args []string, effort string) ([]string, error)
 }
 
+// PictureTaker hands the CLI pictures along with the prompt.
+type PictureTaker interface {
+	// WithPictures returns args that attach the files at paths, in this order.
+	WithPictures(args []string, paths []string) ([]string, error)
+}
+
 // Streamer switches a run to the CLI's live event stream.
 type Streamer interface {
 	StreamingArgs(p profile.Profile, args []string) ([]string, error)
