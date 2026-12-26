@@ -42,6 +42,9 @@ type Config struct {
 	// AllowTools lets profiles that can use tools (shell, file edits) run. They run unconfined
 	// with the server's rights, so enable this only on trusted, single-user machines.
 	AllowTools bool
+	// AllowImageTool lets profiles run whose only tool makes pictures (profile.RoleImage). The CLI
+	// may read pictures that a prompt names by path, with the server's rights.
+	AllowImageTool bool
 	// InteractiveCommands lists the exact argv RunInteractive may start, for example
 	// {"claude", "auth", "login"}. Anything else, including a bare shell, is refused.
 	InteractiveCommands [][]string

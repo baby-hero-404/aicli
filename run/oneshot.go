@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli"
+	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/run/stream"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
@@ -33,9 +35,9 @@ const (
 	ErrorKindError   ErrorKind = "error"
 )
 
-// OneShotRequest is one stateless, text-only call to a no-tools profile.
+// OneShotRequest is one stateless call to a no-tools or image profile.
 type OneShotRequest struct {
-	// Profile must name a profile with NoTools set.
+	// Profile must name a profile with NoTools set, or one with profile.RoleImage.
 	Profile string
 	// Prompt is written once to the CLI's stdin and never to disk.
 	Prompt string
@@ -74,7 +76,10 @@ type OneShotResult struct {
 	SafeError string
 	// FinalMessage is the CLI's closing text, redacted. SchemaApplied says whether OutputSchema
 	// was passed to the CLI; aicli does not validate the message against it.
-	FinalMessage  string
+	FinalMessage string
+	// Images are the pictures an image profile made, the newest last, as the CLI wrote them. Nothing has
+	// looked at them: decode them as pictures before using them.
+	Images        [][]byte
 	SchemaApplied bool
 	TurnCompleted bool
 	ExitCode      int
@@ -102,8 +107,8 @@ type OneShotResult struct {
 // oneShotEnvKeys are the only environment variables a caller may set.
 var oneShotEnvKeys = map[string]bool{"LANG": true, "TZ": true}
 
-// OneShot runs one stateless text turn on a no-tools profile and returns only what is safe to
-// keep: the final message and a classification. The CLI gets a fresh private workspace, its
+// OneShot runs one stateless turn on a no-tools or image profile and returns only what is safe to
+// keep: the final message, the pictures of an image profile and a classification. The CLI gets a fresh private workspace, its
 // prompt on stdin, a fixed environment and no session. Anything decided before the CLI starts
 // (an invalid request, a version mismatch, an infrastructure error) is returned as an error with
 // no result; once it ran, the outcome is in the result, and only a cancelled ctx is also
@@ -114,8 +119,8 @@ func (r *Runner) OneShot(ctx context.Context, req OneShotRequest) (*OneShotResul
 		return nil, err
 	}
 	p, _, ok := reg.Lookup(req.Profile)
-	if !ok || !p.NoTools {
-		return nil, fmt.Errorf("%w: %q is not a no-tools profile", ErrInvalidRequest, req.Profile)
+	if !ok || !stateless(p) {
+		return nil, fmt.Errorf("%w: %q is not a no-tools or image profile", ErrInvalidRequest, req.Profile)
 	}
 	if req.Prompt == "" {
 		return nil, fmt.Errorf("%w: prompt is required", ErrInvalidRequest)
@@ -166,7 +171,7 @@ func (r *Runner) OneShot(ctx context.Context, req OneShotRequest) (*OneShotResul
 		LeaseID: req.LeaseID, CredentialFiles: files, CredentialEnv: req.CredentialEnv, Env: env,
 		Model: req.Model, Effort: req.Effort, EffortListed: req.EffortListed, CLIVersion: req.CLIVersion, OutputSchema: req.OutputSchema, MaxOutputBytes: maxOutput,
 		OnEvent: func(e stream.Event) {
-			if e.Kind == stream.KindToolUse || e.Kind == stream.KindToolResult {
+			if (e.Kind == stream.KindToolUse || e.Kind == stream.KindToolResult) && (e.Tool == nil || !slices.Contains(p.OnlyTools, e.Tool.Name)) {
 				toolEvents = true
 			}
 		},
@@ -203,11 +208,13 @@ func (r *Runner) OneShot(ctx context.Context, req OneShotRequest) (*OneShotResul
 	out.QuotaScope, out.TooLarge, out.ReportedModel, out.RateLimit = res.QuotaScope, res.OutputLimitExceeded, res.ReportedModel, res.RateLimit
 	switch {
 	case toolEvents:
-		out.ErrorKind, out.SafeError = ErrorKindError, "the CLI used a tool in a no-tools run"
-	case res.Success && res.FinalMessage == "":
+		out.ErrorKind, out.SafeError = ErrorKindError, toolNotAllowed
+	case res.Success && p.Role == profile.RoleImage && len(res.Images) == 0:
+		out.ErrorKind, out.SafeError = ErrorKindError, "the CLI made no picture"
+	case res.Success && p.Role != profile.RoleImage && res.FinalMessage == "":
 		out.ErrorKind, out.SafeError = ErrorKindError, "empty final message"
 	case res.Success:
-		out.Success = true
+		out.Success, out.Images = true, res.Images
 	default:
 		out.ErrorKind, out.SafeError = oneShotKind(res.ErrorKind), res.SafeError
 		out.AuthInvalidConfirmed = out.ErrorKind == ErrorKindAuth && res.AuthInvalidConfirmed

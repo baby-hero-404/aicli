@@ -50,7 +50,7 @@ func (c *call) buildInvocation() error {
 			onEvent = c.req.OnDecodedEvent
 		}
 		if dec, ok := cli.DecoderFor(c.namedAdapter, args); ok {
-			c.sink = &eventSink{decoder: dec, onEvent: onEvent, expected: c.req.ResumeSessionID, redactor: c.redactor, onSession: c.req.OnSession}
+			c.sink = &eventSink{decoder: dec, onEvent: onEvent, expected: c.req.ResumeSessionID, redactor: c.redactor, onSession: c.req.OnSession, onlyTools: c.named.OnlyTools}
 		} else if c.req.OnEvent != nil {
 			return errNoStreaming(c.req.Profile)
 		}

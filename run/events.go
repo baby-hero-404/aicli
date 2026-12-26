@@ -3,6 +3,7 @@ package run
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/baby-hero-404/aicli/run/stream"
@@ -43,8 +44,10 @@ type eventSink struct {
 	// final is the assistant text since the last tool event: the closing message of the turn.
 	final strings.Builder
 	// denied counts tool calls the CLI refused.
-	denied    int
-	toolSeen  bool
+	denied int
+	// otherTool is true once the CLI used a tool that is not in onlyTools.
+	otherTool bool
+	onlyTools []string
 	failure   string
 	rateLimit *stream.RateLimit
 
@@ -115,7 +118,9 @@ func (s *eventSink) push(ev stream.Event) {
 		s.failed = true
 		s.failure = ev.Meta["status"]
 	case stream.KindToolUse, stream.KindToolResult:
-		s.toolSeen = true
+		if ev.Tool == nil || !slices.Contains(s.onlyTools, ev.Tool.Name) {
+			s.otherTool = true
+		}
 		if !ev.Recap {
 			s.final.Reset()
 		}

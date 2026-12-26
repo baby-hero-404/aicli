@@ -1,7 +1,9 @@
 package host
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/baby-hero-404/aicli/cli/profileset"
+	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
 
@@ -67,8 +70,8 @@ func checkRequest(cfg Config, req sandbox.CommandRequest, interactive bool) (san
 		return layout, err
 	}
 	if interactive {
-		if req.StateDir != "" || len(req.Stdin) > 0 || req.StdinStream != nil {
-			return layout, fmt.Errorf("%w: StateDir and Stdin are not applied to interactive sessions", ErrUnsupported)
+		if req.StateDir != "" || len(req.Stdin) > 0 || req.StdinStream != nil || req.CollectDir != "" {
+			return layout, fmt.Errorf("%w: StateDir, Stdin and CollectDir are not applied to interactive sessions", ErrUnsupported)
 		}
 		if len(req.SessionMounts) > 0 || len(req.CredentialFiles) > 0 {
 			return layout, fmt.Errorf("%w: SessionMounts and CredentialFiles are not applied to interactive sessions", ErrUnsupported)
@@ -81,19 +84,31 @@ func checkRequest(cfg Config, req sandbox.CommandRequest, interactive bool) (san
 	if err := checkProfile(cfg, req.Profile); err != nil {
 		return layout, err
 	}
+	if req.CollectDir != "" && !strings.HasPrefix(filepath.Clean(req.CollectDir), layout.Home+string(filepath.Separator)) {
+		return layout, fmt.Errorf("host: directory to collect %q is outside the run HOME %q", req.CollectDir, layout.Home)
+	}
 	return layout, checkTargets(layout.Home, req)
 }
 
-// checkProfile applies the tool guardrail: only profiles the registry marks NoTools run, unless
-// the operator allowed tools.
+// checkProfile applies the tool guardrail: only profiles the registry marks NoTools run, and those that make
+// pictures where the operator allowed that, unless the operator allowed tools.
 func checkProfile(cfg Config, ref string) error {
 	if cfg.AllowTools {
 		return nil
 	}
-	if p, ok := profileset.Lookup(ref); !ok || !p.NoTools {
-		return fmt.Errorf("%w: profile %q (set Config.AllowTools to run it unconfined)", ErrToolsNotAllowed, ref)
+	p, ok := profileset.Lookup(ref)
+	return checkTools(cfg, ref, p, ok)
+}
+
+// checkTools refuses the profile p of ref (ok false: unknown) when cfg does not allow the tools it has.
+func checkTools(cfg Config, ref string, p profile.Profile, ok bool) error {
+	switch {
+	case ok && p.NoTools, ok && p.Role == profile.RoleImage && cfg.AllowImageTool:
+		return nil
+	case ok && p.Role == profile.RoleImage:
+		return fmt.Errorf("%w: profile %q (set Config.AllowImageTool to let it make pictures)", ErrToolsNotAllowed, ref)
 	}
-	return nil
+	return fmt.Errorf("%w: profile %q (set Config.AllowTools to run it unconfined)", ErrToolsNotAllowed, ref)
 }
 
 // checkTargets requires every session mount and credential target to lie strictly inside home and
@@ -265,6 +280,68 @@ func readRegularFile(p string) ([]byte, error) {
 		return nil, fmt.Errorf("%s exceeds %d bytes", p, maxCredentialReadBytes)
 	}
 	return os.ReadFile(p)
+}
+
+// Bounds of collect.
+const (
+	maxCollectedFiles = 8
+	maxCollectedBytes = 32 << 20
+)
+
+// collect returns the newest files below dir, a directory inside home, the newest last. The command could
+// put anything there: links are not followed, empty files are left out, and it stops at the first file that
+// goes beyond a bound, so what is missing is always older than what is returned. A missing dir has no files.
+func collect(home, dir string) ([][]byte, error) {
+	rel, err := filepath.Rel(home, dir)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	sub, err := root.OpenRoot(rel) // refuses a link that leaves home
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer sub.Close()
+	type file struct {
+		name string
+		info fs.FileInfo
+	}
+	var files []file
+	err = fs.WalkDir(sub.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		info, err := d.Info()
+		if err == nil && info.Size() > 0 {
+			files = append(files, file{name, info})
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(files, func(a, b file) int { return b.info.ModTime().Compare(a.info.ModTime()) })
+	var out [][]byte
+	left := int64(maxCollectedBytes)
+	for _, f := range files[:min(len(files), maxCollectedFiles)] {
+		if left -= f.info.Size(); left < 0 {
+			break
+		}
+		b, err := sub.ReadFile(f.name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	slices.Reverse(out)
+	return out, nil
 }
 
 // workDirRel returns where req.WorkDir lies relative to the workspace ("." for the workspace

@@ -194,9 +194,9 @@ func (r *Runner) validate(req Request) (*call, error) {
 	c.named, c.namedAdapter, c.known = reg.Lookup(req.Profile)
 	if c.registered != "" {
 		c.prof, c.adapter = c.named, c.namedAdapter
-		if c.prof.NoTools && (req.ResumeSessionID != "" || req.SessionDir != "" || len(req.SessionMounts) != 0 ||
+		if stateless(c.prof) && (req.ResumeSessionID != "" || req.SessionDir != "" || len(req.SessionMounts) != 0 ||
 			(!req.PromptViaStdin && !slices.ContainsFunc(c.prof.Args, hasPromptFile))) {
-			return nil, fmt.Errorf("%w: %s is a no-tools profile: it needs its prompt on stdin and a private HOME without session state", ErrInvalidRequest, c.registered)
+			return nil, fmt.Errorf("%w: %s keeps no session: it needs its prompt on stdin and a private HOME without session state", ErrInvalidRequest, c.registered)
 		}
 	}
 	if err := checkCredentialEnv(reg, req); err != nil {

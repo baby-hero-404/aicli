@@ -224,6 +224,9 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (result *
 	if len(req.Command) == 0 {
 		return nil, fmt.Errorf("docker command is required")
 	}
+	if req.CollectDir != "" {
+		return nil, errors.New("docker: collecting files from HOME is not supported; image profiles need the host runtime")
+	}
 	workspace := req.Workspace
 	if workspace == "" {
 		workspace = sandbox.WorkspacePath(r.config.WorkspaceRoot, req.TaskID)

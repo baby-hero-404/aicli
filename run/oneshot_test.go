@@ -164,6 +164,44 @@ func TestOneShot_ToolEventsFailTheCall(t *testing.T) {
 	}
 }
 
+// An image profile may use its one tool, needs no closing text and must leave a picture.
+func TestOneShot_Images(t *testing.T) {
+	const ref = "openai_codex_image"
+	used := func(tool string) string {
+		return `{"type":"item.completed","item":{"id":"i","type":"tool_call","tool":"` + tool + `"}}` + "\n"
+	}
+	const done = `{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}` + "\n"
+	pictures := [][]byte{[]byte("first"), []byte("last")}
+	for name, tc := range map[string]struct {
+		result    *sandbox.CommandResult
+		safeError string
+	}{
+		"pictures":       {&sandbox.CommandResult{Stdout: used("image_generation") + done, Collected: pictures}, ""},
+		"no picture":     {&sandbox.CommandResult{Stdout: used("image_generation") + done}, "the CLI made no picture"},
+		"another tool":   {&sandbox.CommandResult{Stdout: used("image_generation") + used("shell") + done, Collected: pictures}, toolNotAllowed},
+		"unfinished run": {&sandbox.CommandResult{Stdout: used("image_generation"), Collected: pictures}, "the event stream ended without a completed turn"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli " + pintest.Version(ref)}, tc.result}, OneShotRequest{Profile: ref, Prompt: "a cat"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.SafeError != tc.safeError || res.Success != (tc.safeError == "") || (len(res.Images) == 2) != res.Success {
+				t.Errorf("OneShot = %+v", res)
+			}
+			got := rt.Requests()[1]
+			if got.CollectDir != "/home/agent/.codex/generated_images" || string(got.Stdin) != "a cat" {
+				t.Errorf("collects %q, stdin %q", got.CollectDir, got.Stdin)
+			}
+		})
+	}
+	// The no-tools profile keeps none of this, even when a runtime hands files over.
+	_, err, rt := oneShot(t, []*sandbox.CommandResult{{Stdout: "codex-cli " + pintest.Version(ref)}, {Stdout: used("image_generation") + done}}, OneShotRequest{Profile: "openai_codex_notools", Prompt: "x"})
+	if err != nil || rt.Requests()[1].CollectDir != "" {
+		t.Errorf("no-tools run: collects %q, %v", rt.Requests()[1].CollectDir, err)
+	}
+}
+
 func TestOneShot_EmptyFinalMessageFails(t *testing.T) {
 	out := `{"type":"system","subtype":"init","session_id":"s"}` + "\n" + `{"type":"result","subtype":"success","is_error":false,"session_id":"s"}` + "\n"
 	res, err, _ := oneShot(t, []*sandbox.CommandResult{claudeProbe(), {Stdout: out}}, OneShotRequest{Profile: "claude_code_notools", Prompt: "x"})

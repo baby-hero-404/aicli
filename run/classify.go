@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/baby-hero-404/aicli/cli"
+	"github.com/baby-hero-404/aicli/profile"
 	"github.com/baby-hero-404/aicli/rules"
 	"github.com/baby-hero-404/aicli/sandbox"
 )
@@ -38,7 +39,7 @@ func (c *call) result(out *sandbox.CommandResult, overlong int, err error) (*Res
 	var st *streamState
 	if c.sink != nil {
 		st = &streamState{completed: c.sink.completed, failed: c.sink.failed, skipped: c.sink.skipped + overlong,
-			final: c.sink.final.String(), denied: c.sink.denied, diagnostic: c.sink.failureDetail(), forbiddenTool: c.named.NoTools && c.sink.toolSeen}
+			final: c.sink.final.String(), denied: c.sink.denied, diagnostic: c.sink.failureDetail(), forbiddenTool: stateless(c.named) && c.sink.otherTool}
 	}
 	res := classify(c.reg, c.req, c.layout.Home, out, c.quoted, st)
 	res.Output, res.Command, res.FinalMessage = c.redactor.redact(res.Output), c.redactor.redact(res.Command), c.redactor.redact(res.FinalMessage)
@@ -49,6 +50,7 @@ func (c *call) result(out *sandbox.CommandResult, overlong int, err error) (*Res
 		res.ToolVersions = versions
 	}
 	res.SchemaApplied = c.schemaApplied
+	res.Images = out.Collected
 	res.Image, res.NetworkMode, res.ImageInfo = out.Image, out.NetworkMode, out.ImageInfo
 	if c.sink != nil {
 		res.SessionID, res.ReportedModel, res.RateLimit = c.sink.sessionID, c.sink.model, c.sink.rateLimit
@@ -75,6 +77,12 @@ func stoppedBeforeSession(kind ErrorKind) bool {
 	}
 	return true
 }
+
+// toolNotAllowed is the error of a run that used a tool although its profile has none, or only others.
+const toolNotAllowed = "the CLI used a tool that its profile does not allow"
+
+// stateless reports whether p answers one prompt and keeps nothing: every tool is off but p.OnlyTools.
+func stateless(p profile.Profile) bool { return p.NoTools || p.Role == profile.RoleImage }
 
 // streamState is what the event stream of a structured run reported.
 type streamState struct {
@@ -177,7 +185,7 @@ func classify(reg *cli.Registry, req Request, home string, out *sandbox.CommandR
 	case killed:
 		res.ErrorKind, res.Error = ErrorKindError, "the runtime stopped the run"
 	case structured && st.forbiddenTool:
-		res.ErrorKind, res.Error = ErrorKindError, "the CLI used a tool in a no-tools run"
+		res.ErrorKind, res.Error = ErrorKindError, toolNotAllowed
 	case confirmed:
 		res.ErrorKind, res.Error = ErrorKindAuth, "credential not authenticated (permanent, will not retry)"
 	case authInvalid:

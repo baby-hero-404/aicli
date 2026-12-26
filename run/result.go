@@ -84,6 +84,8 @@ type Result struct {
 
 	// Files holds the CaptureFiles that existed after the run.
 	Files map[string]string
+	// Images are the pictures the run of an image profile left behind; see OneShotResult.Images.
+	Images [][]byte
 	// UpdatedCredentialFiles holds credential files the CLI rewrote during the run (a refreshed
 	// token), keyed by path relative to HOME. Persist them or the next run replays a stale one.
 	// They are returned even beside an error (a cancelled run). The rest of the result then says only

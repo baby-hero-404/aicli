@@ -92,6 +92,7 @@ func TestBuiltinRoles(t *testing.T) {
 	for ref, want := range map[string]profile.Role{
 		"claude_code": profile.RoleAgent, "openai_codex": profile.RoleAgent, "antigravity": profile.RoleAgent,
 		"claude_code_notools": profile.RoleText, "openai_codex_notools": profile.RoleText, "antigravity_notools": profile.RoleText,
+		"openai_codex_image": profile.RoleImage,
 	} {
 		if p, ok := profileset.Lookup(ref); !ok || p.Role != want {
 			t.Errorf("%s: role %q, want %q", ref, p.Role, want)

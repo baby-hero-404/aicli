@@ -49,7 +49,7 @@ func problems(a cli.Adapter, profiles map[string]profile.Profile) []string {
 		case profile.RoleText:
 			texts++
 		}
-		if p.NoTools && p.PinnedVersion == "" {
+		if (p.NoTools || p.Role == profile.RoleImage) && p.PinnedVersion == "" {
 			add("%s: free of tools without a pinned version", ref)
 		}
 		if e, ok := a.(cli.Evidencer); ok && e.Evidence(ref, unknownVersion) != (cli.Evidence{}) {
@@ -187,7 +187,7 @@ func TestBaseImageHasThePinnedAndRecordedVersions(t *testing.T) {
 			if p.CLI != a.Name() {
 				continue
 			}
-			if p.NoTools && p.PinnedVersion != row.version {
+			if p.PinnedVersion != "" && p.PinnedVersion != row.version {
 				t.Errorf("%s is pinned to %s, the image installs %s", ref, p.PinnedVersion, row.version)
 			}
 			e := a.(cli.Evidencer).Evidence(ref, row.version)

@@ -24,6 +24,9 @@ const (
 	// RoleText is for prompts that are answered with text only. Such a profile keeps no session. Whether it
 	// really runs no tool is what NoTools says: one without that proof is not used for prompts.
 	RoleText Role = "text"
+	// RoleImage is for prompts that are answered with pictures. Such a profile keeps no session, and the CLI
+	// has no tools but OnlyTools. It answers no text prompt and does no job.
+	RoleImage Role = "image"
 )
 
 // Profile is a built-in description of how to invoke one AI coding CLI headlessly.
@@ -80,6 +83,12 @@ type Profile struct {
 	// and grant no permission bypass, so a run can only produce text. Runtimes without isolation run
 	// only such profiles unless the operator allows more.
 	NoTools bool `json:"no_tools,omitempty"`
+	// OnlyTools are the tools a RoleImage profile leaves the CLI, by the names its stream reports. A run
+	// that uses another one fails.
+	OnlyTools []string `json:"only_tools,omitempty"`
+	// ImageDir is the directory, relative to HOME and inside StateDirs, where the CLI of a RoleImage
+	// profile saves the pictures it makes.
+	ImageDir string `json:"image_dir,omitempty"`
 	// OutputSchemaFlag is the CLI flag that takes a JSON Schema for the final answer (for
 	// example "--output-schema"); empty means the CLI cannot be given one. How the schema is
 	// passed is the adapter's business.
@@ -103,7 +112,7 @@ type Profile struct {
 	// command's output comes from a container, so a page may offer a link only to exactly these hosts.
 	SignInHosts []string `json:"sign_in_hosts,omitempty"`
 	// PinnedVersion is the exact CLI version (the first x.y.z token of `<command> --version`)
-	// a no-tools profile was verified against. A run of such a profile checks the binary's
+	// a RoleText or RoleImage profile was verified against. A run of such a profile checks the binary's
 	// version first and fails on any other. Empty means no version is enforced.
 	PinnedVersion string `json:"pinned_version,omitempty"`
 }
@@ -150,6 +159,7 @@ const DefaultTimeoutMinutes = 300
 func (p Profile) Clone() Profile {
 	p.Args = slices.Clone(p.Args)
 	p.StreamArgs = slices.Clone(p.StreamArgs)
+	p.OnlyTools = slices.Clone(p.OnlyTools)
 	p.CredentialEnv = slices.Clone(p.CredentialEnv)
 	p.LoginCommand = slices.Clone(p.LoginCommand)
 	p.RemoteLoginCommand = slices.Clone(p.RemoteLoginCommand)

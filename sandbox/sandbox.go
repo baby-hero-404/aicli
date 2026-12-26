@@ -183,6 +183,11 @@ type CommandRequest struct {
 	// StateWritable mounts StateDir read-write, for a CLI that must write inside it.
 	StateWritable bool
 
+	// CollectDir is a directory inside the run's HOME, in the runtime's own paths, whose files are
+	// returned in CommandResult.Collected once the command has ended. Only the host runtime collects;
+	// the others refuse such a request.
+	CollectDir string
+
 	// WorkDir is the directory to start in, in the runtime's own paths (see Layout): the
 	// workspace itself or a directory inside it. Empty means the layout's workspace.
 	WorkDir string
@@ -254,6 +259,10 @@ type CommandResult struct {
 	// copy), so a write inside the container is visible on the host the
 	// moment the container stops — nil/empty otherwise.
 	UpdatedCredentialFiles map[string]string
+
+	// Collected has the files found below CommandRequest.CollectDir, the newest last. A runtime
+	// bounds their number and size and leaves out what goes beyond.
+	Collected [][]byte
 
 	// Killed is true when the runtime itself force-terminated the container
 	// (idle timeout or loop detection) rather than the subprocess

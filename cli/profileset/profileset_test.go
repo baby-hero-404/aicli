@@ -71,7 +71,7 @@ func TestLookup_ReturnsIndependentCopy(t *testing.T) {
 
 func TestList_ReturnsIndependentCopy(t *testing.T) {
 	all := List()
-	if len(all) != 6 {
+	if len(all) != 7 {
 		t.Fatalf("List() has %d entries, want %d", len(all), 6)
 	}
 	delete(all, "claude_code")
@@ -198,6 +198,7 @@ func TestProfiles_NoToolsMarker(t *testing.T) {
 	want := map[string]bool{
 		"claude_code": false, "openai_codex": false, "antigravity": false,
 		"claude_code_notools": true, "openai_codex_notools": true,
+		"openai_codex_image": false, // one tool is left
 		// Not proven to disable every tool and MCP server on a pinned binary, so not host-eligible.
 		"antigravity_notools": false,
 	}

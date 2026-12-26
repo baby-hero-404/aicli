@@ -433,7 +433,13 @@ func (r *Runtime) Run(ctx context.Context, req sandbox.CommandRequest) (*sandbox
 	if err := d.checkLinks(); err != nil {
 		return nil, err
 	}
-	return result(), nil
+	res := result()
+	if req.CollectDir != "" {
+		if res.Collected, err = collect(d.layout.Home, req.CollectDir); err != nil {
+			return res, fmt.Errorf("host: collect files: %w", err)
+		}
+	}
+	return res, nil
 }
 
 // exitCode returns the exit status, or 128+signal for a process the kernel or a watchdog killed,

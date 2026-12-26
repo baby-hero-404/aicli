@@ -36,6 +36,7 @@ environment variables, CLI arguments, session paths or shell snippets from clien
 |---|---|
 | `openai_codex_notools` | Text on stdin (`-`); JSONL events, not `OnEvent`. Use the final completed `agent_message` from a successful turn, not the combined log as text. |
 | `claude_code_notools` | Text on stdin with `-p` and no file prompt; JSON result. |
+| `openai_codex_image` | Text on stdin; pictures in `OneShotResult.Images`. Needs `Config.AllowImageTool`; see [Pictures](#pictures). |
 | `antigravity_notools` | Not host-eligible: `NoTools` is `false` because no probe proves it tool-free, so `AllowTools: false` refuses it. It is a regular Docker-sandbox profile. |
 
 The Codex profile requires **codex-cli 0.180.0** and uses `gpt-6.2-astra` in a private
@@ -61,6 +62,25 @@ events), rejection of tool calls and absence of MCP startup with a private test 
 Repeat on upgrades. `AllowTools: false` checks the registry invocation, not the provider's
 behavior; keep unverified CLIs off your application allowlist.
 
+### Pictures
+
+`openai_codex_image` is the no-tools profile with one tool left: the one codex makes pictures with. It is off until the
+operator sets `Config.AllowImageTool`; that option allows no other profile with tools.
+
+```go
+rt, err := host.New(host.Config{AllowImageTool: true})
+res, err := (&run.Runner{Runtime: rt}).OneShot(ctx, run.OneShotRequest{Profile: "openai_codex_image", Prompt: prompt})
+// res.Images: what the CLI wrote, the newest last
+```
+
+- A run that uses any other tool fails, and so does one that leaves no picture. Neither returns `Images`.
+- The runtime reads the pictures from the run's own HOME before it removes it: at most the 8 newest files and 32 MiB,
+  without following links. Nothing checks that they are pictures, so decode them before use.
+- **The tool also accepts paths of pictures to start from, and codex reads those itself.** A prompt from outside can
+  name any picture that the server's user may read. Offer this profile only to people you trust with that.
+- `verify-notools` does not cover this profile. Recheck its tools when the codex pin moves.
+- The Docker runtime refuses it: it does not hand files from HOME back.
+
 ## What it does
 
 - **Private HOME per run.** `<RunRoot>/<TaskID>/home` (mode 0700), created at the start and
@@ -83,6 +103,7 @@ behavior; keep unverified CLIs off your application allowlist.
 | Request | Result |
 |---|---|
 | A profile with tools (`claude_code`, `openai_codex`, `antigravity`), or a run `run.Runner` cannot vouch for | `ErrToolsNotAllowed`, unless `Config.AllowTools` |
+| `openai_codex_image` | `ErrToolsNotAllowed`, unless `Config.AllowImageTool` or `Config.AllowTools` |
 | `RunInteractive` of a command not in `Config.InteractiveCommands` (including a bare `/bin/bash`) | `ErrNotAllowlisted` |
 | `NetworkModeNone`, `ReadOnlyMounts`, `ExtraCacheMounts` | `ErrUnsupported` (the host cannot honor them) |
 | Nested session mounts; `SessionMounts` / `CredentialFiles` on an interactive run | `ErrUnsupported` |

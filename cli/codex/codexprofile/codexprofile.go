@@ -2,7 +2,11 @@
 // dependency on the adapter, so that sandbox can check a run against it.
 package codexprofile
 
-import "github.com/baby-hero-404/aicli/profile"
+import (
+	"slices"
+
+	"github.com/baby-hero-404/aicli/profile"
+)
 
 // All returns the profiles by ref. The result is built anew on every call, so a caller may keep
 // and change it.
@@ -46,18 +50,7 @@ func All() map[string]profile.Profile {
 			PinnedVersion: "0.180.0",
 			// Run supplies a private, text-only model catalog. Read-only alone still
 			// exposes tools, and built-in model metadata can enable patch or code mode.
-			Args: []string{
-				"exec", "--sandbox", "read-only", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-				"--skip-git-repo-check", "--strict-config", "--json", "-C", "{state_dir}",
-				"-c", `model_catalog_json="catalog.json"`, "-c", `project_root_markers=["catalog.json"]`,
-				"-c", `approval_policy="never"`, "-c", `web_search="disabled"`, "-c", "mcp_servers={}",
-				"-c", "project_doc_max_bytes=0", "-c", "skills.bundled.enabled=false", "-c", "skills.include_instructions=false",
-				"-c", "tools.update_plan.enabled=false", "-c", "tools.experimental_request_user_input.enabled=false",
-				"--disable", "shell_tool", "--disable", "unified_exec", "--disable", "exec_permission_approvals",
-				"--disable", "goals", "--disable", "image_generation", "--disable", "view_image",
-				"--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "apps",
-				"--disable", "plugins", "--disable", "hooks", "--disable", "code_mode", "-",
-			},
+			Args:               lockedArgs(),
 			AuthCheckCommand:   "codex login status",
 			TimeoutMinutes:     profile.DefaultTimeoutMinutes,
 			CredentialProvider: "cli:codex",
@@ -71,7 +64,54 @@ func All() map[string]profile.Profile {
 			SignInHosts:        []string{"auth.openai.com"},
 			OutputSchemaFlag:   "--output-schema", OutputSchemaMode: "file",
 		},
+		// The no-tools profile with one tool left: the one that makes pictures.
+		"openai_codex_image": {
+			CLI:           "codex",
+			DisplayName:   "Codex",
+			Role:          profile.RoleImage,
+			Command:       "codex",
+			OnlyTools:     []string{imageTool},
+			ImageDir:      ".codex/generated_images",
+			PinnedVersion: "0.180.0",
+			// The tool also takes paths of pictures to start from, which codex reads itself: a prompt from
+			// outside can name any picture that the user of the process may read.
+			Args:               lockedArgs(imageTool),
+			AuthCheckCommand:   "codex login status",
+			TimeoutMinutes:     profile.DefaultTimeoutMinutes,
+			CredentialProvider: "cli:codex",
+			StateDirs:          []string{".codex"},
+			CredentialFiles:    []string{".codex/auth.json"},
+			StreamArgs:         streamArgs(),
+			CredentialEnv:      []string{"CODEX_API_KEY"},
+			LoginCommand:       []string{"codex", "login"},
+			RemoteLoginCommand: []string{"codex", "login", "--device-auth"},
+			SignInHosts:        []string{"auth.openai.com"},
+		},
 	}
+}
+
+// imageTool is the feature flag and, in the stream, the name of the tool that makes pictures.
+const imageTool = "image_generation"
+
+// lockedArgs starts codex with every tool switched off but those named in keep.
+func lockedArgs(keep ...string) []string {
+	args := []string{
+		"exec", "--sandbox", "read-only", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+		"--skip-git-repo-check", "--strict-config", "--json", "-C", "{state_dir}",
+		"-c", `model_catalog_json="catalog.json"`, "-c", `project_root_markers=["catalog.json"]`,
+		"-c", `approval_policy="never"`, "-c", `web_search="disabled"`, "-c", "mcp_servers={}",
+		"-c", "project_doc_max_bytes=0", "-c", "skills.bundled.enabled=false", "-c", "skills.include_instructions=false",
+		"-c", "tools.update_plan.enabled=false", "-c", "tools.experimental_request_user_input.enabled=false",
+	}
+	for _, feature := range []string{
+		"shell_tool", "unified_exec", "exec_permission_approvals", "goals", imageTool, "view_image",
+		"multi_agent", "multi_agent_v2", "apps", "plugins", "hooks", "code_mode",
+	} {
+		if !slices.Contains(keep, feature) {
+			args = append(args, "--disable", feature)
+		}
+	}
+	return append(args, "-")
 }
 
 // streamArgs marks the profile as streamable: codex's adapter inserts --json after exec.

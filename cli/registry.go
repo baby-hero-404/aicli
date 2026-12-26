@@ -23,7 +23,8 @@ type Registry struct {
 // NewRegistry validates and returns a registry. The set of CLIs is closed: key can only be made
 // inside this module, so a caller cannot register an adapter or a profile of its own. It fails on
 // an invalid key, a duplicate adapter name, a profile whose CLI names no adapter, one without a role or
-// free of tools in another role than RoleText, and a profile that asks for a capability its adapter does not have.
+// free of tools in another role than RoleText, an image profile that does not say which tools it has or
+// where its pictures are, and a profile that asks for a capability its adapter does not have.
 func NewRegistry(key sealed.Key, adapters []Adapter, profiles map[string]profile.Profile) (*Registry, error) {
 	if !key.Valid() {
 		return nil, fmt.Errorf("cli: the set of CLIs is closed; use cli/builtin")
@@ -43,8 +44,11 @@ func NewRegistry(key sealed.Key, adapters []Adapter, profiles map[string]profile
 		if !ok {
 			return nil, fmt.Errorf("cli: profile %q names adapter %q, which is not registered", ref, p.CLI)
 		}
-		if p.Role != profile.RoleText && (p.Role != profile.RoleAgent || p.NoTools) {
+		if p.Role != profile.RoleText && (p.Role != profile.RoleAgent && p.Role != profile.RoleImage || p.NoTools) {
 			return nil, fmt.Errorf("cli: profile %q (NoTools %v) cannot have the role %q", ref, p.NoTools, p.Role)
+		}
+		if image := p.Role == profile.RoleImage; image != (len(p.OnlyTools) > 0) || image != (p.ImageDir != "") {
+			return nil, fmt.Errorf("cli: profile %q: the role %q goes with OnlyTools and ImageDir, and no other role does", ref, profile.RoleImage)
 		}
 		if missing := missingCapability(p, a); missing != "" {
 			return nil, fmt.Errorf("cli: profile %q needs %s, which adapter %q does not have", ref, missing, p.CLI)

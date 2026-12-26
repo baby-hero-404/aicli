@@ -460,6 +460,12 @@ func TestNewRegistry_Validation(t *testing.T) {
 		{"no role", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.Role = "" }), "role"},
 		{"unknown role", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.Role = "chat" }), "role"},
 		{"free of tools, but for jobs", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.NoTools = true }), "role"},
+		{"image profile", key, []cli.Adapter{fake}, with(func(p *profile.Profile) {
+			p.Role, p.OnlyTools, p.ImageDir = profile.RoleImage, []string{"paint"}, ".fake/pictures"
+		}), ""},
+		{"image profile without its tools", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.Role, p.ImageDir = profile.RoleImage, ".fake/pictures" }), "OnlyTools"},
+		{"image profile without its directory", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.Role, p.OnlyTools = profile.RoleImage, []string{"paint"} }), "ImageDir"},
+		{"a job profile with only some tools", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.OnlyTools = []string{"paint"} }), "OnlyTools"},
 		{"stream args without streaming", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.StreamArgs = []string{"-s"} }), "streaming"},
 		{"session args without warm start", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.SessionArgs = []string{"-s"} }), "warm start"},
 		{"schema flag without schema delivery", key, []cli.Adapter{fake}, with(func(p *profile.Profile) { p.OutputSchemaFlag = "--schema" }), "schema delivery"},

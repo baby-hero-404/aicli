@@ -31,6 +31,10 @@ func (r *Runner) request(ctx context.Context, c *call) (sandbox.CommandRequest, 
 		timeout = DefaultTimeout
 	}
 	creds := credentialTargets(c.layout.Home, c.req.CredentialFiles)
+	collectDir := ""
+	if c.prof.ImageDir != "" {
+		collectDir = c.layout.Home + "/" + c.prof.ImageDir
+	}
 	return sandbox.CommandRequest{
 		TaskID: c.req.TaskID, LeaseID: c.req.LeaseID, Workspace: c.req.Workspace, Image: c.req.Image,
 		Command: c.command, Stdin: c.stdin, StateDir: c.hostState, Env: env, NetworkMode: c.req.NetworkMode,
@@ -39,7 +43,7 @@ func (r *Runner) request(ctx context.Context, c *call) (sandbox.CommandRequest, 
 		StdoutLog: c.req.StdoutLog, StderrLog: c.req.StderrLog,
 		ToolVersions: c.req.ToolVersions, Profile: c.registered, WorkDir: c.workDir,
 		CredentialEnv: c.req.CredentialEnv, CredentialProfile: c.req.Profile, MaxOutputBytes: c.req.MaxOutputBytes,
-		MaxCaptureBytes: captureLimit(c.req.MaxCaptureBytes), StructuredStdout: c.sink != nil,
+		MaxCaptureBytes: captureLimit(c.req.MaxCaptureBytes), StructuredStdout: c.sink != nil, CollectDir: collectDir,
 	}, nil
 }
 

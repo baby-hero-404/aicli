@@ -23,8 +23,8 @@ const versionProbeTimeout = 15 * time.Second
 // versionToken is the first x.y.z in a --version output, the same rule as cli.FirstVersion.
 var versionToken = regexp.MustCompile(`\d+\.\d+\.\d+`)
 
-// gateBinary is the second half of the tool guardrail. Without Config.AllowTools a NoTools
-// profile runs only when its registry entry pins a CLI version, the request starts that CLI
+// gateBinary is the second half of the tool guardrail. Without Config.AllowTools a NoTools profile, or
+// an image profile under Config.AllowImageTool, runs only when its registry entry pins a CLI version, the request starts that CLI
 // directly (no shell that could resolve another binary), and the binary found on Config.PATH
 // reports exactly that version. The profile's tool lockdown was proven for one release; an
 // unpinned or different binary may expose tools the flags no longer remove.
@@ -41,11 +41,11 @@ func (r *Runtime) gateBinaryProfile(ctx context.Context, req sandbox.CommandRequ
 	if r.cfg.AllowTools {
 		return nil
 	}
-	if !ok || !p.NoTools {
-		return fmt.Errorf("%w: profile %q (set Config.AllowTools to run it unconfined)", ErrToolsNotAllowed, req.Profile)
+	if err := checkTools(r.cfg, req.Profile, p, ok); err != nil {
+		return err
 	}
 	if p.PinnedVersion == "" {
-		return fmt.Errorf("%w: profile %q has no pinned CLI version, so no release is known to be tool-free", ErrToolsNotAllowed, req.Profile)
+		return fmt.Errorf("%w: profile %q has no pinned CLI version, so no release is known to have no other tools", ErrToolsNotAllowed, req.Profile)
 	}
 	if len(req.Command) == 0 || req.Command[0] != p.Command {
 		return fmt.Errorf("%w: profile %q must start %q directly, not through a shell", ErrToolsNotAllowed, req.Profile, p.Command)

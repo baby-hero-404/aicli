@@ -142,7 +142,7 @@ func (Adapter) WithOutputSchema(p profile.Profile, args []string, schema string)
 	return append([]string{"exec", p.OutputSchemaFlag, schema}, args[1:]...), nil
 }
 
-// textCatalog is Codex's private model catalog for the no-tools profile. Codex's built-in
+// textCatalog is Codex's private model catalog for the no-tools and image profiles. Codex's built-in
 // catalog can register tools independently of the CLI feature switches, so supply a single
 // model with no patch type, code mode or shell, and keep the project root inside the state
 // directory so a prompt cannot expand skills from the surrounding workspace. Recheck tool
@@ -161,17 +161,35 @@ const textCatalog = `{"models":[{
 	"base_instructions":"Answer the user using only the supplied text. No tools are available."
 }]}`
 
-// PrepareState implements cli.StatePreparer: the no-tools profile reads catalog.json from its state
-// directory.
+// What imageCatalog has in place of textCatalog's. Codex offers its picture tool only to a model that takes pictures.
+const (
+	textInput, imageInput               = `"input_modalities":["text"]`, `"input_modalities":["text","image"]`
+	textInstructions, imageInstructions = "Answer the user using only the supplied text. No tools are available.",
+		"Make the picture the user describes with the image generation tool. Call it once, then answer with one word."
+)
+
+// imageCatalog is the catalog of the image profile.
+func imageCatalog() string {
+	return strings.NewReplacer(textInput, imageInput, textInstructions, imageInstructions).Replace(textCatalog)
+}
+
+// PrepareState implements cli.StatePreparer: the no-tools and image profiles read catalog.json from their
+// state directory.
 func (Adapter) PrepareState(ref string, _ profile.Profile, req cli.StateRequest, hostStateDir string) error {
-	if ref != "openai_codex_notools" {
+	catalog := ""
+	switch ref {
+	case "openai_codex_notools":
+		catalog = textCatalog
+	case "openai_codex_image":
+		catalog = imageCatalog()
+	default:
 		return nil
 	}
 	model := req.Model
 	if model == "" {
 		model = defaultModel
 	}
-	return cli.WriteStateFile(hostStateDir, "catalog.json", strings.ReplaceAll(textCatalog, modelPlaceholder, model))
+	return cli.WriteStateFile(hostStateDir, "catalog.json", strings.ReplaceAll(catalog, modelPlaceholder, model))
 }
 
 var quotaPatterns = []*regexp.Regexp{

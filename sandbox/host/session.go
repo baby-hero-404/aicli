@@ -45,6 +45,9 @@ func (r *Runtime) Start(ctx context.Context, req sandbox.CommandRequest) (sandbo
 	if req.Stdin != nil || req.StdinStream != nil {
 		return nil, fmt.Errorf("%w: Stdin (a session writes to the process's pipe instead)", ErrUnsupported)
 	}
+	if req.CollectDir != "" {
+		return nil, fmt.Errorf("%w: CollectDir on a session", ErrUnsupported)
+	}
 	d, err := r.prepare(req, false)
 	if err != nil {
 		return nil, err
